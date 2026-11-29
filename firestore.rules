@@ -1470,12 +1470,11 @@ service cloud.firestore {
       allow write: if false; // Server-only via Admin SDK
     }
 
-    // ===== REFERRALS =====
+    // ===== REFERRALS (root-level, server-managed via Admin SDK only) =====
+    // Written exclusively by Cloud Functions Admin SDK; no client write path exists.
     match /referrals/{referralId} {
       allow read: if isOperationsAdmin();
-      allow create: if isAgent();
-      allow update: if isOperationsAdmin();
-      allow delete: if isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // ===== REFERRAL CODE LOOKUP INDEX =====
