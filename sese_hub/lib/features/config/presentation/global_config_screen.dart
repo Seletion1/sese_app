@@ -209,6 +209,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _googleQuotaCapCtrl = TextEditingController(text: '20000');
   final _mapboxQuotaCapCtrl = TextEditingController(text: '50000');
   final _resendApiKeyCtrl = TextEditingController();
+  final _exchangeRateApiKeyCtrl = TextEditingController();
   final _osmTileServerUrlCtrl = TextEditingController();
   final _remoteMinTopUpCtrl = TextEditingController(text: '1000');
   final _maxCashTripAmountCtrl = TextEditingController(text: '50000');
@@ -226,11 +227,14 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   bool _enableOpay = true;
   bool _opaySecretConfigured = false;
   bool _paystackSecretConfigured = false;
+  String _paystackSecretMasked = '';
+  String _opaySecretMasked = '';
   bool _obscurePaystackPublic = true;
   bool _obscurePaystackSecret = true;
   bool _obscureOpayPublic = true;
   bool _obscureOpaySecret = true;
   bool _obscureResendKey = true;
+  bool _obscureExchangeRateKey = true;
 
   // Driver Resting Break & Timer Configuration
   final _driverBreakOption1Ctrl = TextEditingController(text: '30');
@@ -317,6 +321,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _googleQuotaCapCtrl.dispose();
     _mapboxQuotaCapCtrl.dispose();
     _resendApiKeyCtrl.dispose();
+    _exchangeRateApiKeyCtrl.dispose();
     _osmTileServerUrlCtrl.dispose();
     _remoteMinTopUpCtrl.dispose();
     _maxCashTripAmountCtrl.dispose();
@@ -379,6 +384,25 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         _enableOpay = remoteKeys.enableOpay;
         _opaySecretConfigured = remoteKeys.opaySecretConfigured;
         _paystackSecretConfigured = remoteKeys.paystackSecretConfigured;
+        _paystackSecretMasked = remoteKeys.paystackSecretMasked;
+        _opaySecretMasked = remoteKeys.opaySecretMasked;
+
+        if (_paystackSecretConfigured) {
+          _paystackSecretKeyCtrl.text = _paystackSecretMasked.isNotEmpty
+              ? _paystackSecretMasked
+              : 'sk_••••••••';
+        } else {
+          _paystackSecretKeyCtrl.text = '';
+        }
+
+        if (_opaySecretConfigured) {
+          _opaySecretKeyCtrl.text = _opaySecretMasked.isNotEmpty
+              ? _opaySecretMasked
+              : 'OPAYPRV••••••••';
+        } else {
+          _opaySecretKeyCtrl.text = '';
+        }
+
         _googleMapsApiKeyCtrl.text = remoteKeys.googleMapsApiKey;
       _mapboxApiKeyCtrl.text = remoteKeys.mapboxToken;
       _resendApiKeyCtrl.text = remoteKeys.resendApiKey;
@@ -664,15 +688,42 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         ),
       );
 
-      final enteredSecret = _paystackSecretKeyCtrl.text.trim();
-      final enteredOpaySecret = _opaySecretKeyCtrl.text.trim();
+      bool isMaskedSecret(String input) {
+        final t = input.trim();
+        return t.contains('•');
+      }
 
-      final paystackSecretSaved = _paystackSecretConfigured ||
-          (enteredSecret.isNotEmpty &&
-              (enteredSecret.startsWith('sk_test_') ||
-                  enteredSecret.startsWith('sk_live_')));
-      final opaySecretSaved =
-          _opaySecretConfigured || enteredOpaySecret.isNotEmpty;
+      final enteredPaystackSecret = _paystackSecretKeyCtrl.text.trim();
+      final isPaystackMasked = isMaskedSecret(enteredPaystackSecret);
+
+      bool paystackSecretSaved = _paystackSecretConfigured;
+      String paystackMaskedToSave = _paystackSecretMasked;
+
+      if (enteredPaystackSecret.isEmpty) {
+        paystackSecretSaved = false;
+        paystackMaskedToSave = '';
+      } else if (!isPaystackMasked &&
+          (enteredPaystackSecret.startsWith('sk_test_') ||
+              enteredPaystackSecret.startsWith('sk_live_'))) {
+        paystackSecretSaved = true;
+        paystackMaskedToSave =
+            RemoteKeysConfig.maskSecretKey(enteredPaystackSecret);
+      }
+
+      final enteredOpaySecret = _opaySecretKeyCtrl.text.trim();
+      final isOpayMasked = isMaskedSecret(enteredOpaySecret);
+
+      bool opaySecretSaved = _opaySecretConfigured;
+      String opayMaskedToSave = _opaySecretMasked;
+
+      if (enteredOpaySecret.isEmpty) {
+        opaySecretSaved = false;
+        opayMaskedToSave = '';
+      } else if (!isOpayMasked && enteredOpaySecret.isNotEmpty) {
+        opaySecretSaved = true;
+        opayMaskedToSave =
+            RemoteKeysConfig.maskSecretKey(enteredOpaySecret);
+      }
 
       // Save Remote Keys & API Config (payment gateways, email, and general flags).
       final remoteKeysConfig = RemoteKeysConfig(
@@ -683,6 +734,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         enableOpay: _enableOpay,
         opaySecretConfigured: opaySecretSaved,
         paystackSecretConfigured: paystackSecretSaved,
+        paystackSecretMasked: paystackMaskedToSave,
+        opaySecretMasked: opayMaskedToSave,
         googleMapsApiKey: _googleMapsApiKeyCtrl.text.trim(),
         mapboxToken: _mapboxApiKeyCtrl.text.trim(),
         mapboxStyle: _mapboxStyleCtrl.text.trim().isNotEmpty
@@ -690,6 +743,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
             : GlobalMapConfig.defaultMapboxStyle,
         featureProviders: Map<String, String>.from(_featureProviders),
         resendApiKey: _resendApiKeyCtrl.text.trim(),
+        exchangeRateApiKey: _exchangeRateApiKeyCtrl.text.trim(),
         activeMapProvider: _activeMapProvider,
         osmTileServerUrl: _osmTileServerUrlCtrl.text.trim(),
         manualOverrideProvider:
@@ -716,19 +770,24 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       );
       await const RemoteKeysService().saveRemoteKeys(remoteKeysConfig);
 
-      if (enteredSecret.isNotEmpty &&
-          (enteredSecret.startsWith('sk_test_') ||
-              enteredSecret.startsWith('sk_live_'))) {
+      if (enteredPaystackSecret.isNotEmpty &&
+          !isPaystackMasked &&
+          (enteredPaystackSecret.startsWith('sk_test_') ||
+              enteredPaystackSecret.startsWith('sk_live_'))) {
         try {
           await FirebaseFirestore.instance
               .collection('system_config')
               .doc('paystack_secrets')
               .set({
-            'secretKey': enteredSecret,
+            'secretKey': enteredPaystackSecret,
+            'secretMasked': paystackMaskedToSave,
             'updatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true));
-          _paystackSecretKeyCtrl.clear();
-          setState(() => _paystackSecretConfigured = true);
+          _paystackSecretKeyCtrl.text = paystackMaskedToSave;
+          setState(() {
+            _paystackSecretConfigured = true;
+            _paystackSecretMasked = paystackMaskedToSave;
+          });
         } catch (e) {
           debugPrint('GlobalConfigScreen: paystack secret key save warning: $e');
         }
@@ -737,21 +796,29 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       final opayMerchantId = _opayMerchantIdCtrl.text.trim();
       final opayPublicKey = _opayPublicKeyCtrl.text.trim();
 
-      if (enteredOpaySecret.isNotEmpty || opayMerchantId.isNotEmpty || opayPublicKey.isNotEmpty) {
+      if ((enteredOpaySecret.isNotEmpty && !isOpayMasked) ||
+          opayMerchantId.isNotEmpty ||
+          opayPublicKey.isNotEmpty) {
         try {
           final Map<String, dynamic> opayData = {
             if (opayMerchantId.isNotEmpty) 'merchantId': opayMerchantId,
             if (opayPublicKey.isNotEmpty) 'publicKey': opayPublicKey,
-            if (enteredOpaySecret.isNotEmpty) 'secretKey': enteredOpaySecret,
+            if (enteredOpaySecret.isNotEmpty && !isOpayMasked)
+              'secretKey': enteredOpaySecret,
+            if (opayMaskedToSave.isNotEmpty)
+              'secretMasked': opayMaskedToSave,
             'updatedAt': FieldValue.serverTimestamp(),
           };
           await FirebaseFirestore.instance
               .collection('system_config')
               .doc('opay_secrets')
               .set(opayData, SetOptions(merge: true));
-          if (enteredOpaySecret.isNotEmpty) {
-            _opaySecretKeyCtrl.clear();
-            setState(() => _opaySecretConfigured = true);
+          if (enteredOpaySecret.isNotEmpty && !isOpayMasked) {
+            _opaySecretKeyCtrl.text = opayMaskedToSave;
+            setState(() {
+              _opaySecretConfigured = true;
+              _opaySecretMasked = opayMaskedToSave;
+            });
           }
         } catch (e) {
           debugPrint('GlobalConfigScreen: opay secret key save warning: $e');
@@ -974,6 +1041,87 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     );
   }
 
+  Widget _buildKeyStatusBadge({
+    required bool isConfigured,
+    String? keyText,
+    String? customLabel,
+  }) {
+    final val = (keyText ?? '').trim();
+    if (!isConfigured && val.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.grey.shade200,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.grey.shade400),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.remove_circle_outline, size: 12, color: Colors.grey),
+            SizedBox(width: 4),
+            Text(
+              'Not Configured',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    String label = customLabel ?? 'Active';
+    Color bg = Colors.green.shade50;
+    Color textCol = Colors.green.shade800;
+    Color borderCol = Colors.green.shade300;
+    IconData icon = Icons.check_circle_outline;
+
+    if (val.startsWith('pk_live_') || val.startsWith('sk_live_')) {
+      label = 'Active (Live)';
+      bg = Colors.green.shade50;
+      textCol = Colors.green.shade800;
+      borderCol = Colors.green.shade300;
+    } else if (val.startsWith('pk_test_') || val.startsWith('sk_test_')) {
+      label = 'Active (Test)';
+      bg = Colors.amber.shade50;
+      textCol = Colors.amber.shade900;
+      borderCol = Colors.amber.shade400;
+    } else if (val.toUpperCase().startsWith('OPAYPRV') ||
+        val.toUpperCase().startsWith('OPAYPUB')) {
+      label = 'Active (OPay)';
+      bg = Colors.teal.shade50;
+      textCol = Colors.teal.shade900;
+      borderCol = Colors.teal.shade300;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderCol),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: textCol),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: textCol,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRemoteKeysCard() {
     return Card(
       child: Padding(
@@ -1024,142 +1172,295 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _paystackPublicKeyCtrl,
-                    obscureText: _obscurePaystackPublic,
-                    decoration: InputDecoration(
-                      labelText: 'Paystack Public Key',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscurePaystackPublic
-                              ? Icons.visibility_off
-                              : Icons.visibility,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _obscurePaystackPublic = !_obscurePaystackPublic;
-                          });
-                        },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Paystack Public Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty,
+                            keyText: _paystackPublicKeyCtrl.text.trim(),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _paystackPublicKeyCtrl,
+                        obscureText: _obscurePaystackPublic,
+                        decoration: InputDecoration(
+                          hintText: 'pk_live_... or pk_test_...',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePaystackPublic
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscurePaystackPublic = !_obscurePaystackPublic;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _paystackSecretKeyCtrl,
-                    obscureText: _obscurePaystackSecret,
-                    decoration: InputDecoration(
-                      labelText: _paystackSecretConfigured
-                          ? 'Paystack Secret Key [✓ Configured on Server]'
-                          : 'Paystack Secret Key (write-only)',
-                      helperText: _paystackSecretConfigured
-                          ? '✓ Secret key is securely saved on the server. Leave blank to keep existing key, or enter a new value to update.'
-                          : 'Leave blank to keep current server value. Only sk_test_… or sk_live_… accepted.',
-                      helperMaxLines: 2,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscurePaystackSecret
-                              ? Icons.visibility_off
-                              : Icons.visibility,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _obscurePaystackSecret = !_obscurePaystackSecret;
-                          });
-                        },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Paystack Secret Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _paystackSecretConfigured,
+                            keyText: _paystackSecretKeyCtrl.text.trim(),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _paystackSecretKeyCtrl,
+                        obscureText: _obscurePaystackSecret,
+                        decoration: InputDecoration(
+                          hintText: 'sk_live_... or sk_test_...',
+                          helperText: _paystackSecretConfigured
+                              ? '✓ Active secret preview. Edit to update, or leave unchanged.'
+                              : 'Enter secret key starting with sk_test_... or sk_live_...',
+                          helperMaxLines: 2,
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePaystackSecret
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscurePaystackSecret = !_obscurePaystackSecret;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _opayMerchantIdCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'OPay Merchant ID',
-                      helperText: 'Merchant ID assigned by OPay (e.g. 2566...)',
-                      border: OutlineInputBorder(),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'OPay Merchant ID',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _opayMerchantIdCtrl.text.trim().isNotEmpty,
+                            keyText: _opayMerchantIdCtrl.text.trim(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _opayMerchantIdCtrl,
+                        decoration: const InputDecoration(
+                          hintText: '2566...',
+                          helperText: 'Merchant ID assigned by OPay',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _opayPublicKeyCtrl,
-                    obscureText: _obscureOpayPublic,
-                    decoration: InputDecoration(
-                      labelText: 'OPay Public Key',
-                      helperText: 'OPAYPUB... credential from OPay dashboard.',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscureOpayPublic
-                              ? Icons.visibility_off
-                              : Icons.visibility,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _obscureOpayPublic = !_obscureOpayPublic;
-                          });
-                        },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'OPay Public Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _opayPublicKeyCtrl.text.trim().isNotEmpty,
+                            keyText: _opayPublicKeyCtrl.text.trim(),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _opayPublicKeyCtrl,
+                        obscureText: _obscureOpayPublic,
+                        decoration: InputDecoration(
+                          hintText: 'OPAYPUB...',
+                          helperText: 'OPAYPUB... credential from OPay dashboard',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscureOpayPublic
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscureOpayPublic = !_obscureOpayPublic;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _opaySecretKeyCtrl,
-                    obscureText: _obscureOpaySecret,
-                    decoration: InputDecoration(
-                      labelText: _opaySecretConfigured
-                          ? 'OPay Secret Key [✓ Configured on Server]'
-                          : 'OPay Secret Key (write-only)',
-                      helperText: _opaySecretConfigured
-                          ? '✓ Secret key is securely saved on the server. Leave blank to keep existing key, or enter a new value to update.'
-                          : 'Leave blank to keep current server value. Only OPAYPRV... or private key accepted.',
-                      helperMaxLines: 2,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscureOpaySecret
-                              ? Icons.visibility_off
-                              : Icons.visibility,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _obscureOpaySecret = !_obscureOpaySecret;
-                          });
-                        },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'OPay Secret Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _opaySecretConfigured,
+                            keyText: _opaySecretKeyCtrl.text.trim(),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _opaySecretKeyCtrl,
+                        obscureText: _obscureOpaySecret,
+                        decoration: InputDecoration(
+                          hintText: 'OPAYPRV...',
+                          helperText: _opaySecretConfigured
+                              ? '✓ Active secret preview. Edit to update, or leave unchanged.'
+                              : 'Enter secret key starting with OPAYPRV...',
+                          helperMaxLines: 2,
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscureOpaySecret
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscureOpaySecret = !_obscureOpaySecret;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(
                   preferredWidth: 320,
-                  child: TextFormField(
-                    controller: _resendApiKeyCtrl,
-                    obscureText: _obscureResendKey,
-                    decoration: InputDecoration(
-                      labelText: 'Resend API Key (re_...)',
-                      helperText: 'Transactional email API key for noreply@sesetech.com',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscureResendKey
-                              ? Icons.visibility_off
-                              : Icons.visibility,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _obscureResendKey = !_obscureResendKey;
-                          });
-                        },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Resend API Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _resendApiKeyCtrl.text.trim().isNotEmpty,
+                            keyText: _resendApiKeyCtrl.text.trim(),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _resendApiKeyCtrl,
+                        obscureText: _obscureResendKey,
+                        decoration: InputDecoration(
+                          hintText: 're_...',
+                          helperText: 'Transactional email API key for noreply@sesetech.com',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscureResendKey
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscureResendKey = !_obscureResendKey;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 320,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Exchange Rate API Key',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          _buildKeyStatusBadge(
+                            isConfigured: _exchangeRateApiKeyCtrl.text.trim().isNotEmpty,
+                            keyText: _exchangeRateApiKeyCtrl.text.trim(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _exchangeRateApiKeyCtrl,
+                        obscureText: _obscureExchangeRateKey,
+                        decoration: InputDecoration(
+                          hintText: 'ex_live_...',
+                          helperText: 'Currency conversion API key from exchangerate-api.com',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscureExchangeRateKey
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _obscureExchangeRateKey = !_obscureExchangeRateKey;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 _CappedField(

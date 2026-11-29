@@ -155,6 +155,8 @@ class _AuthScreenState extends State<AuthScreen> {
 
         unawaited(RoleController.instance.activateMode(appUser.uid, appUser.role));
 
+        if (!mounted) return;
+
         if (appUser.role == UserRole.driver) {
           if (appUser.isPendingOnboarding) {
             ScaffoldMessenger.of(context).showSnackBar(

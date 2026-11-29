@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
 import '../maps/global_map_config.dart';
@@ -14,6 +15,8 @@ class RemoteKeysConfig {
   final bool enableOpay;
   final bool opaySecretConfigured;
   final bool paystackSecretConfigured;
+  final String paystackSecretMasked;
+  final String opaySecretMasked;
   final String googleMapsApiKey;
 
   /// Mapbox public access token (`pk.eyJ1…`). Empty when not configured.
@@ -65,6 +68,8 @@ class RemoteKeysConfig {
     this.enableOpay = true,
     this.opaySecretConfigured = false,
     this.paystackSecretConfigured = false,
+    this.paystackSecretMasked = '',
+    this.opaySecretMasked = '',
     this.googleMapsApiKey = GlobalMapConfig.defaultGoogleMapsApiKey,
     this.mapboxToken = '',
     this.mapboxStyle = GlobalMapConfig.defaultMapboxStyle,
@@ -181,6 +186,16 @@ class RemoteKeysConfig {
       paystackSecretConfigured: map['paystackSecretConfigured'] == true ||
           map['paystack_secret_configured'] == true ||
           map['hasPaystackSecret'] == true,
+      paystackSecretMasked: (map['paystackSecretMasked'] ??
+              map['paystack_secret_masked'] ??
+              '')
+          .toString()
+          .trim(),
+      opaySecretMasked: (map['opaySecretMasked'] ??
+              map['opay_secret_masked'] ??
+              '')
+          .toString()
+          .trim(),
       googleMapsApiKey: rawGoogleKey.isNotEmpty
           ? rawGoogleKey
           : GlobalMapConfig.defaultGoogleMapsApiKey,
@@ -246,6 +261,49 @@ class RemoteKeysConfig {
     );
   }
 
+  /// Generates a deterministic masked representation of a secret credential.
+  ///
+  /// Preserves key prefixes (e.g. `sk_live_`, `sk_test_`, `OPAYPRV`) and displays
+  /// the last 4 characters for active identification without leaking cleartext credentials.
+  static String maskSecretKey(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.contains('•')) return trimmed;
+
+    String prefix = '';
+    String rest = trimmed;
+
+    if (trimmed.startsWith('sk_live_')) {
+      prefix = 'sk_live_';
+      rest = trimmed.substring('sk_live_'.length);
+    } else if (trimmed.startsWith('sk_test_')) {
+      prefix = 'sk_test_';
+      rest = trimmed.substring('sk_test_'.length);
+    } else if (trimmed.startsWith('pk_live_')) {
+      prefix = 'pk_live_';
+      rest = trimmed.substring('pk_live_'.length);
+    } else if (trimmed.startsWith('pk_test_')) {
+      prefix = 'pk_test_';
+      rest = trimmed.substring('pk_test_'.length);
+    } else if (trimmed.toUpperCase().startsWith('OPAYPRV')) {
+      prefix = 'OPAYPRV';
+      rest = trimmed.substring('OPAYPRV'.length);
+    } else if (trimmed.toUpperCase().startsWith('OPAYPUB')) {
+      prefix = 'OPAYPUB';
+      rest = trimmed.substring('OPAYPUB'.length);
+    } else if (trimmed.startsWith('re_')) {
+      prefix = 're_';
+      rest = trimmed.substring('re_'.length);
+    } else if (trimmed.contains('_')) {
+      final idx = trimmed.lastIndexOf('_');
+      prefix = trimmed.substring(0, idx + 1);
+      rest = trimmed.substring(idx + 1);
+    }
+
+    final suffix = rest.length > 4 ? rest.substring(rest.length - 4) : rest;
+    return '$prefix••••••••$suffix';
+  }
+
   /// Converts this configuration to a [GlobalMapConfig] instance.
   GlobalMapConfig get globalMapConfig => GlobalMapConfig(
         activeProvider: activeMapProvider,
@@ -280,6 +338,10 @@ class RemoteKeysConfig {
       'opay_secret_configured': opaySecretConfigured,
       'paystackSecretConfigured': paystackSecretConfigured,
       'paystack_secret_configured': paystackSecretConfigured,
+      'paystackSecretMasked': paystackSecretMasked.trim(),
+      'paystack_secret_masked': paystackSecretMasked.trim(),
+      'opaySecretMasked': opaySecretMasked.trim(),
+      'opay_secret_masked': opaySecretMasked.trim(),
       'googleMapsApiKey': googleMapsApiKey.trim(),
       'mapApiKey': googleMapsApiKey.trim(),
       'apiKey': googleMapsApiKey.trim(),
@@ -328,7 +390,9 @@ class RemoteKeysService {
 
   FirebaseFirestore? get _db {
     try {
-      return firestore ?? FirebaseFirestore.instance;
+      if (firestore != null) return firestore;
+      if (Firebase.apps.isEmpty) return null;
+      return FirebaseFirestore.instance;
     } catch (_) {
       return null;
     }

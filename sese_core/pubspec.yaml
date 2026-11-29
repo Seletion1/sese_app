@@ -47,6 +47,7 @@ dependency_overrides:
   record_platform_interface: 1.2.0
 
 flutter:
+  uses-material-design: true
   assets:
     - assets/sese_logo.svg
     - assets/sese_logo_hub.svg

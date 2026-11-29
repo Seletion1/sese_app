@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/api_keys_config.dart';
@@ -12,7 +13,9 @@ class ApiKeysService {
 
   FirebaseFirestore? get _db {
     try {
-      return firestore ?? FirebaseFirestore.instance;
+      if (firestore != null) return firestore;
+      if (Firebase.apps.isEmpty) return null;
+      return FirebaseFirestore.instance;
     } catch (_) {
       return null;
     }
