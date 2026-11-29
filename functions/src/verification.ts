@@ -386,17 +386,43 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       );
     }
 
+    const pendingPhoto = String(driverData.pendingPhotoUrl || "").trim();
+    const isPhotoResubmission =
+      driverData.isPendingPhotoReview === true ||
+      driverData.photoVerificationStatus === "pending_review" ||
+      pendingPhoto.length > 0;
+
     if (approved) {
-      await driverRef.set(
-        {
-          verificationStatus: "approved",
-          isProfileVerified: true,
-          isActive: true,
-          profileRejectionReason: "",
-          profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const updatePayload: Record<string, any> = {
+        verificationStatus: "approved",
+        isProfileVerified: true,
+        isActive: true,
+        profileRejectionReason: "",
+        profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      if (isPhotoResubmission && pendingPhoto) {
+        updatePayload.photoUrl = pendingPhoto;
+        updatePayload.photoURL = pendingPhoto;
+        updatePayload.pendingPhotoUrl = admin.firestore.FieldValue.delete();
+        updatePayload.isPendingPhotoReview = false;
+        updatePayload.photoVerificationStatus = "approved";
+        updatePayload.lastPhotoApprovedAt = admin.firestore.FieldValue.serverTimestamp();
+      }
+
+      await driverRef.set(updatePayload, { merge: true });
+
+      if (isPhotoResubmission && pendingPhoto) {
+        try {
+          await db().collection("users").doc(driverId).set(
+            { photoUrl: pendingPhoto, photoURL: pendingPhoto },
+            { merge: true }
+          );
+          await admin.auth().updateUser(driverId, { photoURL: pendingPhoto });
+        } catch (err) {
+          console.warn(`Failed to mirror photo update for driver ${driverId}:`, err);
+        }
+      }
 
       // Also set custom claim isVerified = true on the Auth user
       try {
@@ -414,11 +440,13 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
         await admin.messaging().send({
           topic: `driver_${driverId}`,
           notification: {
-            title: "Account Verified ✅",
-            body: "Your account verification has been approved.",
+            title: isPhotoResubmission ? "Profile Photo Approved ✅" : "Account Verified ✅",
+            body: isPhotoResubmission
+              ? "Your resubmitted profile photo has been approved."
+              : "Your account verification has been approved.",
           },
           data: {
-            type: "driver_approved",
+            type: isPhotoResubmission ? "driver_photo_approved" : "driver_approved",
             driverId,
           },
         });
@@ -437,6 +465,40 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
     } else {
       const reason =
         rejectionReason?.trim() || "Driver documents could not be verified";
+
+      if (isPhotoResubmission && driverData.isProfileVerified === true) {
+        // Resubmitted photo rejected, but driver's overall profile remains verified!
+        await driverRef.set(
+          {
+            isPendingPhotoReview: false,
+            photoVerificationStatus: "rejected",
+            photoRejectionReason: reason,
+            pendingPhotoUrl: admin.firestore.FieldValue.delete(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        try {
+          await admin.messaging().send({
+            topic: `driver_${driverId}`,
+            notification: {
+              title: "Profile Photo Update ⚠️",
+              body: "Your profile photo update was not approved. Check your profile for details.",
+            },
+            data: {
+              type: "driver_photo_rejected",
+              driverId,
+              reason,
+            },
+          });
+        } catch (err) {
+          console.warn(`FCM send failed for driver ${driverId}:`, err);
+        }
+
+        return { success: true, status: "photo_rejected", reason };
+      }
+
       await driverRef.set(
         {
           verificationStatus: "rejected",

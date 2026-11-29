@@ -53,6 +53,14 @@ class DriverProfile {
   /// Star Score % = (totalRatingSum / (totalRatingCount * 5)) * 100.
   final double ratingPercentage;
 
+  /// Resubmitted photo tracking fields for 6-month cooldown & review pipeline.
+  final String pendingPhotoUrl;
+  final bool isPendingPhotoReview;
+  final String photoVerificationStatus;
+  final DateTime? lastPhotoApprovedAt;
+  final DateTime? photoResubmittedAt;
+  final String photoRejectionReason;
+
   const DriverProfile({
     required this.uid,
     this.fullName = '',
@@ -77,6 +85,12 @@ class DriverProfile {
     this.totalRatingSum = 0,
     this.totalRatingCount = 0,
     this.ratingPercentage = 0.0,
+    this.pendingPhotoUrl = '',
+    this.isPendingPhotoReview = false,
+    this.photoVerificationStatus = '',
+    this.lastPhotoApprovedAt,
+    this.photoResubmittedAt,
+    this.photoRejectionReason = '',
   });
 
   factory DriverProfile.fromMap(String uid, Map<String, dynamic> map) {
@@ -143,7 +157,56 @@ class DriverProfile {
       totalRatingSum: (map['totalRatingSum'] as num?)?.toInt() ?? 0,
       totalRatingCount: (map['totalRatingCount'] as num?)?.toInt() ?? 0,
       ratingPercentage: (map['ratingPercentage'] as num?)?.toDouble() ?? 0.0,
+      pendingPhotoUrl: (map['pendingPhotoUrl'] ?? '').toString(),
+      isPendingPhotoReview: map['isPendingPhotoReview'] == true ||
+          map['photoVerificationStatus'] == 'pending_review' ||
+          (map['pendingPhotoUrl'] != null &&
+              map['pendingPhotoUrl'].toString().trim().isNotEmpty),
+      photoVerificationStatus:
+          (map['photoVerificationStatus'] ?? '').toString(),
+      lastPhotoApprovedAt:
+          parseDate(map['lastPhotoApprovedAt'] ?? map['profileApprovedAt']),
+      photoResubmittedAt: parseDate(map['photoResubmittedAt']),
+      photoRejectionReason: (map['photoRejectionReason'] ?? '').toString(),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6-Month Photo Cooldown & Eligibility Helpers
+  // ---------------------------------------------------------------------------
+
+  /// Cooldown window constant: 180 days (~ 6 months).
+  static const int photoCooldownDays = 180;
+
+  /// Returns true if the driver is currently eligible to change/resubmit their profile photo.
+  ///
+  /// - Unapproved drivers (initial onboarding) use the onboarding pipeline.
+  /// - Drivers currently awaiting photo review ([isPendingPhotoReview]) are locked.
+  /// - Approved drivers must be at least 180 days (~ 6 months) past their last photo approval date.
+  bool get isPhotoUpdateEligible {
+    if (isPendingPhotoReview) return false;
+    if (!isProfileVerified) return true;
+    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    if (lastApproved == null) return true;
+    final elapsedDays = DateTime.now().difference(lastApproved).inDays;
+    return elapsedDays >= photoCooldownDays;
+  }
+
+  /// Calculates the remaining days until the driver becomes eligible for their next 6-month photo update.
+  int get photoUpdateCooldownDaysRemaining {
+    if (isPhotoUpdateEligible) return 0;
+    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    if (lastApproved == null) return 0;
+    final nextAvailable = lastApproved.add(const Duration(days: photoCooldownDays));
+    final remaining = nextAvailable.difference(DateTime.now()).inDays;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  /// The exact date when the next 6-month photo update window opens.
+  DateTime? get nextPhotoUpdateAvailableDate {
+    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    if (lastApproved == null) return null;
+    return lastApproved.add(const Duration(days: photoCooldownDays));
   }
 
   // ---------------------------------------------------------------------------
@@ -386,21 +449,48 @@ class DriverProfileService {
     }
   }
 
-  /// Captures a driver photo with the device camera ONLY and publishes it:
-  /// uploads to Firebase Storage, then updates `photoUrl` on the driver
-  /// document (and the Firebase Auth profile so headers refresh app-wide).
-  /// Returns the download URL, or null when the user cancels capture.
+  /// Captures a driver photo with the device camera ONLY and publishes it.
+  /// Delegates to [resubmitProfilePhoto] for unified 6-month cooldown & review handling.
   Future<String?> captureAndPublishAvatar(String uid) async {
+    return resubmitProfilePhoto(uid);
+  }
+
+  /// Captures and resubmits a driver profile photo for SeseHub review.
+  ///
+  /// Enforces 6-month cooldown and review locks for verified drivers. Writes
+  /// [pendingPhotoUrl] and sets [isPendingPhotoReview] to true. Active [photoUrl]
+  /// remains unchanged until approved by SeseHub.
+  Future<String?> resubmitProfilePhoto(String uid) async {
     if (uid.isEmpty) {
       throw const DriverProfileException(
           'invalid-user', 'Sign in again to update your photo.');
     }
-    // Runtime camera handshake BEFORE the native picker (no BuildContext
-    // here, so a permanent denial surfaces as null — the caller shows the
-    // settings prompt via MediaPermissionService.promptIfPermanentlyDenied).
+
+    final db = _db;
+    if (db != null) {
+      final doc = await db.collection('drivers').doc(uid).get();
+      if (doc.exists && doc.data() != null) {
+        final profile = DriverProfile.fromMap(uid, doc.data()!);
+        if (profile.isPendingPhotoReview) {
+          throw const DriverProfileException(
+            'pending-review',
+            'Your profile photo update is currently under review by SeseHub.',
+          );
+        }
+        if (profile.isProfileVerified && !profile.isPhotoUpdateEligible) {
+          final remainingDays = profile.photoUpdateCooldownDaysRemaining;
+          throw DriverProfileException(
+            'cooldown-active',
+            'Profile photo can only be updated once every 6 months. Next update available in $remainingDays day${remainingDays == 1 ? '' : 's'}.',
+          );
+        }
+      }
+    }
+
     final permission =
         await MediaPermissionService.ensureFor(ImageSource.camera);
     if (permission != MediaPermissionOutcome.granted) return null;
+
     final XFile? file = pickImageOverride != null
         ? await pickImageOverride!()
         : await ImageCompressionService.pickAndCompressImage(
@@ -416,34 +506,37 @@ class DriverProfileService {
         ? await uploadOverride!(file, uid)
         : await _uploadAvatar(uid, file);
 
-    final db = _db;
-    try {
-      if (db != null) {
-        // Use set(merge: true) so the write succeeds even when the document
-        // was not yet created on Firestore (e.g. driver account just set up).
+    if (db != null) {
+      final doc = await db.collection('drivers').doc(uid).get();
+      final isVerified = doc.exists && doc.data()?['isProfileVerified'] == true;
+
+      if (isVerified) {
+        // Verified driver -> Write to pendingPhotoUrl for SeseHub review
+        await db.collection('drivers').doc(uid).set({
+          'pendingPhotoUrl': url,
+          'isPendingPhotoReview': true,
+          'photoVerificationStatus': 'pending_review',
+          'photoResubmittedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } else {
+        // Unverified driver -> Initial onboarding photo update
         await db.collection('drivers').doc(uid).set({
           'photoUrl': url,
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
-        // Best-effort mirror for any users/{uid} doc + auth profile so
-        // avatars refresh across the app without re-login.
         try {
           final userDoc = await db.collection('users').doc(uid).get();
           if (userDoc.exists) {
             await db.collection('users').doc(uid).update({'photoUrl': url});
           }
         } catch (_) {}
+        try {
+          await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
+        } catch (_) {}
       }
-      try {
-        await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
-      } catch (_) {}
-    } catch (e) {
-      debugPrint('DriverProfileService avatar publish error: $e');
-      throw const DriverProfileException(
-        'publish-failed',
-        'Photo uploaded but the profile could not be updated.',
-      );
     }
+
     return url;
   }
 

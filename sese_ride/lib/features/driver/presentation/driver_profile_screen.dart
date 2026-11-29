@@ -73,8 +73,90 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
-  Future<void> _captureAvatar() async {
+  Future<void> _captureAvatar([DriverProfile? profile]) async {
     if (_uploadingAvatar) return;
+
+    if (profile != null) {
+      if (profile.isPendingPhotoReview) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Your profile photo update is currently under review by SeseHub.',
+            ),
+            backgroundColor: Colors.amber,
+          ),
+        );
+        return;
+      }
+
+      if (profile.isProfileVerified && !profile.isPhotoUpdateEligible) {
+        final remainingDays = profile.photoUpdateCooldownDaysRemaining;
+        final nextDate = profile.nextPhotoUpdateAvailableDate;
+        final dateStr = nextDate != null
+            ? '${nextDate.year}-${nextDate.month.toString().padLeft(2, '0')}-${nextDate.day.toString().padLeft(2, '0')}'
+            : '';
+
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.lock_clock, color: Colors.amber),
+                SizedBox(width: 8),
+                Text('6-Month Photo Limit'),
+              ],
+            ),
+            content: Text(
+              'Profile photos can only be updated once every 6 months after approval.\n\n'
+              'Next photo update available${dateStr.isNotEmpty ? ' on $dateStr' : ''} '
+              '(in $remainingDays day${remainingDays == 1 ? '' : 's'}).',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+
+      if (profile.isProfileVerified && profile.isPhotoUpdateEligible) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.camera_alt, color: AppColors.seseGold),
+                SizedBox(width: 8),
+                Text('Resubmit Profile Photo'),
+              ],
+            ),
+            content: const Text(
+              'Updating your profile picture uses your 1 allowed update for the next 6 months.\n\n'
+              'Your new photo will be submitted to SeSe Hub for review and approval before it replaces your active photo.\n\n'
+              'Do you want to proceed?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.seseGold,
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Proceed to Camera'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+      }
+    }
 
     // Surface camera permission issues before starting the spinner — the
     // service returns null silently when permission is denied, so we pre-check
@@ -99,11 +181,19 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     setState(() => _uploadingAvatar = true);
     try {
       final url =
-          await _profiles.captureAndPublishAvatar(widget.user.uid);
+          await _profiles.resubmitProfilePhoto(widget.user.uid);
       if (!mounted) return;
       if (url != null) {
+        final isVerified = profile?.isProfileVerified == true;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Profile photo updated.')),
+          SnackBar(
+            content: Text(
+              isVerified
+                  ? 'Profile photo resubmitted! SeSe Hub will review your update shortly.'
+                  : 'Profile photo updated.',
+            ),
+            backgroundColor: Colors.green.shade800,
+          ),
         );
       }
     } on DriverProfileException catch (e) {
@@ -344,8 +434,38 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                           photoUrl: photo,
                           displayName: name,
                           uploading: _uploadingAvatar,
-                          onTap: _captureAvatar,
+                          onTap: () => _captureAvatar(profile),
                         ),
+                        if (profile?.isPendingPhotoReview == true) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.amber.shade300),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.hourglass_top_rounded,
+                                    size: 16, color: Colors.amber.shade900),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Photo Update Pending Review',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.amber.shade900,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         if (profile?.isProfileVerified == true) ...[
                           const SizedBox(height: 6),
                           const VerifiedBadge(

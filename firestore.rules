@@ -532,6 +532,7 @@ service cloud.firestore {
     match /drivers/{userId} {
       function isValidDriverProfileUpdate() {
         let affected = request.resource.data.diff(resource.data).affectedKeys();
+        let isVerifiedDriver = resource.data.get('isProfileVerified', false) == true;
         let canTransitionVerification =
           !affected.hasAny(['verificationStatus']) ||
           (resource.data.verificationStatus in ['pending_onboarding', 'rejected'] &&
@@ -539,8 +540,18 @@ service cloud.firestore {
            request.resource.data.isProfileVerified == false &&
            request.resource.data.isVehicleVerified == false &&
            request.resource.data.canGoOnline == false);
+
+        let isPhotoUpdateAllowed =
+          !isVerifiedDriver ||
+          (!affected.hasAny(['photoUrl', 'photoURL', 'lastPhotoApprovedAt']) &&
+           (!affected.hasAny(['pendingPhotoUrl', 'isPendingPhotoReview', 'photoVerificationStatus', 'photoResubmittedAt']) ||
+            (resource.data.get('isPendingPhotoReview', false) == false &&
+             (!('lastPhotoApprovedAt' in resource.data) && !('profileApprovedAt' in resource.data) ||
+              request.time >= resource.data.get('lastPhotoApprovedAt', resource.data.get('profileApprovedAt', request.time)) + duration.value(180, 'd')))));
+
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
+          isPhotoUpdateAllowed &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
               'rating', 'averageRating', 'totalRatings', 'totalRatingSum',

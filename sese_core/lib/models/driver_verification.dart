@@ -34,10 +34,25 @@ abstract final class DriverVerification {
   /// (e.g. "SD0001"). Assigned atomically by Cloud Functions upon verification.
   static const String sequentialId = 'sequentialId';
 
+  /// Resubmitted profile photo verification tracking fields.
+  static const String fieldIsPendingPhotoReview = 'isPendingPhotoReview';
+  static const String fieldPendingPhotoUrl = 'pendingPhotoUrl';
+  static const String fieldPhotoVerificationStatus = 'photoVerificationStatus';
+  static const String fieldLastPhotoApprovedAt = 'lastPhotoApprovedAt';
+  static const String fieldPhotoResubmittedAt = 'photoResubmittedAt';
+  static const String fieldPhotoRejectionReason = 'photoRejectionReason';
+
   /// Returns true if a driver document represents an active pending profile
   /// awaiting hub manual document audit (submitted Step 2 KYC, not
-  /// `pending_onboarding`, and not already approved or rejected).
+  /// `pending_onboarding`, and not already approved or rejected, or has a
+  /// pending photo resubmission review).
   static bool isPendingDriverKycDoc(Map<String, dynamic> data) {
+    if (data[fieldIsPendingPhotoReview] == true ||
+        data[fieldPhotoVerificationStatus] == 'pending_review' ||
+        (data[fieldPendingPhotoUrl] != null &&
+            data[fieldPendingPhotoUrl].toString().trim().isNotEmpty)) {
+      return true;
+    }
     if (data[fieldProfileVerified] == true || data['isVerified'] == true) {
       return false;
     }

@@ -673,6 +673,11 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
       (data['email'] ?? '').toString().trim(),
     ].where((p) => p.isNotEmpty).toList();
 
+    final pendingPhotoUrl = (data['pendingPhotoUrl'] ?? '').toString().trim();
+    final isPhotoResubmission = data['isPendingPhotoReview'] == true ||
+        data['photoVerificationStatus'] == 'pending_review' ||
+        pendingPhotoUrl.isNotEmpty;
+
     return Card(
       key: Key('driver_profile_${widget.driverId}'),
       margin: const EdgeInsets.only(bottom: 16),
@@ -738,17 +743,17 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                 ),
                 Chip(
                   label: Text(
-                    isIncomplete
-                        ? 'Incomplete Sign-Up'
-                        : 'KYC Submitted',
+                    isPhotoResubmission
+                        ? 'Resubmitted Photo'
+                        : (isIncomplete ? 'Incomplete Sign-Up' : 'KYC Submitted'),
                   ),
-                  backgroundColor: isIncomplete
-                      ? Colors.grey.shade200
-                      : Colors.orange.shade100,
+                  backgroundColor: isPhotoResubmission
+                      ? Colors.amber.shade100
+                      : (isIncomplete ? Colors.grey.shade200 : Colors.orange.shade100),
                   labelStyle: TextStyle(
-                    color: isIncomplete
-                        ? Colors.grey.shade800
-                        : Colors.orange.shade900,
+                    color: isPhotoResubmission
+                        ? Colors.amber.shade900
+                        : (isIncomplete ? Colors.grey.shade800 : Colors.orange.shade900),
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
@@ -813,7 +818,47 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
               ),
               const SizedBox(height: 6),
             ],
-            if (selfieOrProfileUrl.isNotEmpty) ...[
+            if (pendingPhotoUrl.isNotEmpty) ...[
+              _fieldReviewRow('pendingPhoto', 'Resubmitted Profile Photo', ''),
+              Row(
+                children: [
+                  if (selfieOrProfileUrl.isNotEmpty) ...[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Active Photo',
+                              style: TextStyle(fontSize: 11, color: Colors.grey)),
+                          const SizedBox(height: 4),
+                          CachedDocumentThumbnailChip(
+                            imageUrl: selfieOrProfileUrl,
+                            label: 'Active Photo',
+                            fallbackIcon: Icons.photo_camera_outlined,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Resubmitted Photo',
+                            style: TextStyle(fontSize: 11, color: Colors.amber)),
+                        const SizedBox(height: 4),
+                        CachedDocumentThumbnailChip(
+                          imageUrl: pendingPhotoUrl,
+                          label: 'Resubmitted Photo',
+                          fallbackIcon: Icons.camera_alt_outlined,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ] else if (selfieOrProfileUrl.isNotEmpty) ...[
               _fieldReviewRow('selfie', 'Live Selfie / Profile Photo', ''),
               CachedDocumentThumbnailChip(
                 imageUrl: selfieOrProfileUrl,
