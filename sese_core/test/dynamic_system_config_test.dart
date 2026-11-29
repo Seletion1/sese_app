@@ -452,13 +452,19 @@ void main() {
       expect(RemoteKeysConfig.maskSecretKey('sk_test_9876543210fedcba5678'), 'sk_test_••••••••5678');
       expect(RemoteKeysConfig.maskSecretKey('OPAYPRV1234567890ABCDEF9999'), 'OPAYPRV••••••••9999');
 
-      // Security check: toMap() must omit unmasked secret keys
-      final serialized = validKeyConfig.toMap();
+      // Security check: toMap() must omit unmasked gateway secrets while serializing API keys
+      final configWithKeys = RemoteKeysConfig.fromMap({
+        'paystackPublicKey': 'pk_test_1234567890abcdef',
+        'paystackSecretMasked': 'sk_live_••••••••1234',
+        'resendApiKey': 're_1234567890abcdef',
+        'exchangeRateApiKey': 'ex_live_1234567890abcdef',
+      });
+      final serialized = configWithKeys.toMap();
       expect(serialized.containsKey('paystackSecretKey'), isFalse);
-      expect(serialized.containsKey('resendApiKey'), isFalse);
-      expect(serialized.containsKey('exchangeRateApiKey'), isFalse);
+      expect(serialized['resendApiKey'], 're_1234567890abcdef');
+      expect(serialized['exchangeRateApiKey'], 'ex_live_1234567890abcdef');
       expect(serialized['paystackSecretMasked'], 'sk_live_••••••••1234');
-      expect(serialized['opaySecretMasked'], 'OPAYPRV••••••••5678');
+      expect(serialized['opaySecretMasked'], '');
     });
 
     test('AwarenessTooltipItem parses maxViews, title, and enabled state safely', () {

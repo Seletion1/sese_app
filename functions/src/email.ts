@@ -37,12 +37,14 @@ export async function getResendApiKey(): Promise<string> {
     return envKey.trim();
   }
 
-  // Prioritize server-restricted config paths (never readable by standard clients)
+  // Prioritize remote_keys and mirrored config paths written by SeseHub
   const docPaths = [
+    "system_config/remote_keys",
+    "system_config/global_default",
+    "system_configs/global_default",
     "system_config/system_secrets",
     "system_config/insurance_secrets",
     "system_config/email",
-    "system_configs/global_default",
   ];
 
   for (const path of docPaths) {
