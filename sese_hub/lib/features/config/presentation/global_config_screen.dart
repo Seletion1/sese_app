@@ -240,6 +240,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _driverBreakOption1Ctrl = TextEditingController(text: '30');
   final _driverBreakOption2Ctrl = TextEditingController(text: '60');
   final _dropoffRadiusCtrl = TextEditingController(text: '500');
+  final _arrivalProximityKmCtrl = TextEditingController(text: '0.2');
   final _freeWaitingMinutesCtrl = TextEditingController(text: '10');
   final _waitingRatePerMinuteCtrl = TextEditingController(text: '20');
   bool _driverBreakEnabled = true;
@@ -330,6 +331,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _driverBreakOption1Ctrl.dispose();
     _driverBreakOption2Ctrl.dispose();
     _dropoffRadiusCtrl.dispose();
+    _arrivalProximityKmCtrl.dispose();
     _freeWaitingMinutesCtrl.dispose();
     _waitingRatePerMinuteCtrl.dispose();
     super.dispose();
@@ -432,6 +434,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       _enableQuickReturnBubble = remoteKeys.enableQuickReturnBubble;
       _allowDriverDisableBubble = remoteKeys.allowDriverDisableBubble;
       _dropoffRadiusCtrl.text = remoteKeys.dropoffCompletionRadiusMeters.toStringAsFixed(0);
+      _arrivalProximityKmCtrl.text = remoteKeys.arrivalProximityKm.toString();
       _maxVisibleBidsCtrl.text = maxBids.toString();
       _radiusCtrl.text = tuning.dispatchRadiusKm.toString();
       _tier1RadiusCtrl.text = tuning.tier1RadiusKm.toString();
@@ -769,6 +772,11 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         allowDriverDisableBubble: _allowDriverDisableBubble,
         dropoffCompletionRadiusMeters:
             double.tryParse(_dropoffRadiusCtrl.text.trim()) ?? 500.0,
+        arrivalProximityKm:
+            (double.tryParse(_arrivalProximityKmCtrl.text.trim()) ?? 0.2)
+                .clamp(0.05, 1.0),
+        noShowWaitMinutes:
+            (int.tryParse(_noShowWaitCtrl.text.trim()) ?? 10).clamp(1, 60),
         googleMonthlyCap:
             int.tryParse(_googleQuotaCapCtrl.text.trim()) ?? 20000,
         mapboxMonthlyCap:
@@ -1600,6 +1608,21 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       suffixText: 'm',
                       border: OutlineInputBorder(),
                       prefixIcon: Icon(Icons.radar_outlined),
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 250,
+                  child: TextFormField(
+                    controller: _arrivalProximityKmCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Arrival Proximity Distance (km)',
+                      helperText: 'Pickup geofence 0.05–1.0 km (default 0.2)',
+                      suffixText: 'km',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.location_searching_outlined),
                     ),
                   ),
                 ),

@@ -2965,20 +2965,27 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       stream: _streaks.streakConfigStream(),
       builder: (context, cfgSnap) {
         final cfg = cfgSnap.data ?? const DailyStreakConfig();
-        return DriverActiveTripCard(
-          trip: active,
-          streakService: _streaks,
-          waitThresholdMinutes: cfg.noShowWaitMinutes,
-          driverId: widget.driverId,
-          driverPosition: _driverPosition,
-          routePoints: _activeRoutePoints,
-          currentSpeedKmh: _currentSpeedKmh,
-          autoArrivalEnabled: cfg.autoArrivalEnabled,
-          autoArrivalCountdownSeconds: cfg.autoArrivalCountdownSeconds,
-          sheetController: _activeTripSheetController,
-          onToggleCollapse: _toggleActiveTripSheet,
-          onOrphanedTripPurge: () =>
-              _purgeStaleActiveTrip('Trip was cancelled or is no longer active.'),
+        return StreamBuilder<RemoteKeysConfig>(
+          stream: const RemoteKeysService().streamRemoteKeys(),
+          builder: (context, keysSnap) {
+            final keys = keysSnap.data ?? const RemoteKeysConfig();
+            return DriverActiveTripCard(
+              trip: active,
+              streakService: _streaks,
+              waitThresholdMinutes: cfg.noShowWaitMinutes,
+              arrivalRadiusM: keys.arrivalProximityMeters,
+              driverId: widget.driverId,
+              driverPosition: _driverPosition,
+              routePoints: _activeRoutePoints,
+              currentSpeedKmh: _currentSpeedKmh,
+              autoArrivalEnabled: cfg.autoArrivalEnabled,
+              autoArrivalCountdownSeconds: cfg.autoArrivalCountdownSeconds,
+              sheetController: _activeTripSheetController,
+              onToggleCollapse: _toggleActiveTripSheet,
+              onOrphanedTripPurge: () =>
+                  _purgeStaleActiveTrip('Trip was cancelled or is no longer active.'),
+            );
+          },
         );
       },
     );

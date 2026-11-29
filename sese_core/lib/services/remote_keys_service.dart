@@ -59,6 +59,15 @@ class RemoteKeysConfig {
   /// out-of-range approval.
   final double dropoffCompletionRadiusMeters;
 
+  /// Arrival proximity distance in km (0.05–1.0 km, default 0.2 km = 200m).
+  final double arrivalProximityKm;
+
+  /// Post-arrival wait duration in minutes before driver no-show cancel unlocks (default 10).
+  final int noShowWaitMinutes;
+
+  double get arrivalProximityMeters =>
+      (arrivalProximityKm.clamp(0.05, 1.0)) * 1000.0;
+
   final int googleMonthlyCap;
   final int mapboxMonthlyCap;
 
@@ -93,6 +102,8 @@ class RemoteKeysConfig {
     this.enableQuickReturnBubble = true,
     this.allowDriverDisableBubble = true,
     this.dropoffCompletionRadiusMeters = 500.0,
+    this.arrivalProximityKm = 0.2,
+    this.noShowWaitMinutes = 10,
     this.googleMonthlyCap = 20000,
     this.mapboxMonthlyCap = 50000,
   });
@@ -264,6 +275,14 @@ class RemoteKeysConfig {
           : ((map['dropoff_completion_radius_meters'] is num)
               ? (map['dropoff_completion_radius_meters'] as num).toDouble()
               : 500.0),
+      arrivalProximityKm: ((map['arrivalProximityKm'] ?? map['arrival_proximity_km']) is num)
+          ? ((map['arrivalProximityKm'] ?? map['arrival_proximity_km']) as num)
+              .toDouble()
+              .clamp(0.05, 1.0)
+          : 0.2,
+      noShowWaitMinutes: intOf(
+              map['noShowWaitMinutes'] ?? map['no_show_wait_minutes'], 10)
+          .clamp(1, 60),
       googleMonthlyCap: intOf(map['googleMonthlyCap'] ?? map['googleQuotaCap'], 20000),
       mapboxMonthlyCap: intOf(map['mapboxMonthlyCap'] ?? map['mapboxQuotaCap'], 50000),
     );
@@ -394,6 +413,10 @@ class RemoteKeysConfig {
       'allowDriverDisableBubble': allowDriverDisableBubble,
       'dropoffCompletionRadiusMeters': dropoffCompletionRadiusMeters,
       'dropoff_completion_radius_meters': dropoffCompletionRadiusMeters,
+      'arrivalProximityKm': arrivalProximityKm.clamp(0.05, 1.0),
+      'arrival_proximity_km': arrivalProximityKm.clamp(0.05, 1.0),
+      'noShowWaitMinutes': noShowWaitMinutes.clamp(1, 60),
+      'no_show_wait_minutes': noShowWaitMinutes.clamp(1, 60),
       'updatedAt': FieldValue.serverTimestamp(),
     };
   }
@@ -443,15 +466,19 @@ class RemoteKeysService {
     try {
       final db = _db;
       if (db == null) return _cachedConfig;
+      try {
+        final snap = await db.collection('system_config').doc('remote_keys').get();
+        if (snap.exists && snap.data() != null) {
+          final cfg = RemoteKeysConfig.fromMap(snap.data());
+          _cachedConfig = cfg;
+          return cfg;
+        }
+      } catch (_) {
+        // Non-admin clients cannot read system_config/remote_keys; fall back to public global_default.
+      }
       final altSnap = await db.collection('system_configs').doc('global_default').get();
       if (altSnap.exists && altSnap.data() != null) {
         final cfg = RemoteKeysConfig.fromMap(altSnap.data());
-        _cachedConfig = cfg;
-        return cfg;
-      }
-      final snap = await db.collection('system_config').doc('remote_keys').get();
-      if (snap.exists && snap.data() != null) {
-        final cfg = RemoteKeysConfig.fromMap(snap.data());
         _cachedConfig = cfg;
         return cfg;
       }
@@ -481,11 +508,20 @@ class RemoteKeysService {
         .collection('system_config')
         .doc('remote_keys')
         .set(data, SetOptions(merge: true));
+
+    // Never mirror server-only API secrets (Resend, ExchangeRate) into public config docs.
+    final publicData = Map<String, dynamic>.from(data)
+      ..remove('resendApiKey')
+      ..remove('resend_api_key')
+      ..remove('resendKey')
+      ..remove('exchangeRateApiKey')
+      ..remove('exchange_rate_api_key');
+
     try {
       await db
           .collection('system_config')
           .doc('global_default')
-          .set(data, SetOptions(merge: true));
+          .set(publicData, SetOptions(merge: true));
     } catch (e) {
       debugPrint('RemoteKeysService.saveRemoteKeys system_config mirror warning: $e');
     }
@@ -493,7 +529,7 @@ class RemoteKeysService {
       await db
           .collection('system_configs')
           .doc('global_default')
-          .set(data, SetOptions(merge: true));
+          .set(publicData, SetOptions(merge: true));
     } catch (e) {
       debugPrint('RemoteKeysService.saveRemoteKeys system_configs mirror warning: $e');
     }

@@ -36,6 +36,10 @@ class DriverActiveTripCard extends StatefulWidget {
   final DriverStreakService streakService;
   final int waitThresholdMinutes;
 
+  /// Arrival proximity radius in meters fed from [RemoteKeysConfig.arrivalProximityMeters].
+  /// Defaults to 500m when not supplied.
+  final double arrivalRadiusM;
+
   /// Signed-in driver id (chat sender identity). Defaults to the assigned
   /// driver on the trip when empty.
   final String driverId;
@@ -81,6 +85,7 @@ class DriverActiveTripCard extends StatefulWidget {
     required this.trip,
     required this.streakService,
     this.waitThresholdMinutes = 10,
+    this.arrivalRadiusM = 500,
     this.driverId = '',
     this.driverPosition,
     this.routePoints = const [],
@@ -125,6 +130,7 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
             }) =>
                 ProximityTriggerService(
                   autoArrivalEnabled: widget.autoArrivalEnabled,
+                  arrivalRadiusM: widget.arrivalRadiusM,
                   arrivalCountdown: Duration(
                       seconds: widget.autoArrivalCountdownSeconds),
                   onArrive: onArrive,

@@ -61,7 +61,13 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       console.warn("[requestReferralCashOut] Config read fallback:", e);
     }
 
-    if (typeof amountNaira !== "number" || !Number.isFinite(amountNaira) || amountNaira < minCashOutNaira) {
+    if (typeof amountNaira !== "number" || !Number.isFinite(amountNaira) || amountNaira <= 0) {
+      throw new HttpsError("invalid-argument", "Cash-out amount must be a positive number.");
+    }
+    const amountKobo = Math.round(amountNaira * 100);
+    const normalizedAmountNaira = amountKobo / 100;
+
+    if (normalizedAmountNaira < minCashOutNaira) {
       throw new HttpsError(
         "invalid-argument",
         `Minimum referral cash-out amount is ₦${minCashOutNaira.toLocaleString()}.`
@@ -73,64 +79,66 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
     const sanitizedAccountNumber = String(accountNumber ?? "").trim().replace(/\D/g, "");
     const sanitizedAccountName = String(accountName ?? "").trim();
 
-    if (!sanitizedBankName || !sanitizedAccountNumber || sanitizedAccountNumber.length < 10 || !sanitizedAccountName) {
+    if (!sanitizedBankName || sanitizedAccountNumber.length !== 10 || !sanitizedAccountName) {
       throw new HttpsError(
         "invalid-argument",
         "Valid bank name, 10-digit account number, and account name are required."
       );
     }
 
-    // 2. Check rolling 24-hour daily cash-out total
-    const twentyFourHoursAgo = admin.firestore.Timestamp.fromMillis(Date.now() - (24 * 60 * 60 * 1000));
-    const pastPayoutsSnap = await db()
-      .collection("payout_requests")
-      .where("uid", "==", uid)
-      .where("createdAt", ">=", twentyFourHoursAgo)
-      .get();
-
-    let todayTotalNaira = 0;
-    for (const doc of pastPayoutsSnap.docs) {
-      const p = doc.data();
-      const status = String(p["status"] ?? "").toLowerCase();
-      if (status === "pending" || status === "completed" || status === "approved") {
-        todayTotalNaira += Number(p["amountNaira"] ?? 0);
-      }
-    }
-
-    if (todayTotalNaira + amountNaira > maxDailyCashOutNaira) {
-      const remainingAllowance = Math.max(0, maxDailyCashOutNaira - todayTotalNaira);
-      throw new HttpsError(
-        "failed-precondition",
-        `DAILY_LIMIT_EXCEEDED: Maximum daily cash-out limit is ₦${maxDailyCashOutNaira.toLocaleString()}. You have requested ₦${todayTotalNaira.toLocaleString()} in the last 24 hours. Remaining daily allowance: ₦${remainingAllowance.toLocaleString()}.`
-      );
-    }
-
-    const rawKey = String(idempotencyKey ?? "").trim() || `${uid}_${Date.now()}`;
-    const payoutId = `payout_${rawKey.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const rawKey = String(idempotencyKey ?? "").trim() || `${Date.now()}`;
+    const cleanKey = rawKey.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+    const payoutId = cleanKey.startsWith(`${uid}_`) || cleanKey.includes(`_${uid}_`)
+      ? `payout_${cleanKey}`
+      : `payout_${uid}_${cleanKey}`;
 
     const walletRef = db().collection("wallets").doc(uid);
     const payoutRef = db().collection("payout_requests").doc(payoutId);
     const txRef = walletRef.collection("transactions").doc(payoutId);
     const auditRef = db().collection("financial_audit_logs").doc(`${payoutId}_cashout`);
-
-    const amountKobo = Math.round(amountNaira * 100);
+    const twentyFourHoursAgo = admin.firestore.Timestamp.fromMillis(Date.now() - (24 * 60 * 60 * 1000));
+    const pastPayoutsQuery = db()
+      .collection("payout_requests")
+      .where("uid", "==", uid)
+      .where("createdAt", ">=", twentyFourHoursAgo);
 
     return await db().runTransaction(async (tx) => {
-      // 1. ALL READS FIRST
-      const [walletSnap, payoutSnap] = await Promise.all([
+      // 1. ALL READS FIRST (atomic balance + idempotency + rolling 24h daily cap)
+      const [walletSnap, payoutSnap, pastPayoutsSnap] = await Promise.all([
         tx.get(walletRef),
         tx.get(payoutRef),
+        tx.get(pastPayoutsQuery),
       ]);
 
       if (payoutSnap.exists) {
         const existingData = payoutSnap.data()!;
+        if (existingData["uid"] && existingData["uid"] !== uid) {
+          throw new HttpsError("permission-denied", "Idempotency key conflict.");
+        }
         return {
           success: true,
           payoutId,
-          amountNaira: existingData["amountNaira"] ?? amountNaira,
+          amountNaira: existingData["amountNaira"] ?? normalizedAmountNaira,
           status: existingData["status"] ?? "pending",
           message: "Cash-out request already submitted.",
         };
+      }
+
+      let todayTotalNaira = 0;
+      for (const doc of pastPayoutsSnap.docs) {
+        const p = doc.data();
+        const status = String(p["status"] ?? "").toLowerCase();
+        if (status === "pending" || status === "completed" || status === "approved") {
+          todayTotalNaira += Number(p["amountNaira"] ?? 0);
+        }
+      }
+
+      if (todayTotalNaira + normalizedAmountNaira > maxDailyCashOutNaira) {
+        const remainingAllowance = Math.max(0, maxDailyCashOutNaira - todayTotalNaira);
+        throw new HttpsError(
+          "failed-precondition",
+          `DAILY_LIMIT_EXCEEDED: Maximum daily cash-out limit is ₦${maxDailyCashOutNaira.toLocaleString()}. You have requested ₦${todayTotalNaira.toLocaleString()} in the last 24 hours. Remaining daily allowance: ₦${remainingAllowance.toLocaleString()}.`
+        );
       }
 
       const walletData = walletSnap.exists ? (walletSnap.data() as Record<string, unknown>) : {};
@@ -140,12 +148,12 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
           (Number(walletData["balance"] ?? 0) / 100)
       );
 
-      if (amountNaira > currentSeseCredits) {
+      if (normalizedAmountNaira > currentSeseCredits) {
         throw new HttpsError(
           "failed-precondition",
           `INSUFFICIENT_FUNDS: Your available referral Sese Credits balance is ₦${currentSeseCredits.toFixed(
             2
-          )}, which is less than the requested ₦${amountNaira.toFixed(2)}.`
+          )}, which is less than the requested ₦${normalizedAmountNaira.toFixed(2)}.`
         );
       }
 
@@ -153,8 +161,8 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       tx.set(
         walletRef,
         {
-          seseCredits: admin.firestore.FieldValue.increment(-amountNaira),
-          mainWalletBalance: admin.firestore.FieldValue.increment(-amountNaira),
+          seseCredits: admin.firestore.FieldValue.increment(-normalizedAmountNaira),
+          mainWalletBalance: admin.firestore.FieldValue.increment(-normalizedAmountNaira),
           balance: admin.firestore.FieldValue.increment(-amountKobo),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
@@ -164,7 +172,7 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       tx.set(payoutRef, {
         payoutId,
         uid,
-        amountNaira,
+        amountNaira: normalizedAmountNaira,
         amountKobo,
         bankCode: sanitizedBankCode,
         bankName: sanitizedBankName,
@@ -177,7 +185,7 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
 
       tx.set(txRef, {
         type: "referral_cashout",
-        amountNaira: -amountNaira,
+        amountNaira: -normalizedAmountNaira,
         amountKobo: -amountKobo,
         amount: -amountKobo,
         status: "pending",
@@ -190,7 +198,7 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       tx.set(auditRef, {
         type: "referral_cashout",
         accountId: uid,
-        amountNaira: -amountNaira,
+        amountNaira: -normalizedAmountNaira,
         amountKobo: -amountKobo,
         currency: "NGN",
         status: "pending",
@@ -202,8 +210,8 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       return {
         success: true,
         payoutId,
-        amountNaira,
-        remainingSeseCredits: currentSeseCredits - amountNaira,
+        amountNaira: normalizedAmountNaira,
+        remainingSeseCredits: currentSeseCredits - normalizedAmountNaira,
         status: "pending",
         message: "Referral cash-out request submitted successfully.",
       };

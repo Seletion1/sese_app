@@ -1577,23 +1577,30 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
             trip.status == TripStatus.inProgress ||
             trip.status == TripStatus.pendingCustomerApproval ||
             trip.isDropoffApprovalPending)
-          _AcceptedDriverSheet(
-            driver: trip.driver ??
-                const DriverInfo(
-                  driverId: 'driver',
-                  fullName: 'Driver',
-                  phone: '',
+          StreamBuilder<RemoteKeysConfig>(
+            stream: const RemoteKeysService().streamRemoteKeys(),
+            builder: (context, keysSnap) {
+              final keys = keysSnap.data ?? const RemoteKeysConfig();
+              return _AcceptedDriverSheet(
+                driver: trip.driver ??
+                    const DriverInfo(
+                      driverId: 'driver',
+                      fullName: 'Driver',
+                      phone: '',
+                    ),
+                trip: trip,
+                repository: widget.repository,
+                driverPosOverride: driverPos,
+                noShowWaitMinutes: keys.noShowWaitMinutes,
+                onCancel: () => _cancel(context),
+                onNavigateAway: () => _navigateBackToHomeOrPop(
+                  context,
+                  isPushedFromDispatch: widget.isPushedFromDispatch,
+                  trip: trip,
                 ),
-            trip: trip,
-            repository: widget.repository,
-            driverPosOverride: driverPos,
-            onCancel: () => _cancel(context),
-            onNavigateAway: () => _navigateBackToHomeOrPop(
-              context,
-              isPushedFromDispatch: widget.isPushedFromDispatch,
-              trip: trip,
-            ),
-            interactionController: _mapInteractionController,
+                interactionController: _mapInteractionController,
+              );
+            },
           ),
       ],
     );
@@ -2101,9 +2108,13 @@ class _AcceptedDriverSheet extends StatefulWidget {
   /// cancel dialog; this skips the dialog and goes straight to navigation.
   final VoidCallback? onNavigateAway;
 
-  /// Optional live assigned driver position override (from real-time stream).
+  /// Optional live assigned driver position override (from real-time stream).\
   final LatLng? driverPosOverride;
   final MapInteractionController? interactionController;
+
+  /// No-show wait threshold sourced from [RemoteKeysConfig.noShowWaitMinutes].
+  /// Keeps the customer-side countdown in sync with the driver and server threshold.
+  final int noShowWaitMinutes;
 
   const _AcceptedDriverSheet({
     required this.driver,
@@ -2113,6 +2124,7 @@ class _AcceptedDriverSheet extends StatefulWidget {
     this.onNavigateAway,
     this.driverPosOverride,
     this.interactionController,
+    this.noShowWaitMinutes = 10,
   });
 
   @override
@@ -2188,7 +2200,7 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
 
     final now = DateTime.now();
     final elapsed = now.difference(arrivedAt);
-    const waitThresholdMinutes = 10;
+    final waitThresholdMinutes = widget.noShowWaitMinutes;
     final isExpired = elapsed.inMinutes >= waitThresholdMinutes;
 
     if (!isExpired) {
@@ -2313,7 +2325,7 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
       BuildContext context, ActiveTrip trip) async {
     // Estimate the waiting fee for display. The server recomputes authoritatively.
     final arrivedAt = trip.arrivedAt;
-    const freeWaitMinutes = 10;
+    final freeWaitMinutes = widget.noShowWaitMinutes;
     const ratePerMin = 20.0; // fallback display rate in ₦; server uses timeRatePerMinute
     double estimatedFee = 0.0;
     if (arrivedAt != null) {
