@@ -487,6 +487,14 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
     if (widget.interactionController != oldWidget.interactionController) {
       widget.mapController.interactionController = widget.interactionController;
     }
+    if (!oldWidget.showMyLocation && widget.showMyLocation) {
+      // Location permission was just granted: immediately recenter on live position.
+      // ignore: discarded_futures
+      widget.mapController.recenterTo(
+        widget.userLocation ?? widget.initialCenter,
+        widget.initialZoom,
+      );
+    }
     // GPS follow: while the user hasn't grabbed the map, each fresh fix
     // re-centers the camera on the live dot (zoom untouched). A manual pan
     // clears `isFollowingUser` (see gesture hooks below), so tracking
@@ -1061,7 +1069,7 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
         widget.isDarkOverride ?? Theme.of(context).brightness == Brightness.dark;
     final providerKey = widget.providerKey ?? 'google_maps';
     return gmaps.GoogleMap(
-      key: ValueKey('google_maps_$providerKey'),
+      key: ValueKey('google_maps_${providerKey}_${widget.showMyLocation}'),
       mapType: gmaps.MapType.normal,
       initialCameraPosition: gmaps.CameraPosition(
         target: _toG(widget.initialCenter),

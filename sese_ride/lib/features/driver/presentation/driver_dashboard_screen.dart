@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/services/remote_config_service.dart';
 import '../../customer/services/location_service.dart';
 import '../../notifications/notification_inbox_screen.dart';
+import '../../permissions/location_permission_map_overlay.dart';
 import '../../permissions/permission_onboarding_screen.dart';
 import '../../permissions/permission_onboarding_service.dart';
 import '../../trips/models/trip_models.dart';
@@ -1134,9 +1135,35 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         if (mounted) {
+          final resolvedUser = widget.user ??
+              AppUser(
+                uid: widget.driverId,
+                email: '',
+                fullName: 'SeSe Driver',
+                phoneNumber: '',
+                role: UserRole.driver,
+                createdAt: DateTime.now(),
+              );
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Location permission is required to go online.'),
+            SnackBar(
+              content: const Text('Location permission is required to go online.'),
+              action: SnackBarAction(
+                label: 'Enable',
+                onPressed: () {
+                  unawaited(
+                    PermissionOnboardingScreen.showAsModal(
+                      context,
+                      user: resolvedUser,
+                      role: UserRole.driver,
+                    ).then((granted) {
+                      if (granted && mounted) {
+                        unawaited(_resolvePosition());
+                        _startLivePositionTracking();
+                      }
+                    }),
+                  );
+                },
+              ),
             ),
           );
         }
@@ -1762,38 +1789,20 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           if (mounted) setState(() => _syncing = false);
           _pendingGoOnlineVehicleAfterOverlay = selectedVehicle;
           if (!mounted) return;
-          if (widget.user != null) {
-            await PermissionOnboardingScreen.showAsModal(
-              context,
-              user: widget.user!,
-              role: UserRole.driver,
-            );
-          } else {
-            final openSettings = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: const Text('Display Over Other Apps Required'),
-                content: const Text(
-                  'To stay visible online with your floating SeSe bubble and '
-                  'receive instant incoming order pop-ups while outside the app, '
-                  'enable "Display over other apps" for SeSe Ride in Settings.',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(ctx).pop(false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.of(ctx).pop(true),
-                    child: const Text('Open Settings'),
-                  ),
-                ],
-              ),
-            );
-            if (openSettings == true) {
-              await DriverWakeService.instance.openOverlaySettings();
-            }
-          }
+          final resolvedUser = widget.user ??
+              AppUser(
+                uid: widget.driverId,
+                email: '',
+                fullName: 'SeSe Driver',
+                phoneNumber: '',
+                role: UserRole.driver,
+                createdAt: DateTime.now(),
+              );
+          await PermissionOnboardingScreen.showAsModal(
+            context,
+            user: resolvedUser,
+            role: UserRole.driver,
+          );
           final rechecked = await DriverWakeService.instance.canDrawOverlays();
           if (!rechecked) {
             return;
@@ -2630,7 +2639,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       }
     }
 
-    return SeSeMapView(
+    final mapWidget = SeSeMapView(
       mapContext: hasActiveTrip
           ? MapContext.realtimeTracking
           : MapContext.idlePositioning,
@@ -2664,6 +2673,39 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
         return 0.0;
       }(),
     );
+
+    if (!_hasLocationPermission &&
+        SeseUniversalMap.debugTileProviderOverride == null) {
+      final resolvedUser = widget.user ??
+          AppUser(
+            uid: widget.driverId,
+            email: '',
+            fullName: 'SeSe Driver',
+            phoneNumber: '',
+            role: UserRole.driver,
+            createdAt: DateTime.now(),
+          );
+      return Stack(
+        children: [
+          Positioned.fill(child: mapWidget),
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 140),
+              child: LocationPermissionMapOverlay(
+                user: resolvedUser,
+                role: UserRole.driver,
+                onPermissionGranted: () {
+                  unawaited(_resolvePosition());
+                  _startLivePositionTracking();
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return mapWidget;
   }
 
   /// Live daily net profit pill; the full earnings view is one tap away.

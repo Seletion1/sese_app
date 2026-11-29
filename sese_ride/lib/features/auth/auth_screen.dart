@@ -12,6 +12,7 @@ import 'auth_controller.dart';
 import '../driver/presentation/driver_onboarding_screen.dart';
 import '../home/customer_home_shell.dart';
 import '../home/driver_home_shell.dart';
+import '../permissions/permission_onboarding_gate.dart';
 import '../referral/referral_input_widget.dart';
 import '../settings/role_controller.dart';
 
@@ -149,7 +150,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
         if (await _shouldPromptReferral(appUser)) {
           await _promptGoogleReferralOrSkip(appUser);
-          await _markReferralHandled(appUser.uid);
+          await _markReferralHandled(appUser);
           if (!mounted) return;
         }
 
@@ -177,7 +178,12 @@ class _AuthScreenState extends State<AuthScreen> {
           } else {
             Navigator.of(context).pushAndRemoveUntil(
               MaterialPageRoute(
-                builder: (_) => DriverHomeShell(user: appUser, auth: _auth),
+                builder: (_) => PermissionOnboardingGate.wrap(
+                  user: appUser,
+                  role: UserRole.driver,
+                  auth: _auth,
+                  child: DriverHomeShell(user: appUser, auth: _auth),
+                ),
               ),
               (route) => false,
             );
@@ -195,7 +201,12 @@ class _AuthScreenState extends State<AuthScreen> {
           );
           Navigator.of(context).pushAndRemoveUntil(
             MaterialPageRoute(
-              builder: (_) => CustomerHomeShell(user: appUser, auth: _auth),
+              builder: (_) => PermissionOnboardingGate.wrap(
+                user: appUser,
+                role: appUser.role,
+                auth: _auth,
+                child: CustomerHomeShell(user: appUser, auth: _auth),
+              ),
             ),
             (route) => false,
           );
@@ -495,6 +506,7 @@ class _AuthScreenState extends State<AuthScreen> {
             await const ReferralService().applyReferralCode(_enteredReferralCode!);
           } catch (_) {}
         }
+        await _markReferralHandled(appUser);
 
         if (!mounted) return;
 
@@ -588,14 +600,24 @@ class _AuthScreenState extends State<AuthScreen> {
       }
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
-          builder: (_) => DriverHomeShell(user: user, auth: _auth),
+          builder: (_) => PermissionOnboardingGate.wrap(
+            user: user,
+            role: UserRole.driver,
+            auth: _auth,
+            child: DriverHomeShell(user: user, auth: _auth),
+          ),
         ),
         (route) => false,
       );
     } else {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
-          builder: (_) => CustomerHomeShell(user: user, auth: _auth),
+          builder: (_) => PermissionOnboardingGate.wrap(
+            user: user,
+            role: user.role,
+            auth: _auth,
+            child: CustomerHomeShell(user: user, auth: _auth),
+          ),
         ),
         (route) => false,
       );
@@ -917,16 +939,43 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final handled = prefs.getBool('referral_prompt_handled_${user.uid}') ?? false;
-      return !handled;
-    } catch (_) {
+      if (handled) return false;
+
+      // Never re-prompt existing accounts signing in on a new device/reinstall.
+      final accountAge = DateTime.now().difference(user.createdAt);
+      if (!_controller.isSignUpMode && accountAge.inMinutes > 5) {
+        await _markReferralHandled(user);
+        return false;
+      }
+
+      // Check server-side flag so skipped/submitted referrals never re-prompt across devices.
+      final col = user.role == UserRole.driver ? 'drivers' : 'users';
+      final snap = await FirebaseFirestore.instance.collection(col).doc(user.uid).get();
+      final data = snap.data();
+      if (data != null &&
+          (data['referralPromptHandled'] == true ||
+              (data['referredBy']?.toString().trim().isNotEmpty ?? false))) {
+        await prefs.setBool('referral_prompt_handled_${user.uid}', true);
+        return false;
+      }
+
       return true;
+    } catch (_) {
+      return false;
     }
   }
 
-  Future<void> _markReferralHandled(String uid) async {
+  Future<void> _markReferralHandled(AppUser user) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('referral_prompt_handled_$uid', true);
+      await prefs.setBool('referral_prompt_handled_${user.uid}', true);
+    } catch (_) {}
+    try {
+      final col = user.role == UserRole.driver ? 'drivers' : 'users';
+      await FirebaseFirestore.instance
+          .collection(col)
+          .doc(user.uid)
+          .set({'referralPromptHandled': true}, SetOptions(merge: true));
     } catch (_) {}
   }
 

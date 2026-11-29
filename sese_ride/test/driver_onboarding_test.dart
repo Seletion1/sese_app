@@ -115,8 +115,15 @@ void main() {
   });
 
   group('Google Places address search', () {
+    setUp(() {
+      // Bypass MapConfigController Hub check so tests exercise prediction
+      // parsing via GoogleMapsService.callableOverride without a live Hub.
+      DriverOnboardingService.debugGeocodingProviderOverride =
+          MapProviderType.google;
+    });
     tearDown(() {
       GoogleMapsService.callableOverride = null;
+      DriverOnboardingService.debugGeocodingProviderOverride = null;
     });
 
     test('parses autocomplete predictions', () async {

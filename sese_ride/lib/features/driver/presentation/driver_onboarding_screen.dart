@@ -10,6 +10,7 @@ import 'package:sese_core/sese_core.dart';
 import '../../auth/login_page.dart';
 import '../../home/customer_home_shell.dart';
 import '../../home/driver_home_shell.dart';
+import '../../permissions/permission_onboarding_gate.dart';
 import '../../settings/role_controller.dart';
 import '../../../widgets/location_picker_map.dart';
 
@@ -110,6 +111,15 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   List<PlacePrediction> _suggestions = [];
   Timer? _debounce;
   bool _searching = false;
+
+  /// True when the user selected a verified autocomplete suggestion AND
+  /// coordinates were resolved from it. Clears whenever the address field
+  /// changes again (user modified the text after selecting).
+  ///
+  /// Used to decide whether the "Pin Home Location" map step is mandatory:
+  /// - `true` → coordinates are already resolved; map pin is optional.
+  /// - `false` → coordinates are unverified; map pinning is required.
+  bool _suggestionConfirmed = false;
 
   XFile? _idFront;
   XFile? _idBack;
@@ -231,6 +241,9 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       if (draft.address.isNotEmpty) _address.text = draft.address;
       if (draft.addressLat != null && draft.addressLng != null) {
         _pin = LatLng(draft.addressLat!, draft.addressLng!);
+        // Treat a saved draft with coordinates as a confirmed address so the
+        // "Pin Home Location" step is not shown as mandatory on resume.
+        _suggestionConfirmed = true;
       }
       if (draft.idType.isNotEmpty) _idType = draft.idType;
       if (draft.idNumber.isNotEmpty) _idNumber.text = draft.idNumber;
@@ -310,6 +323,11 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
 
   void _onAddressChanged(String query) {
     _debounce?.cancel();
+    // Any manual edit after a confirmed suggestion clears the verified state,
+    // making map pinning mandatory again until a new suggestion is selected.
+    if (_suggestionConfirmed) {
+      setState(() => _suggestionConfirmed = false);
+    }
     if (query.trim().length < 3) {
       setState(() {
         _suggestions = [];
@@ -352,6 +370,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
         _pin = LatLng(details.lat, details.lng);
         _suggestions = [];
         _searching = false;
+        _suggestionConfirmed = true; // Coordinates verified — map pin optional.
       });
     } catch (_) {
       if (!mounted) return;
@@ -492,6 +511,16 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       _snack('Drivers must be at least 18 years old.', isError: true);
       return;
     }
+    // Require map pin when the address was typed manually without selecting a
+    // verified autocomplete suggestion. The default Lagos fallback coordinates
+    // are only used when nothing has been pinned or confirmed yet.
+    if (!_suggestionConfirmed) {
+      _snack(
+        'Please tap the map to pin your exact home location.',
+        isError: true,
+      );
+      return;
+    }
     if (_selfie == null) {
       _snack('Capture a live selfie for face verification.',
           isError: true);
@@ -562,9 +591,14 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => DriverHomeShell(
+          builder: (_) => PermissionOnboardingGate.wrap(
             user: widget.user,
+            role: UserRole.driver,
             auth: widget.auth,
+            child: DriverHomeShell(
+              user: widget.user,
+              auth: widget.auth,
+            ),
           ),
         ),
       );
@@ -671,7 +705,12 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       } else {
         nav.pushAndRemoveUntil(
           MaterialPageRoute(
-            builder: (_) => CustomerHomeShell(user: customerUser, auth: widget.auth),
+            builder: (_) => PermissionOnboardingGate.wrap(
+              user: customerUser,
+              role: UserRole.customer,
+              auth: widget.auth,
+              child: CustomerHomeShell(user: customerUser, auth: widget.auth),
+            ),
           ),
           (route) => false,
         );
@@ -885,6 +924,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                     setState(() {
                       _address.text = result.address;
                       _pin = result.latLng;
+                      _suggestionConfirmed = true; // Explicit pin = confirmed.
                     });
                   }
                 },
@@ -907,14 +947,37 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                           alignment: Alignment.center,
-                          child: Chip(
-                            avatar: const Icon(Icons.touch_app, size: 18),
-                            label: const Text('Tap map to pin exact location'),
-                            backgroundColor: Theme.of(context)
-                                .colorScheme
-                                .surface
-                                .withValues(alpha: 0.9),
-                          ),
+                          child: _suggestionConfirmed
+                              ? Chip(
+                                  avatar: const Icon(
+                                    Icons.check_circle_outline,
+                                    size: 18,
+                                    color: Colors.green,
+                                  ),
+                                  label: const Text('Location confirmed — tap to adjust'),
+                                  backgroundColor: Theme.of(context)
+                                      .colorScheme
+                                      .surface
+                                      .withValues(alpha: 0.92),
+                                )
+                              : Chip(
+                                  avatar: Icon(
+                                    Icons.touch_app,
+                                    size: 18,
+                                    color: Colors.orange.shade800,
+                                  ),
+                                  label: Text(
+                                    'Required — tap to pin exact location',
+                                    style: TextStyle(
+                                      color: Colors.orange.shade900,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  backgroundColor: Colors.orange.withValues(alpha: 0.15),
+                                  side: BorderSide(
+                                    color: Colors.orange.withValues(alpha: 0.5),
+                                  ),
+                                ),
                         ),
                       ),
                     ],
@@ -1187,6 +1250,13 @@ class DriverOnboardingService {
   /// Test seam: replaces the storage upload (returns a download URL).
   final Future<String> Function(XFile file, String path)? uploadOverride;
 
+  /// Test seam: when set, skips the [MapConfigController] provider check
+  /// in [searchPlacePredictions] and [resolvePlaceDetails], routing directly
+  /// through the Google Maps service. Set to [MapProviderType.google] in
+  /// tests that exercise autocomplete/details parsing without a live Hub config.
+  @visibleForTesting
+  static MapProviderType? debugGeocodingProviderOverride;
+
   DriverOnboardingService(
       {this._firestore,
       this._storage,
@@ -1215,9 +1285,14 @@ class DriverOnboardingService {
 
   /// Address autocomplete via the active Hub geocoding provider
   /// (Google Places or Mapbox). Returns empty on unconfigured/miss/offline.
+  ///
+  /// When [debugGeocodingProviderOverride] is set (test environment),
+  /// the [MapConfigController] provider check is bypassed so unit tests can
+  /// exercise the prediction parsing logic without a live Hub config.
   Future<List<PlacePrediction>> searchPlacePredictions(String query) async {
-    final provider = MapConfigController.instance
-        .providerTypeForFeatureOrNull(MapFeature.geocoding);
+    final provider = debugGeocodingProviderOverride ??
+        MapConfigController.instance
+            .providerTypeForFeatureOrNull(MapFeature.geocoding);
     if (provider == null) return [];
     try {
       if (provider == MapProviderType.mapbox) {
@@ -1231,9 +1306,14 @@ class DriverOnboardingService {
 
   /// Resolves a prediction to coordinates + formatted address via the active
   /// Hub geocoding provider.
+  ///
+  /// When [debugGeocodingProviderOverride] is set (test environment),
+  /// the [MapConfigController] provider check is bypassed so unit tests can
+  /// exercise the details resolution logic without a live Hub config.
   Future<PlaceDetails> resolvePlaceDetails(String placeId) async {
-    final provider = MapConfigController.instance
-        .providerTypeForFeatureOrNull(MapFeature.geocoding);
+    final provider = debugGeocodingProviderOverride ??
+        MapConfigController.instance
+            .providerTypeForFeatureOrNull(MapFeature.geocoding);
     if (provider == null) {
       throw const GoogleMapsException(
         'unconfigured',

@@ -10,6 +10,7 @@ import '../customer/services/driver_to_customer_sync.dart';
 import '../trips/presentation/customer_trips_screen.dart';
 import '../trips/services/trip_service.dart';
 import '../customer/presentation/customer_home_map_screen.dart';
+import '../permissions/permission_onboarding_gate.dart';
 import '../settings/role_controller.dart';
 import '../trips/models/trip_models.dart';
 import '../trips/presentation/live_trip_screen.dart';
@@ -194,9 +195,14 @@ class _CustomerHomeShellState extends State<CustomerHomeShell> {
                 ));
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(
-                    builder: (_) => DriverHomeShell(
+                    builder: (_) => PermissionOnboardingGate.wrap(
                       user: widget.user,
+                      role: UserRole.driver,
                       auth: widget.auth,
+                      child: DriverHomeShell(
+                        user: widget.user,
+                        auth: widget.auth,
+                      ),
                     ),
                   ),
                   (route) => false,

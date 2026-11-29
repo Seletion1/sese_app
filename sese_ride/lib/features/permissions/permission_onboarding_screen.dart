@@ -488,9 +488,19 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                                 isDark: isDark,
                                 onTap: () async {
                                   if (!isGranted) {
-                                    final newStatus =
+                                    var newStatus =
                                         await PermissionOnboardingService
                                             .requestSinglePermission(item);
+                                    if (newStatus.isPermanentlyDenied) {
+                                      await PermissionOnboardingService
+                                          .openSettings();
+                                      if (!mounted) return;
+                                      final refreshed =
+                                          await PermissionOnboardingService
+                                              .checkStatuses([item]);
+                                      newStatus =
+                                          refreshed[item.id] ?? newStatus;
+                                    }
                                     if (!mounted) return;
                                     setState(() {
                                       _statuses[item.id] = newStatus;

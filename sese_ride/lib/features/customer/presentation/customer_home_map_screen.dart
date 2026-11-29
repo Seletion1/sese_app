@@ -9,6 +9,7 @@ import 'package:sese_core/sese_core.dart';
 import '../../../widgets/map_provider.dart';
 import '../../notifications/notification_inbox_screen.dart';
 import '../../permissions/feature_permission_service.dart';
+import '../../permissions/location_permission_map_overlay.dart';
 import '../../permissions/permission_onboarding_service.dart';
 import '../../trips/models/trip_models.dart';
 import '../../trips/presentation/live_trip_screen.dart';
@@ -157,6 +158,9 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
       // position.  bestForNavigation uses GPS + sensor fusion and gives
       // sub-10 m accuracy on modern hardware; the 8 s limit prevents an
       // indefinite stall on devices where GPS takes long to acquire.
+      // Start continuous fixes regardless of whether the one-shot fix timed out.
+      _startPositionStream();
+
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
@@ -172,47 +176,48 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
       // Zoom 16 shows roughly 200 m per side — tight enough to confirm the
       // pin is on the correct building, not just the correct street block.
       _mapController.recenterTo(newPos, 16.0);
-      // Continuous fixes from here on: the blue dot tracks the ground truth
-      // and the camera follows until the user pans (see SeSeMapController).
-      // Best-effort — a dead stream simply leaves the one-shot fix in place.
-      try {
-        await _positionSub?.cancel();
-        _positionSub = Geolocator.getPositionStream(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 5,
-          ),
-        ).listen((fix) {
-          if (!mounted) return;
-          if (fix.isMocked) {
-            debugPrint('CustomerHomeMapScreen: Mock Location / Fake GPS detected!');
-            if (!_hasShownMockWarning) {
-              _hasShownMockWarning = true;
-              // ignore: discarded_futures
-              FakeGpsGuard.instance.showMockLocationWarning(context).then((_) {
-                _hasShownMockWarning = false;
-              });
-            }
-            return;
-          }
-          final updatedPos = LatLng(fix.latitude, fix.longitude);
-          final wasDefault = _position.latitude == 6.5244 && _position.longitude == 3.3792;
-          setState(() {
-            _position = updatedPos;
-          });
-          if (_mapController.isFollowingUser || wasDefault) {
-            _mapController.recenterTo(updatedPos, 16.0);
-          }
-          _mapInteractionController.onLocationUpdate(
-            fix.latitude,
-            fix.longitude,
-            speed: fix.speed,
-          );
-        });
-      } catch (_) {}
     } catch (_) {
       // No platform location (e.g. widget tests) — keep seeded default.
     }
+  }
+
+  void _startPositionStream() {
+    try {
+      _positionSub?.cancel();
+      _positionSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 5,
+        ),
+      ).listen((fix) {
+        if (!mounted) return;
+        if (fix.isMocked) {
+          debugPrint('CustomerHomeMapScreen: Mock Location / Fake GPS detected!');
+          if (!_hasShownMockWarning) {
+            _hasShownMockWarning = true;
+            // ignore: discarded_futures
+            FakeGpsGuard.instance.showMockLocationWarning(context).then((_) {
+              _hasShownMockWarning = false;
+            });
+          }
+          return;
+        }
+        final updatedPos = LatLng(fix.latitude, fix.longitude);
+        final wasDefault =
+            _position.latitude == 6.5244 && _position.longitude == 3.3792;
+        setState(() {
+          _position = updatedPos;
+        });
+        if (_mapController.isFollowingUser || wasDefault) {
+          _mapController.recenterTo(updatedPos, 16.0);
+        }
+        _mapInteractionController.onLocationUpdate(
+          fix.latitude,
+          fix.longitude,
+          speed: fix.speed,
+        );
+      });
+    } catch (_) {}
   }
 
   /// Contextual Just-In-Time recenter handler. If location permission was
@@ -300,6 +305,21 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
               markers: const [],
             ),
           ),
+          if (!_hasLocationPermission &&
+              SeseUniversalMap.debugTileProviderOverride == null &&
+              widget.user != null)
+            Positioned.fill(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 180),
+                child: LocationPermissionMapOverlay(
+                  user: widget.user!,
+                  role: UserRole.customer,
+                  onPermissionGranted: () {
+                    unawaited(_resolvePosition());
+                  },
+                ),
+              ),
+            ),
           // Real-time active order synchronization across customer devices.
           if (widget.user != null)
             Positioned(
