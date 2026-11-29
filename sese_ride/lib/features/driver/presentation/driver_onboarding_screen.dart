@@ -1237,7 +1237,7 @@ class DriverOnboardingService {
     if (provider == null) {
       throw const GoogleMapsException(
         'unconfigured',
-        'Map geocoding API is not configured in SeseHub.',
+        'Address search is temporarily unavailable. Please check your connection.',
       );
     }
     if (provider == MapProviderType.mapbox) {

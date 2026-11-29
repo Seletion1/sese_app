@@ -218,7 +218,7 @@ class _OsmMapViewState extends State<OsmMapView> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Map Service Not Configured',
+              'Map Temporarily Unavailable',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -227,7 +227,7 @@ class _OsmMapViewState extends State<OsmMapView> {
             ),
             const SizedBox(height: 4),
             Text(
-              'No active map API key is configured in SeseHub.',
+              'Map service is initializing. Please check your connection.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: isDark ? Colors.white54 : Colors.black54,

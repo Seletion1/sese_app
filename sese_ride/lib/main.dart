@@ -559,6 +559,7 @@ Future<void> _handleNativeCallAction(Map<String, String> payload) async {
 }
 
 StreamSubscription<ApiKeysConfig>? _apiKeysSub;
+StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
 
 Future<void> _initDynamicMapCredentials() async {
   // Keep native credentials in sync with real-time system_config/api_keys updates.
@@ -579,6 +580,16 @@ Future<void> _initDynamicMapCredentials() async {
     },
   );
 
+  await _remoteKeysSub?.cancel();
+  _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
+    (remoteKeys) {
+      MapConfigController.instance.applyRemoteKeysConfig(remoteKeys);
+    },
+    onError: (Object e) {
+      debugPrint('sese_ride: streamRemoteKeys listener warning: $e');
+    },
+  );
+
   try {
     final apiKeys = await const ApiKeysService()
         .fetchApiKeys()
@@ -594,7 +605,15 @@ Future<void> _initDynamicMapCredentials() async {
         'sese_ride: Dynamic map credentials initialized (provider: ${apiKeys.effectiveProvider})');
   } catch (e) {
     debugPrint('sese_ride: _initDynamicMapCredentials fallback warning: $e');
-    MapConfigController.instance.applyApiKeysConfig(const ApiKeysConfig());
+    try {
+      final remoteKeys = await const RemoteKeysService()
+          .fetchRemoteKeys()
+          .timeout(const Duration(seconds: 3));
+      MapConfigController.instance.applyRemoteKeysConfig(remoteKeys);
+      await _injectNativeMapCredentials(MapConfigController.instance.currentConfig);
+    } catch (_) {
+      // Retain pre-existing cached config without resetting to empty.
+    }
   }
 }
 

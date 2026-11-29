@@ -567,9 +567,9 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                 );
 
             bool isFallbackActive = false;
-            String fallbackMessage = 'Primary map provider unavailable.';
+            String fallbackMessage = 'Connecting map service...';
             String unconfiguredReason =
-                'No active map API key is configured in SeseHub.';
+                'Map service is initializing. Please check your connection.';
             final ctrl = MapConfigController.instance;
             final isForced = mapConfig.isForcedMode;
 
@@ -581,12 +581,11 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                     !ctrl.isMapboxFallbackActive) {
                   targetProvider = MapProvider.mapbox;
                   isFallbackActive = true;
-                  fallbackMessage =
-                      'Google Maps key not configured. Using Mapbox.';
+                  fallbackMessage = 'Connecting map service...';
                 } else {
                   targetProvider = MapProvider.unconfigured;
                   unconfiguredReason =
-                      'Google Maps API key is not configured in SeseHub.';
+                      'Map service is initializing. Please check your connection.';
                 }
               } else if (!gmsOk) {
                 if (!isForced &&
@@ -594,12 +593,11 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                     !ctrl.isMapboxFallbackActive) {
                   targetProvider = MapProvider.mapbox;
                   isFallbackActive = true;
-                  fallbackMessage =
-                      'Google Play Services unavailable. Using Mapbox.';
+                  fallbackMessage = 'Connecting map service...';
                 } else {
                   targetProvider = MapProvider.unconfigured;
                   unconfiguredReason =
-                      'Google Play Services unavailable on this device.';
+                      'Map service is initializing. Please check your connection.';
                 }
               } else if (!isForced &&
                   ctrl.isGoogleFallbackActive &&
@@ -607,20 +605,18 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                   !ctrl.isMapboxFallbackActive) {
                 targetProvider = MapProvider.mapbox;
                 isFallbackActive = true;
-                fallbackMessage = ctrl.fallbackReason ??
-                    'Google Maps unavailable. Using Mapbox.';
+                fallbackMessage = 'Connecting map service...';
               }
             } else if (targetProvider == MapProvider.mapbox) {
               if (!mapConfig.hasValidMapboxToken) {
                 if (!isForced && mapConfig.hasValidGoogleKey && gmsOk) {
                   targetProvider = MapProvider.googleMaps;
                   isFallbackActive = true;
-                  fallbackMessage =
-                      'Mapbox token not configured. Using Google Maps.';
+                  fallbackMessage = 'Connecting map service...';
                 } else {
                   targetProvider = MapProvider.unconfigured;
                   unconfiguredReason =
-                      'Mapbox access token is not configured in SeseHub.';
+                      'Map service is initializing. Please check your connection.';
                 }
               } else if (!isForced &&
                   ctrl.isMapboxFallbackActive &&
@@ -628,8 +624,7 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                   gmsOk) {
                 targetProvider = MapProvider.googleMaps;
                 isFallbackActive = true;
-                fallbackMessage = ctrl.mapboxFallbackReason ??
-                    'Mapbox unavailable. Falling back to Google Maps PAYG.';
+                fallbackMessage = 'Connecting map service...';
               }
             }
 
@@ -1215,7 +1210,7 @@ class _MapUnconfiguredView extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'Map Service Not Configured',
+            'Map Temporarily Unavailable',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
@@ -1224,7 +1219,9 @@ class _MapUnconfiguredView extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            reason,
+            reason.isNotEmpty
+                ? reason
+                : 'Map service is initializing. Please check your connection.',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: isDark ? Colors.white54 : Colors.black54,

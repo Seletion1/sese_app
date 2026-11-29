@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/api_keys_config.dart';
 import '../services/api_keys_service.dart';
+import '../services/remote_keys_service.dart';
 import 'global_map_config.dart';
 
 /// Centralized state manager for the global map engine configuration and billing hierarchy.
@@ -32,6 +33,7 @@ class MapConfigController {
       ValueNotifier<GlobalMapConfig>(const GlobalMapConfig());
 
   StreamSubscription<ApiKeysConfig>? _subscription;
+  StreamSubscription<RemoteKeysConfig>? _remoteKeysSubscription;
   ApiKeysConfig _latestApiKeys = const ApiKeysConfig();
   bool _hasApiKeysSnapshot = false;
   bool _autoFallback = true;
@@ -162,11 +164,21 @@ class MapConfigController {
       _subscription = const ApiKeysService().streamApiKeys().listen(
         applyApiKeysConfig,
         onError: (e) {
-          debugPrint('MapConfigController stream error: $e');
+          debugPrint('MapConfigController apiKeys stream warning: $e');
         },
       );
     } catch (e) {
-      debugPrint('MapConfigController initStream warning: $e');
+      debugPrint('MapConfigController apiKeys initStream warning: $e');
+    }
+    try {
+      _remoteKeysSubscription = const RemoteKeysService().streamRemoteKeys().listen(
+        applyRemoteKeysConfig,
+        onError: (e) {
+          debugPrint('MapConfigController remoteKeys stream warning: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('MapConfigController remoteKeys initStream warning: $e');
     }
   }
 
@@ -196,8 +208,27 @@ class MapConfigController {
     _mapboxUsageCount = apiKeys.effectiveMapboxCalls;
 
     final config = _buildEffectiveConfigFromApiKeys(apiKeys);
+    // If incoming config is empty but current config notifier value has a valid key,
+    // retain the valid config to prevent locking into an unconfigured error state on transient delays.
+    if (!config.hasAnyValidProvider && configNotifier.value.hasAnyValidProvider) {
+      return;
+    }
+
     configNotifier.value = config;
     if (!config.isGoogle || config.hasValidApiKey) {
+      _isGoogleFallbackActive = false;
+      _googleFallbackReason = null;
+    }
+  }
+
+  /// Applies a [RemoteKeysConfig] snapshot from `/system_config/remote_keys` or `/system_configs/global_default`.
+  void applyRemoteKeysConfig(RemoteKeysConfig remoteKeys) {
+    final mapConfig = remoteKeys.globalMapConfig;
+    if (!mapConfig.hasAnyValidProvider && configNotifier.value.hasAnyValidProvider) {
+      return;
+    }
+    configNotifier.value = mapConfig;
+    if (!mapConfig.isGoogle || mapConfig.hasValidApiKey) {
       _isGoogleFallbackActive = false;
       _googleFallbackReason = null;
     }
@@ -406,5 +437,6 @@ class MapConfigController {
 
   void dispose() {
     _subscription?.cancel();
+    _remoteKeysSubscription?.cancel();
   }
 }
