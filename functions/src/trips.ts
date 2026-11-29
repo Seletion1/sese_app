@@ -5078,14 +5078,33 @@ export const submitTripRating = guardedOnCall(async (request) => {
       const driverSnap = driverRef ? await tx.get(driverRef) : null;
       const driverData = driverSnap?.exists ? (driverSnap.data() || {}) : {};
 
-      // 2. Compute updated aggregates
+      // 2. Compute updated aggregates with rolling 50-trip window (FIFO queue max length 50)
       const currentSum = Number(userData.totalRatingSum || 0);
       const currentCount = Number(userData.totalRatingCount || 0);
+      const currentAvg = Number(userData.averageRating || 5.0);
 
-      const newSum = currentSum + rating;
-      const newCount = currentCount + 1;
-      const newAverage = Math.round((newSum / newCount) * 10) / 10;
-      const newPercentage = Math.round((newSum / (newCount * 5)) * 100);
+      let uRatingsWindow: number[] = Array.isArray(userData.recentRatings)
+        ? [...userData.recentRatings]
+        : [];
+
+      // Backwards compatibility fallback if recentRatings array is empty on existing account
+      if (uRatingsWindow.length === 0 && currentCount > 0) {
+        const seedVal = Math.round(currentAvg) || 5;
+        const seedCount = Math.min(currentCount, 50);
+        uRatingsWindow = Array(seedCount).fill(seedVal);
+      }
+
+      uRatingsWindow.push(rating);
+      if (uRatingsWindow.length > 50) {
+        uRatingsWindow = uRatingsWindow.slice(-50);
+      }
+
+      const uWindowCount = uRatingsWindow.length;
+      const uWindowSum = uRatingsWindow.reduce((a, b) => a + b, 0);
+      const newAverage = Math.round((uWindowSum / uWindowCount) * 10) / 10;
+      const newPercentage = Math.round((uWindowSum / (uWindowCount * 5)) * 100);
+      const totalCount = currentCount + 1;
+      const totalSum = currentSum + rating;
 
       // 3. ALL WRITES AFTER ALL READS
       tx.set(ratingRef, {
@@ -5103,8 +5122,9 @@ export const submitTripRating = guardedOnCall(async (request) => {
       tx.set(
         userRef,
         {
-          totalRatingSum: newSum,
-          totalRatingCount: newCount,
+          recentRatings: uRatingsWindow,
+          totalRatingSum: totalSum,
+          totalRatingCount: totalCount,
           averageRating: newAverage,
           ratingPercentage: newPercentage,
         },
@@ -5113,18 +5133,40 @@ export const submitTripRating = guardedOnCall(async (request) => {
 
       // Mirror to drivers/{ratedUserId} if rated party is a driver
       if (driverRef) {
-        const dSum = Number(driverData.totalRatingSum ?? currentSum ?? 0);
-        const dCount = Number(driverData.totalRatingCount ?? currentCount ?? 0);
-        const dNewSum = dSum + rating;
-        const dNewCount = dCount + 1;
-        const dNewAverage = Math.round((dNewSum / dNewCount) * 10) / 10;
-        const dNewPercentage = Math.round((dNewSum / (dNewCount * 5)) * 100);
+        const dCurrentSum = Number(driverData.totalRatingSum ?? currentSum ?? 0);
+        const dCurrentCount = Number(driverData.totalRatingCount ?? currentCount ?? 0);
+        const dCurrentAvg = Number(driverData.averageRating ?? currentAvg ?? 5.0);
+
+        let dRatingsWindow: number[] = Array.isArray(driverData.recentRatings)
+          ? [...driverData.recentRatings]
+          : Array.isArray(userData.recentRatings)
+            ? [...userData.recentRatings]
+            : [];
+
+        if (dRatingsWindow.length === 0 && dCurrentCount > 0) {
+          const seedVal = Math.round(dCurrentAvg) || 5;
+          const seedCount = Math.min(dCurrentCount, 50);
+          dRatingsWindow = Array(seedCount).fill(seedVal);
+        }
+
+        dRatingsWindow.push(rating);
+        if (dRatingsWindow.length > 50) {
+          dRatingsWindow = dRatingsWindow.slice(-50);
+        }
+
+        const dWindowCount = dRatingsWindow.length;
+        const dWindowSum = dRatingsWindow.reduce((a, b) => a + b, 0);
+        const dNewAverage = Math.round((dWindowSum / dWindowCount) * 10) / 10;
+        const dNewPercentage = Math.round((dWindowSum / (dWindowCount * 5)) * 100);
+        const dTotalCount = dCurrentCount + 1;
+        const dTotalSum = dCurrentSum + rating;
 
         tx.set(
           driverRef,
           {
-            totalRatingSum: dNewSum,
-            totalRatingCount: dNewCount,
+            recentRatings: dRatingsWindow,
+            totalRatingSum: dTotalSum,
+            totalRatingCount: dTotalCount,
             averageRating: dNewAverage,
             rating: dNewAverage,
             ratingPercentage: dNewPercentage,

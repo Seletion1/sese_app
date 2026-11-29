@@ -24,8 +24,11 @@ class AppUser {
   final int totalRatingCount;
 
   /// Star Score % = (totalRatingSum / (totalRatingCount * 5)) * 100.
-  /// 0.0 until the driver has at least one rating.
+  /// 0.0 until the user has at least one rating.
   final double ratingPercentage;
+
+  /// Sliding window of the last 50 rated trips (FIFO queue max length 50).
+  final List<int> recentRatings;
 
   /// The human-readable sequential Member ID assigned upon verification
   /// (e.g. "SC0001" for customers, "SD0001" for drivers, "SH0001" for staff).
@@ -55,6 +58,7 @@ class AppUser {
     this.sequentialId = '',
     this.referredBy = '',
     this.ratingPercentage = 0.0,
+    this.recentRatings = const [],
     this.isNewRegistration = false,
   });
 
@@ -87,6 +91,7 @@ class AppUser {
       'totalRatingSum': totalRatingSum,
       'totalRatingCount': totalRatingCount,
       'ratingPercentage': ratingPercentage,
+      if (recentRatings.isNotEmpty) 'recentRatings': recentRatings,
       if (sequentialId.isNotEmpty) 'sequentialId': sequentialId,
       if (referredBy.isNotEmpty) 'referredBy': referredBy,
     };
@@ -99,6 +104,13 @@ class AppUser {
   }
 
   factory AppUser.fromMap(Map<String, dynamic> map) {
+    final avg = safeNum(map['averageRating'])?.toDouble() ?? 5.0;
+    final count = safeNum(map['totalRatingCount'])?.toInt() ?? 0;
+    final rawPct = safeNum(map['ratingPercentage'])?.toDouble();
+    final pct = (rawPct != null && rawPct > 0.0)
+        ? rawPct
+        : (count > 0 || avg > 0 ? ((avg / 5.0) * 100.0).clamp(0.0, 100.0) : 0.0);
+
     return AppUser(
       uid: map['uid'] ?? '',
       fullName: map['fullName'] ?? '',
@@ -114,10 +126,17 @@ class AppUser {
                   ? 'verified'
                   : ''))
           .toString(),
-      averageRating: safeNum(map['averageRating'])?.toDouble() ?? 5.0,
+      averageRating: avg,
       totalRatingSum: safeNum(map['totalRatingSum'])?.toInt() ?? 0,
-      totalRatingCount: safeNum(map['totalRatingCount'])?.toInt() ?? 0,
-      ratingPercentage: safeNum(map['ratingPercentage'])?.toDouble() ?? 0.0,
+      totalRatingCount: count,
+      ratingPercentage: pct,
+      recentRatings: () {
+        final raw = map['recentRatings'];
+        if (raw is List) {
+          return raw.map((e) => safeNum(e)?.toInt() ?? 5).whereType<int>().toList();
+        }
+        return const <int>[];
+      }(),
       sequentialId: (map['sequentialId'] ?? '').toString(),
       referredBy: (map['referredBy'] ?? map['referrerId'] ?? map['referred_by_code'] ?? '').toString().trim(),
     );

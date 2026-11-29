@@ -50,8 +50,11 @@ class DriverProfile {
   final int totalRatingSum;
   final int totalRatingCount;
 
-  /// Star Score % = (totalRatingSum / (totalRatingCount * 5)) * 100.
+  /// Star Score % = (windowSum / (windowCount * 5)) * 100 on last 50 rated trips.
   final double ratingPercentage;
+
+  /// Rolling window of the last 50 rated trips (FIFO queue max length 50).
+  final List<int> recentRatings;
 
   /// Resubmitted photo tracking fields for 6-month cooldown & review pipeline.
   final String pendingPhotoUrl;
@@ -85,6 +88,7 @@ class DriverProfile {
     this.totalRatingSum = 0,
     this.totalRatingCount = 0,
     this.ratingPercentage = 0.0,
+    this.recentRatings = const [],
     this.pendingPhotoUrl = '',
     this.isPendingPhotoReview = false,
     this.photoVerificationStatus = '',
@@ -112,6 +116,13 @@ class DriverProfile {
         return null;
       }
     }
+
+    final avgRating = (map['averageRating'] as num?)?.toDouble() ?? 5.0;
+    final ratingCount = (map['totalRatingCount'] as num?)?.toInt() ?? 0;
+    final rawPct = (map['ratingPercentage'] as num?)?.toDouble();
+    final pct = (rawPct != null && rawPct > 0.0)
+        ? rawPct
+        : (ratingCount > 0 || avgRating > 0 ? ((avgRating / 5.0) * 100.0).clamp(0.0, 100.0) : 0.0);
 
     return DriverProfile(
       uid: uid,
@@ -153,10 +164,17 @@ class DriverProfile {
       profileRejectionReason:
           (map[DriverVerification.fieldProfileRejectionReason] ?? '').toString(),
       sequentialId: (map['sequentialId'] ?? '').toString(),
-      averageRating: (map['averageRating'] as num?)?.toDouble() ?? 5.0,
+      averageRating: avgRating,
       totalRatingSum: (map['totalRatingSum'] as num?)?.toInt() ?? 0,
-      totalRatingCount: (map['totalRatingCount'] as num?)?.toInt() ?? 0,
-      ratingPercentage: (map['ratingPercentage'] as num?)?.toDouble() ?? 0.0,
+      totalRatingCount: ratingCount,
+      ratingPercentage: pct,
+      recentRatings: () {
+        final raw = map['recentRatings'];
+        if (raw is List) {
+          return raw.map((e) => safeNum(e)?.toInt() ?? 5).whereType<int>().toList();
+        }
+        return const <int>[];
+      }(),
       pendingPhotoUrl: (map['pendingPhotoUrl'] ?? '').toString(),
       isPendingPhotoReview: map['isPendingPhotoReview'] == true ||
           map['photoVerificationStatus'] == 'pending_review' ||
