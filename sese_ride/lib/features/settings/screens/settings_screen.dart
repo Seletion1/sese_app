@@ -70,10 +70,25 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 16),
             const _SectionHeader('Auto Online Schedule'),
             AutoOnlineScheduleCard(driverId: user.uid),
-            const SizedBox(height: 20),
-            const _SectionHeader('Navigation & Quick-Return'),
-            const QuickReturnBubbleSection(),
-            const SizedBox(height: 8),
+            StreamBuilder<RemoteKeysConfig>(
+              stream: RemoteKeysService().streamRemoteKeys(),
+              initialData: RemoteKeysService().cachedConfig,
+              builder: (context, remoteSnap) {
+                final cfg = remoteSnap.data ?? RemoteKeysService().cachedConfig;
+                if (!cfg.enableQuickReturnBubble) {
+                  return const SizedBox.shrink();
+                }
+                return const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(height: 20),
+                    _SectionHeader('Navigation & Quick-Return'),
+                    QuickReturnBubbleSection(),
+                    SizedBox(height: 8),
+                  ],
+                );
+              },
+            ),
           ] else ...[
             const _SectionHeader('Preferences'),
           ],
@@ -955,6 +970,9 @@ class _QuickReturnBubbleSectionState extends State<QuickReturnBubbleSection>
       );
     }
 
+    final hubDisableAllowed =
+        DriverPresenceService.instance.isDriverDisableAllowed();
+
     // Android Switch toggle
     return Card(
       child: SwitchListTile(
@@ -966,17 +984,21 @@ class _QuickReturnBubbleSectionState extends State<QuickReturnBubbleSection>
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         subtitle: Text(
-          _permissionGranted
-              ? 'Display floating icon over navigation apps to quickly return to orders.'
-              : 'Permission required: Tap to enable "Display over other apps".',
+          !hubDisableAllowed
+              ? 'Enforced by SeSe Hub policy while online.'
+              : (_permissionGranted
+                  ? 'Display floating icon over navigation apps to quickly return to orders.'
+                  : 'Permission required: Tap to enable "Display over other apps".'),
           style: TextStyle(
             fontSize: 12,
-            color: _permissionGranted ? const Color(0xFF888888) : Colors.orangeAccent,
+            color: !hubDisableAllowed
+                ? AppColors.seseGold
+                : (_permissionGranted ? const Color(0xFF888888) : Colors.orangeAccent),
           ),
         ),
-        value: _enabled && _permissionGranted,
+        value: (!hubDisableAllowed || _enabled) && _permissionGranted,
         activeColor: AppColors.seseGold,
-        onChanged: _onToggle,
+        onChanged: hubDisableAllowed ? _onToggle : null,
       ),
     );
   }

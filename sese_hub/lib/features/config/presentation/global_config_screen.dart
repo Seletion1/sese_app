@@ -243,6 +243,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _freeWaitingMinutesCtrl = TextEditingController(text: '10');
   final _waitingRatePerMinuteCtrl = TextEditingController(text: '20');
   bool _driverBreakEnabled = true;
+  bool _enableQuickReturnBubble = true;
+  bool _allowDriverDisableBubble = true;
   bool _enableWaitingTimeBilling = true;
   bool _enableCancellationLock = true;
 
@@ -427,6 +429,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       _driverBreakOption1Ctrl.text = remoteKeys.driverBreakOption1Minutes.toString();
       _driverBreakOption2Ctrl.text = remoteKeys.driverBreakOption2Minutes.toString();
       _driverBreakEnabled = remoteKeys.driverBreakEnabled;
+      _enableQuickReturnBubble = remoteKeys.enableQuickReturnBubble;
+      _allowDriverDisableBubble = remoteKeys.allowDriverDisableBubble;
       _dropoffRadiusCtrl.text = remoteKeys.dropoffCompletionRadiusMeters.toStringAsFixed(0);
       _maxVisibleBidsCtrl.text = maxBids.toString();
       _radiusCtrl.text = tuning.dispatchRadiusKm.toString();
@@ -761,6 +765,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         driverBreakOption2Minutes:
             int.tryParse(_driverBreakOption2Ctrl.text.trim()) ?? 60,
         driverBreakEnabled: _driverBreakEnabled,
+        enableQuickReturnBubble: _enableQuickReturnBubble,
+        allowDriverDisableBubble: _allowDriverDisableBubble,
         dropoffCompletionRadiusMeters:
             double.tryParse(_dropoffRadiusCtrl.text.trim()) ?? 500.0,
         googleMonthlyCap:
@@ -1507,6 +1513,30 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     onChanged: (val) {
                       setState(() => _forceDeliveryPinSystemWide = val);
                     },
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 280,
+                  child: SwitchListTile(
+                    title: const Text('Enable Quick-Return Bubble'),
+                    subtitle: const Text('Master switch for driver floating bubble'),
+                    value: _enableQuickReturnBubble,
+                    onChanged: (val) {
+                      setState(() => _enableQuickReturnBubble = val);
+                    },
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 280,
+                  child: SwitchListTile(
+                    title: const Text('Allow Driver Self-Disable'),
+                    subtitle: const Text('Allow drivers to toggle bubble in settings'),
+                    value: _allowDriverDisableBubble,
+                    onChanged: _enableQuickReturnBubble
+                        ? (val) {
+                            setState(() => _allowDriverDisableBubble = val);
+                          }
+                        : null,
                   ),
                 ),
                 _CappedField(

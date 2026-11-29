@@ -51,8 +51,25 @@ class DriverPresenceService {
 
   bool get isIos => !forceUnsupported && !kIsWeb && Platform.isIOS;
 
-  /// Returns whether the driver has enabled the quick-return bubble in settings.
+  /// Returns whether the quick-return bubble feature is enabled globally by SeseHub.
+  bool isHubBubbleEnabled() {
+    return RemoteKeysService().cachedConfig.enableQuickReturnBubble;
+  }
+
+  /// Returns whether the driver is allowed to self-disable the bubble.
+  bool isDriverDisableAllowed() {
+    return RemoteKeysService().cachedConfig.allowDriverDisableBubble;
+  }
+
+  /// Returns effective bubble enabled state combining Hub master switch,
+  /// driver self-service preference, and Hub policy enforcement.
   Future<bool> isBubbleSettingEnabled() async {
+    final cfg = RemoteKeysService().cachedConfig;
+    // 1. Hub master switch OFF -> Bubble disabled globally for all drivers.
+    if (!cfg.enableQuickReturnBubble) return false;
+    // 2. Hub policy forbids self-service disablement -> Enforced ON for all online drivers.
+    if (!cfg.allowDriverDisableBubble) return true;
+    // 3. Hub allows driver choice -> Check local SharedPreferences preference.
     try {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getBool(bubblePrefKey) ?? true;
@@ -116,9 +133,14 @@ class DriverPresenceService {
     await hideBubble();
   }
 
-  /// Shows the native floating SeSe bubble if permitted and online.
+  /// Shows the native floating SeSe bubble if permitted, online, and enabled by Hub.
   Future<void> showBubble() async {
     if (!isAndroidOverlaySupported) return;
+    final enabled = await isBubbleSettingEnabled();
+    if (!enabled) {
+      await hideBubble();
+      return;
+    }
     await DriverWakeService.instance.showFloatingBubble();
   }
 

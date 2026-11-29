@@ -418,6 +418,8 @@ void main() {
       expect(defaultConfig.paystackPublicKey, '');
       expect(defaultConfig.activeMapProvider, 'google');
       expect(defaultConfig.googleMonthlyCap, 20000);
+      expect(defaultConfig.enableQuickReturnBubble, isTrue);
+      expect(defaultConfig.allowDriverDisableBubble, isTrue);
 
       // Invalid Paystack key gets sanitized to empty string
       final invalidKeyConfig = RemoteKeysConfig.fromMap({

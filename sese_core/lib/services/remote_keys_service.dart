@@ -50,6 +50,8 @@ class RemoteKeysConfig {
   final int driverBreakOption1Minutes;
   final int driverBreakOption2Minutes;
   final bool driverBreakEnabled;
+  final bool enableQuickReturnBubble;
+  final bool allowDriverDisableBubble;
 
   /// Maximum allowed driver drop-off completion radius in meters (default 500m).
   ///
@@ -88,6 +90,8 @@ class RemoteKeysConfig {
     this.driverBreakOption1Minutes = 30,
     this.driverBreakOption2Minutes = 60,
     this.driverBreakEnabled = true,
+    this.enableQuickReturnBubble = true,
+    this.allowDriverDisableBubble = true,
     this.dropoffCompletionRadiusMeters = 500.0,
     this.googleMonthlyCap = 20000,
     this.mapboxMonthlyCap = 50000,
@@ -251,6 +255,10 @@ class RemoteKeysConfig {
           map['driver_break_option_2_minutes'] ?? map['driverBreakOption2Minutes'],
           60),
       driverBreakEnabled: (map['driver_break_enabled'] ?? map['driverBreakEnabled']) != false,
+      enableQuickReturnBubble:
+          (map['enable_quick_return_bubble'] ?? map['enableQuickReturnBubble']) != false,
+      allowDriverDisableBubble:
+          (map['allow_driver_disable_bubble'] ?? map['allowDriverDisableBubble']) != false,
       dropoffCompletionRadiusMeters: (map['dropoffCompletionRadiusMeters'] is num)
           ? (map['dropoffCompletionRadiusMeters'] as num).toDouble()
           : ((map['dropoff_completion_radius_meters'] is num)
@@ -380,6 +388,10 @@ class RemoteKeysConfig {
       'driverBreakOption2Minutes': driverBreakOption2Minutes,
       'driver_break_enabled': driverBreakEnabled,
       'driverBreakEnabled': driverBreakEnabled,
+      'enable_quick_return_bubble': enableQuickReturnBubble,
+      'enableQuickReturnBubble': enableQuickReturnBubble,
+      'allow_driver_disable_bubble': allowDriverDisableBubble,
+      'allowDriverDisableBubble': allowDriverDisableBubble,
       'dropoffCompletionRadiusMeters': dropoffCompletionRadiusMeters,
       'dropoff_completion_radius_meters': dropoffCompletionRadiusMeters,
       'updatedAt': FieldValue.serverTimestamp(),
@@ -403,17 +415,23 @@ class RemoteKeysService {
     }
   }
 
+  static RemoteKeysConfig _cachedConfig = const RemoteKeysConfig();
+  RemoteKeysConfig get cachedConfig => _cachedConfig;
+
   Stream<RemoteKeysConfig> streamRemoteKeys() {
     final db = _db;
-    if (db == null) return Stream.value(const RemoteKeysConfig());
+    if (db == null) return Stream.value(_cachedConfig);
     return db
         .collection('system_configs')
         .doc('global_default')
         .snapshots()
-        .map((snap) => RemoteKeysConfig.fromMap(snap.data()))
-        .handleError((Object error) {
+        .map((snap) {
+      final cfg = RemoteKeysConfig.fromMap(snap.data());
+      _cachedConfig = cfg;
+      return cfg;
+    }).handleError((Object error) {
       debugPrint('RemoteKeysService.streamRemoteKeys fallback warning: $error');
-      return const RemoteKeysConfig();
+      return _cachedConfig;
     });
   }
 
@@ -424,23 +442,29 @@ class RemoteKeysService {
   Future<RemoteKeysConfig> fetchRemoteKeys() async {
     try {
       final db = _db;
-      if (db == null) return const RemoteKeysConfig();
+      if (db == null) return _cachedConfig;
       final altSnap = await db.collection('system_configs').doc('global_default').get();
       if (altSnap.exists && altSnap.data() != null) {
-        return RemoteKeysConfig.fromMap(altSnap.data());
+        final cfg = RemoteKeysConfig.fromMap(altSnap.data());
+        _cachedConfig = cfg;
+        return cfg;
       }
       final snap = await db.collection('system_config').doc('remote_keys').get();
       if (snap.exists && snap.data() != null) {
-        return RemoteKeysConfig.fromMap(snap.data());
+        final cfg = RemoteKeysConfig.fromMap(snap.data());
+        _cachedConfig = cfg;
+        return cfg;
       }
       final globalSnap = await db.collection('system_config').doc('global_default').get();
       if (globalSnap.exists && globalSnap.data() != null) {
-        return RemoteKeysConfig.fromMap(globalSnap.data());
+        final cfg = RemoteKeysConfig.fromMap(globalSnap.data());
+        _cachedConfig = cfg;
+        return cfg;
       }
-      return const RemoteKeysConfig();
+      return _cachedConfig;
     } catch (e) {
       debugPrint('RemoteKeysService.fetchRemoteKeys error: $e');
-      return const RemoteKeysConfig();
+      return _cachedConfig;
     }
   }
 
