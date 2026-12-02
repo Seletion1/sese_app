@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -308,6 +310,7 @@ class HubStaffRecord {
   factory HubStaffRecord.fromMap(Map<String, dynamic> map) {
     final rawScopes = map['scopes'];
     final rawPerms = map['assignedPermissions'];
+    final rawStatus = (map['status'] ?? 'active').toString().toLowerCase().trim();
     return HubStaffRecord(
       email: (map['email'] ?? '').toString(),
       roleRaw: (map['role'] ?? '').toString(),
@@ -318,7 +321,10 @@ class HubStaffRecord {
           ? rawPerms.map((e) => e.toString()).toList()
           : const [],
       assignedBy: (map['assignedBy'] ?? '').toString(),
-      active: map['active'] != false,
+      active: map['active'] == true &&
+          rawStatus != 'revoked' &&
+          rawStatus != 'suspended' &&
+          rawStatus != 'inactive',
       sequentialId: (map['sequentialId'] ?? '').toString(),
       countryScope: normalizeCountryScope(
         (map['countryScope'] ?? map['country_scope'] ?? map['country'])
@@ -495,29 +501,43 @@ class HubAccessService {
     }
 
     final cacheKey = 'cached_hub_access_${clean.toLowerCase()}';
-    final cachedData = LocalCacheService.instance.getJsonMap(cacheKey);
-    final cachedResult =
-        cachedData != null ? HubAccessResult.fromMap(cachedData) : null;
 
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user != null) {
-        final idToken = await user.getIdTokenResult(true);
-        if (idToken.claims?['admin'] == true ||
-            idToken.claims?['role'] == 'SUPER_ADMIN' ||
-            idToken.claims?['role'] == 'super_admin') {
-          final res = HubAccessResult.qualified(
-            role: UserRole.superRole,
-            isOwner: true,
-            assignedPermissions: hubModuleCatalog.keys.toList(),
-            countryScope: countryScopeGlobal,
-          );
-          LocalCacheService.instance.setJsonMap(cacheKey, res.toMap());
-          return res;
+    // Zero-trust email verification gate: when Firebase is active, never grant
+    // staff or owner privileges to an account whose email is unverified.
+    if (Firebase.apps.isNotEmpty) {
+      try {
+        final user = FirebaseAuth.instance.currentUser;
+        if (user != null) {
+          if (!user.emailVerified) {
+            try {
+              await user.reload();
+            } catch (_) {}
+          }
+          final isGoogleProvider =
+              user.providerData.any((p) => p.providerId == 'google.com');
+          final isVerified = user.emailVerified || isGoogleProvider;
+          if (!isVerified) {
+            debugPrint(
+                'HubAccessService.checkAccess: unverified email for "$clean" -> unqualified.');
+            LocalCacheService.instance.remove(cacheKey);
+            return const HubAccessResult.unqualified();
+          }
+          final idToken = await user.getIdTokenResult(true);
+          if (idToken.claims?['admin'] == true ||
+              idToken.claims?['role'] == 'SUPER_ADMIN' ||
+              idToken.claims?['role'] == 'super_admin') {
+            final res = HubAccessResult.qualified(
+              role: UserRole.superRole,
+              isOwner: true,
+              assignedPermissions: hubModuleCatalog.keys.toList(),
+              countryScope: countryScopeGlobal,
+            );
+            return res;
+          }
         }
+      } catch (e) {
+        debugPrint('HubAccessService: pre-check token refresh failed: $e');
       }
-    } catch (e) {
-      debugPrint('HubAccessService: pre-check token refresh failed: $e');
     }
 
     // Owner bootstrap: permanent Super authority, no document required —
@@ -547,22 +567,39 @@ class HubAccessService {
         });
       }
 
-      final res = HubAccessResult.qualified(
+      // Best-effort trigger bootstrapHubOwner Cloud Function if user is signed in
+      try {
+        if (Firebase.apps.isNotEmpty && FirebaseAuth.instance.currentUser != null) {
+          FirebaseFunctions.instance
+              .httpsCallable('bootstrapHubOwner')
+              .call<Map<String, dynamic>>({})
+              .then((_) async {
+            final u = FirebaseAuth.instance.currentUser;
+            if (u != null) {
+              await u.getIdTokenResult(true);
+            }
+          }).catchError((e) {
+            debugPrint('HubAccessService: bootstrapHubOwner callable failed: $e');
+          });
+        }
+      } catch (e) {
+        debugPrint('HubAccessService: bootstrapHubOwner trigger error: $e');
+      }
+
+      return HubAccessResult.qualified(
         role: UserRole.superRole,
         isOwner: true,
         assignedPermissions: hubModuleCatalog.keys.toList(),
         countryScope: countryScopeGlobal,
       );
-      LocalCacheService.instance.setJsonMap(cacheKey, res.toMap());
-      return res;
     }
 
     final db = _db;
     if (db == null) {
-      // Firestore unreachable: fall back to cached qualified access if available
-      if (cachedResult != null && cachedResult.qualified) {
-        return cachedResult;
-      }
+      // Zero-trust fail-closed on missing live verification: never serve stale
+      // cached admin grants when Firestore is unavailable (a revoked staffer
+      // could otherwise retain access offline). Keep session for retry.
+      LocalCacheService.instance.remove(cacheKey);
       debugPrint(
         'HubAccessService.checkAccess: Firestore unavailable for "$clean" '
         '-> verification error (session preserved).',
@@ -594,15 +631,13 @@ class HubAccessService {
             LocalCacheService.instance.remove(cacheKey);
             return const HubAccessResult.unqualified();
           }
-          final res = HubAccessResult.qualified(
+          return HubAccessResult.qualified(
             role: role,
             isOwner: false,
             record: record,
             assignedPermissions: record.assignedPermissions,
             countryScope: record.countryScope,
           );
-          LocalCacheService.instance.setJsonMap(cacheKey, res.toMap());
-          return res;
         }
       } catch (e) {
         // Read failure (network / PERMISSION_DENIED / App Check): remember
@@ -614,12 +649,7 @@ class HubAccessService {
       }
     }
     if (readError != null) {
-      if (cachedResult != null && cachedResult.qualified) {
-        debugPrint(
-          'HubAccessService.checkAccess: read failed, falling back to cached qualified access for "$clean"',
-        );
-        return cachedResult;
-      }
+      LocalCacheService.instance.remove(cacheKey);
       debugPrint(
         'HubAccessService.checkAccess: could not verify "$clean" '
         '(read error) -> verification error (session preserved).',

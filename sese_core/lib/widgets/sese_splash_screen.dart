@@ -22,14 +22,20 @@ class SeSeSplashScreen extends StatefulWidget {
   final Duration minDuration;
   final String? subtitle;
 
+  /// Optional startup initialization future awaited alongside [minDuration]
+  /// before transitioning to [nextScreen]. Keeping heavy initialization here
+  /// lets Flutter render the branded splash on Frame 1 without blocking `runApp`.
+  final Future<void>? readyFuture;
+
   /// Brand variant: ride shows the SeSe mark, hub shows SeSe + HUB wordmark.
   final SeSeLogoVariant logoVariant;
 
   const SeSeSplashScreen({
     super.key,
     required this.nextScreen,
-    this.minDuration = const Duration(milliseconds: 2000),
+    this.minDuration = const Duration(milliseconds: 1100),
     this.subtitle,
+    this.readyFuture,
     this.logoVariant = SeSeLogoVariant.ride,
   });
 
@@ -51,37 +57,27 @@ class _SeSeSplashScreenState extends State<SeSeSplashScreen>
   void initState() {
     super.initState();
 
-    // --- Entrance: scale + fade ---
+    // --- Entrance: start already visible to match the native splash seamlessly ---
     _entranceController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 700),
     );
 
-    _scaleAnimation = Tween<double>(begin: 0.80, end: 1.0).animate(
+    _scaleAnimation = Tween<double>(begin: 0.96, end: 1.0).animate(
       CurvedAnimation(parent: _entranceController, curve: Curves.easeOutCubic),
     );
 
-    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _entranceController,
-        curve: const Interval(0.0, 0.7, curve: Curves.easeIn),
-      ),
-    );
+    _fadeAnimation = const AlwaysStoppedAnimation<double>(1.0);
 
-    _subtitleFadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _entranceController,
-        curve: const Interval(0.5, 1.0, curve: Curves.easeOut),
-      ),
-    );
+    _subtitleFadeAnimation = const AlwaysStoppedAnimation<double>(1.0);
 
     // --- Glow pulse: one slow breathe cycle ---
     _glowController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2000),
+      duration: const Duration(milliseconds: 1800),
     );
 
-    _glowAnimation = Tween<double>(begin: 0.10, end: 0.28).animate(
+    _glowAnimation = Tween<double>(begin: 0.14, end: 0.28).animate(
       CurvedAnimation(parent: _glowController, curve: Curves.easeInOut),
     );
 
@@ -89,12 +85,14 @@ class _SeSeSplashScreenState extends State<SeSeSplashScreen>
       if (mounted) _glowController.repeat(reverse: true);
     });
 
-    // Navigate to next screen after minDuration.
-    Future.delayed(widget.minDuration, () {
+    // Wait for both minimum splash display time and optional bootstrap future.
+    final minWait = Future<void>.delayed(widget.minDuration);
+    final readiness = widget.readyFuture ?? Future<void>.value();
+    Future.wait([minWait, readiness.catchError((_) {})]).then((_) {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(
-          transitionDuration: const Duration(milliseconds: 700),
+          transitionDuration: const Duration(milliseconds: 450),
           pageBuilder: (_, animation, _) => FadeTransition(
             opacity: animation,
             child: widget.nextScreen,

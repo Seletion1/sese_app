@@ -19,6 +19,7 @@ service cloud.firestore {
     function isOwnerEmail() {
       return isAuthenticated() && (
         (request.auth.token.email != null &&
+         (request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'google.com') &&
          request.auth.token.email.lower() in ['bamiduromichael2@gmail.com', 'bamiduromichael1@gmail.com']) ||
         getUserRole() == 'SUPER_ADMIN' ||
         getUserRole() == 'ROLE_SUPER_ADMIN' ||
@@ -60,20 +61,21 @@ service cloud.firestore {
     function isHubStaff() {
       return isAuthenticated() &&
         request.auth.token.email != null &&
+        (request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'google.com') &&
         (
           request.auth.token.email.lower() in ['bamiduromichael2@gmail.com', 'bamiduromichael1@gmail.com'] ||
           (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
-           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('active', true) == true &&
-           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('status', 'active') == 'active') ||
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('active', false) == true &&
+           !(get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('status', 'active') in ['revoked', 'suspended', 'inactive'])) ||
           (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)) &&
-           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('active', true) == true &&
-           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('status', 'active') == 'active') ||
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('active', false) == true &&
+           !(get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('status', 'active') in ['revoked', 'suspended', 'inactive'])) ||
           (exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())) &&
-           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.get('active', true) == true &&
-           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.get('status', 'active') == 'active') ||
+           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.get('active', false) == true &&
+           !(get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.get('status', 'active') in ['revoked', 'suspended', 'inactive'])) ||
           (exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email)) &&
-           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.get('active', true) == true &&
-           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.get('status', 'active') == 'active')
+           get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.get('active', false) == true &&
+           !(get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.get('status', 'active') in ['revoked', 'suspended', 'inactive']))
         );
     }
 
@@ -108,6 +110,7 @@ service cloud.firestore {
     function isPrimaryHubOwner() {
       return (isAuthenticated() &&
         request.auth.token.email != null &&
+        (request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'google.com') &&
         request.auth.token.email.lower() in ['bamiduromichael2@gmail.com', 'bamiduromichael1@gmail.com']) ||
         isSuperAdmin() ||
         (isAuthenticated() && (
@@ -276,7 +279,7 @@ service cloud.firestore {
         (isAuthenticated() && resource.data.tier1_driver_id == request.auth.uid) ||
         (isAuthenticated() && resource.data.targeted_driver_ids is list &&
           resource.data.targeted_driver_ids.hasAny([request.auth.uid])) ||
-        (isAuthenticated() &&
+        (isDriver() && isNotSuspended() &&
           resource.data.status in ['MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'SEARCHING', 'broadcasted']);
       allow create: if (isAgent() && isNotSuspended()) ||
         isValidCustomerOrderCreate();
@@ -286,6 +289,7 @@ service cloud.firestore {
            .hasOnly(['bidding', 'updatedAt']) &&
          request.resource.data.status == resource.data.status) ||
         (isNotSuspended() && resource.data.receiverId == request.auth.uid &&
+         resource.data.status == 'awaiting_receiver_consent' &&
          request.resource.data.diff(resource.data).affectedKeys()
            .hasOnly(['receiverConsent', 'receiverConsentBy', 'receiverConsentAt', 'status', 'updatedAt']) &&
          request.resource.data.receiverConsentBy == request.auth.uid &&
@@ -293,12 +297,14 @@ service cloud.firestore {
            request.resource.data.receiverConsent == 'accepted'
              ? 'SEARCHING'
              : 'cancelled')) ||
-        (isNotSuspended() && resource.data.driverId == request.auth.uid &&
+        (isDriver() && isNotSuspended() && resource.data.driverId == request.auth.uid &&
          request.resource.data.diff(resource.data).affectedKeys()
-           .hasOnly(['cashCheckpoints', 'deliveryPinVerified', 'status', 'updatedAt']) &&
+           .hasOnly(['status', 'updatedAt']) &&
          request.resource.data.status in ['ARRIVED', 'PICKED_UP', 'IN_TRANSIT', resource.data.status] &&
          (request.resource.data.status != 'COMPLETED' || resource.data.status == 'COMPLETED')) ||
-        (isNotSuspended() && resource.data.status == 'unassigned' &&
+        (isDriver() && isNotSuspended() &&
+         resource.data.status == 'unassigned' &&
+         resource.data.get('driverId', '') == '' &&
          request.resource.data.driverId == request.auth.uid &&
          request.resource.data.status == 'assigned' &&
          request.resource.data.get('fareMinor', 0) == resource.data.get('fareMinor', 0) &&
@@ -307,16 +313,34 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
 
       // PROMPT 71 & Hybrid Dispatch: per-driver bid documents. A driver reads/writes only their
-      // own bid; agents may review all bids; order customer reads incoming bids.
+      // own pending bid; agents may review all bids; order customer reads incoming bids.
       match /bids/{bidId} {
         allow read: if isAgent() || isOwner(bidId) ||
           (isAuthenticated() && get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid);
-        allow create: if (isAgent() || isOwner(bidId)) && isNotSuspended();
-        allow update: if (isAgent() || isOwner(bidId)) && isNotSuspended() ||
-          (isAuthenticated() &&
-           get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-           request.resource.data.status in ['accepted', 'declined']);
+        allow create: if isAgent() || (
+          isDriver() && isNotSuspended() && isOwner(bidId) &&
+          request.resource.data.driverId == request.auth.uid &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.get('offeredFare', 1) is number &&
+          request.resource.data.get('offeredFare', 1) > 0 &&
+          request.resource.data.get('offeredFare', 1) <= 10000000
+        );
+        allow update: if isAgent() || (
+          isDriver() && isNotSuspended() && isOwner(bidId) &&
+          resource.data.status == 'pending' &&
+          request.resource.data.driverId == request.auth.uid &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.get('offeredFare', 1) is number &&
+          request.resource.data.get('offeredFare', 1) > 0 &&
+          request.resource.data.get('offeredFare', 1) <= 10000000 &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offeredFare', 'amount', 'etaMinutes', 'updatedAt', 'note'])
+        ) || (
+          isAuthenticated() && isNotSuspended() &&
+          get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid &&
+          resource.data.status == 'pending' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          request.resource.data.status in ['accepted', 'declined']
+        );
         allow delete: if isSuperAdmin();
       }
     }
@@ -335,14 +359,15 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         resource.data.driverId == request.auth.uid ||
         resource.data.assignedDriverId == request.auth.uid ||
-        resource.data.status in ['broadcasted', 'searching', 'pending'] ||
+        (isDriver() && isNotSuspended() && resource.data.status in ['broadcasted', 'searching', 'pending']) ||
         isAgent()
       );
-      allow create: if isAuthenticated() && isNotSuspended() &&
-        request.resource.data.driverId == request.auth.uid;
+      allow create: if isDriver() && isNotSuspended() &&
+        request.resource.data.driverId == request.auth.uid &&
+        request.resource.data.get('status', 'pending') in ['broadcasted', 'searching', 'pending'];
       allow update: if isAuthenticated() && isNotSuspended() && (
         isAgent() ||
-        ((resource.data.driverId == request.auth.uid || resource.data.assignedDriverId == request.auth.uid) && isValidQuickOrderUpdate())
+        (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.assignedDriverId == request.auth.uid) && isValidQuickOrderUpdate())
       );
       allow delete: if isSuperAdmin();
     }
@@ -393,17 +418,20 @@ service cloud.firestore {
       // and nested `driver.driverId` schemas with strict map guards to prevent
       // CEL runtime evaluation errors.
       function isTripCustomer(tId) {
-        return get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['customerId']) &&
+        return exists(/databases/$(database)/documents/trips/$(tId)) &&
+          get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['customerId']) &&
           get(/databases/$(database)/documents/trips/$(tId)).data.customerId == request.auth.uid;
       }
 
       function isTripDriver(tId) {
-        return (get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['driverId']) &&
-          get(/databases/$(database)/documents/trips/$(tId)).data.driverId == request.auth.uid) ||
-        (get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['driver']) &&
-          get(/databases/$(database)/documents/trips/$(tId)).data.driver is map &&
-          get(/databases/$(database)/documents/trips/$(tId)).data.driver.keys().hasAll(['driverId']) &&
-          get(/databases/$(database)/documents/trips/$(tId)).data.driver.driverId == request.auth.uid);
+        return exists(/databases/$(database)/documents/trips/$(tId)) && (
+          (get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['driverId']) &&
+            get(/databases/$(database)/documents/trips/$(tId)).data.driverId == request.auth.uid) ||
+          (get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['driver']) &&
+            get(/databases/$(database)/documents/trips/$(tId)).data.driver is map &&
+            get(/databases/$(database)/documents/trips/$(tId)).data.driver.keys().hasAll(['driverId']) &&
+            get(/databases/$(database)/documents/trips/$(tId)).data.driver.driverId == request.auth.uid)
+        );
       }
 
       function isTripChatAuthorized(tId) {
@@ -444,15 +472,26 @@ service cloud.firestore {
            isAgent() || isHubStaff() || isAdminAuthClaim() || isSuperAdmin());
 
         // Verified online driver may write ONLY their own bid document on an open, unassigned trip.
-        allow create, update: if isAuthenticated() && isNotSuspended() &&
+        allow create, update: if isDriver() && isNotSuspended() &&
           driverId == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'driverId', 'tripId', 'customerId', 'status', 'offeredFare',
+            'etaMinutes', 'driverName', 'vehicleLabel', 'rating',
+            'createdAt', 'updatedAt'
+          ]) &&
           request.resource.data.driverId == request.auth.uid &&
+          (!('customerId' in request.resource.data) ||
+            request.resource.data.customerId == get(/databases/$(database)/documents/trips/$(tripId)).data.get('customerId', '')) &&
           request.resource.data.status == 'pending' &&
           request.resource.data.offeredFare is number &&
+          request.resource.data.offeredFare > 0 &&
+          request.resource.data.offeredFare <= 10000000 &&
           request.resource.data.offeredFare >=
             get(/databases/$(database)/documents/trips/$(tripId)).data.get('baselineFare', get(/databases/$(database)/documents/trips/$(tripId)).data.get('fareAmount', 0)) &&
           get(/databases/$(database)/documents/trips/$(tripId)).data.get('status', '') in ['SEARCHING_DRIVER', 'WAITING_FOR_ACCEPTANCE', 'MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'needs_customer_action', 'bidding'] &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('driverId', '') == '';
+          get(/databases/$(database)/documents/trips/$(tripId)).data.get('driverId', '') == '' &&
+          (!(get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}) is map) ||
+            get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}).get('driverId', '') == '');
 
         // Only Cloud Functions (Admin SDK) may delete or reject bids.
         allow delete: if false;
@@ -465,6 +504,9 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isAuthenticated() && isTripChatAuthorized(tripId);
         allow create: if isAuthenticated() && isNotSuspended() &&
+          request.resource.data.keys().hasOnly([
+            'senderId', 'senderRole', 'senderName', 'type', 'text', 'imageUrl', 'timestamp'
+          ]) &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.timestamp != null &&
           (!('type' in request.resource.data) ||
@@ -474,7 +516,9 @@ service cloud.firestore {
           (!('imageUrl' in request.resource.data) ||
             (request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 1000)) &&
           (!('senderRole' in request.resource.data) ||
-            request.resource.data.senderRole in ['customer', 'recipient', 'driver', 'support']) &&
+            request.resource.data.senderRole in ['customer', 'recipient', 'driver'] ||
+            (request.resource.data.senderRole == 'support' &&
+              (isAgent() || isHubStaff() || isAdminAuthClaim() || isOperationsAdmin() || isSuperAdmin()))) &&
           isTripChatAuthorized(tripId);
         allow update, delete: if false; // immutable chat history
       }
@@ -554,8 +598,14 @@ service cloud.firestore {
           isPhotoUpdateAllowed &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
+              'isVehicleVerified', 'canGoOnline',
+              'role', 'approved', 'profileApprovedAt',
+              'phoneNumber', 'phoneNumberE164', 'phone',
+              'email', 'normalizedEmail',
+              'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
+              'balance', 'mainWalletBalance', 'outstandingNegativeBalance', 'cancelStats',
               'rating', 'averageRating', 'totalRatings', 'totalRatingSum',
-              'totalRatingCount', 'completedTrips', 'safetyBlocked',
+              'totalRatingCount', 'completedTrips', 'completedTripCount', 'safetyBlocked',
               'status', 'isSuspended',
               'sequentialId', 'referralCode', 'referralId',
               // Referral attribution is server-minted exclusively by the
@@ -568,14 +618,18 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() || isOperationsAdmin() || isAgent()
       );
-      // On creation, driver cannot pre-seed approved verification, sequential ID, or referral ID
+      // On creation, driver cannot pre-seed approved verification, balances, ratings, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
         (!request.resource.data.keys().hasAny(['isProfileVerified']) || request.resource.data.isProfileVerified == false) &&
         (!request.resource.data.keys().hasAny(['isVehicleVerified']) || request.resource.data.isVehicleVerified == false) &&
         (!request.resource.data.keys().hasAny(['canGoOnline']) || request.resource.data.canGoOnline == false) &&
-        (!request.resource.data.keys().hasAny(['completedTrips']) || request.resource.data.completedTrips == 0) &&
+        (!request.resource.data.keys().hasAny(['approved']) || request.resource.data.approved == false) &&
+        (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
+        (!request.resource.data.keys().hasAny(['safetyBlocked']) || request.resource.data.safetyBlocked == false) &&
+        (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'driver') &&
+        (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'outstandingNegativeBalance', 'balance', 'mainWalletBalance', 'cancelStats', 'profileApprovedAt', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
       allow update: if (isAuthenticated() && request.auth.uid == userId && isValidDriverProfileUpdate()) ||
@@ -616,13 +670,12 @@ service cloud.firestore {
     // transitions are reserved for fleet ops admins / the backend callables.
     match /drivers/{driverId}/vehicles/{vehicleId} {
       allow read: if isOwner(driverId) || isAgent() || isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
-      allow create: if isOwner(driverId) &&
-        request.resource.data.driverId == request.auth.uid &&
-        request.resource.data.verificationStatus == 'PENDING' &&
-        request.resource.data.lifecycleStatus == 'ACTIVE';
+      // Vehicles must be created server-side via `registerVehicle` to enforce unique license plates.
+      allow create: if false;
       allow update: if isOperationsAdmin() || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() ||
-        (isOwner(driverId) &&
+        (isOwner(driverId) && isNotSuspended() &&
          request.resource.data.verificationStatus == resource.data.verificationStatus &&
+         (!('isActiveSelected' in request.resource.data) || request.resource.data.isActiveSelected is bool) &&
          request.resource.data.diff(resource.data).affectedKeys()
            .hasOnly(['isActiveSelected', 'is_deletion_requested', 'lifecycleStatus', 'updatedAt']) &&
          (request.resource.data.lifecycleStatus == resource.data.lifecycleStatus ||
@@ -710,11 +763,15 @@ service cloud.firestore {
         return isAuthenticated() && isNotSuspended() &&
           !request.resource.data.diff(resource.data).affectedKeys()
             .hasAny([
-              'isSuspended', 'role', 'completedTrips', 'completedTripCount',
+              'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',
+              'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer',
+              'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail',
+              'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
+              'completedTrips', 'completedTripCount',
               'outstandingNegativeBalance', 'cancelStats', 'rating',
               'averageRating', 'totalRatings', 'totalRatingSum',
-              'totalRatingCount', 'balance', 'mainWalletBalance',
-              'verificationStatus', 'customerVerificationStatus', 'isVerified',
+              'totalRatingCount', 'balance', 'mainWalletBalance', 'walletBalance', 'credits',
+              'verificationStatus', 'customerVerificationStatus',
               'sequentialId', 'referralCode', 'referralId',
               // Referral attribution is server-minted exclusively — see the
               // note on `drivers` above.
@@ -730,11 +787,13 @@ service cloud.firestore {
       allow create: if isAuthenticated() && request.auth.uid == userId &&
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['outstandingNegativeBalance']) || request.resource.data.outstandingNegativeBalance == 0) &&
-        (!request.resource.data.keys().hasAny(['completedTrips']) || request.resource.data.completedTrips == 0) &&
+        (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role in ['customer', 'user']) &&
+        (!request.resource.data.keys().hasAny(['roles', 'isAdmin', 'admin', 'customClaims', 'approved', 'canGoOnline', 'walletBalance', 'credits'])) &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding']) &&
-        (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
+        (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer']) ||
+          (request.resource.data.get('isVerified', false) == false && request.resource.data.get('isVerifiedCustomer', false) == false)) &&
         (!request.resource.data.keys().hasAny(['cancelStats', 'balance', 'mainWalletBalance'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot wipe debt, self-unsuspend, or alter completed trips
@@ -742,29 +801,29 @@ service cloud.firestore {
         (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin()));
       allow delete: if isSuperAdmin();
 
-      // Safe public projection — name, avatar, rating, completedTripCount only.
-      // Any authenticated user (e.g. a customer viewing their driver's card) may
-      // read this sub-collection. PII never lives here.
+      // Safe public projection — name and avatar may be mirrored by owner;
+      // server-authoritative fields (rating, completedTripCount, isVerified) cannot be forged.
       match /public/{docId} {
         allow read: if isAuthenticated();
-        allow write: if isOwner(userId) || isHubStaff() || isSuperAdmin();
+        allow write: if isHubStaff() || isSuperAdmin() || (
+          isOwner(userId) && isNotSuspended() &&
+          request.resource.data.keys().hasOnly([
+            'fullName', 'displayName', 'firstName', 'photoUrl', 'photoURL', 'updatedAt'
+          ])
+        );
       }
 
-      // Reviews / ratings subcollection (consumed by ratings_breakdown_card)
+      // Reviews / ratings subcollection: server-written only via submitTripRating.
       match /reviews/{reviewId} {
         allow read: if isAuthenticated();
-        allow create: if isAuthenticated() && isNotSuspended();
+        allow create: if false;
         allow update, delete: if isSuperAdmin();
       }
 
       // Recent address cache: `users/{userId}/recent_locations/{placeId}`.
-      // Owner-only read/write. Shape-validated so a hostile client cannot
-      // stuff oversized or unshaped docs into another user's backup (it is
-      // still their own subtree, but the backup is re-merged into local
-      // caches, so garbage here would poison the search UX).
       match /recent_locations/{placeId} {
         allow read: if request.auth != null && request.auth.uid == userId;
-        allow create, update: if request.auth != null &&
+        allow create, update: if request.auth != null && isNotSuspended() &&
           request.auth.uid == userId &&
           request.resource.data.placeId is string &&
           request.resource.data.placeId.size() > 0 &&
@@ -772,7 +831,11 @@ service cloud.firestore {
           request.resource.data.formattedAddress is string &&
           request.resource.data.formattedAddress.size() < 500 &&
           request.resource.data.lat is number &&
+          request.resource.data.lat >= -90 &&
+          request.resource.data.lat <= 90 &&
           request.resource.data.lng is number &&
+          request.resource.data.lng >= -180 &&
+          request.resource.data.lng <= 180 &&
           request.resource.data.lastUsedMs is number;
         allow delete: if request.auth != null && request.auth.uid == userId;
       }
@@ -809,11 +872,10 @@ service cloud.firestore {
       }
     }
 
-    // Root-level post-trip ratings & reviews (driver rates customer, customer rates driver)
+    // Root-level post-trip ratings & reviews: server-written only via submitTripRating.
     match /ratings/{ratingId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isNotSuspended() &&
-        request.resource.data.raterId == request.auth.uid;
+      allow create: if false;
       allow update, delete: if isSuperAdmin();
     }
 
@@ -935,42 +997,42 @@ service cloud.firestore {
       allow read: if isSuperAdmin();
       allow write: if isSuperAdmin();
 
-      match /financial_vault {
+      match /financial_vault/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /daily_stats {
+      match /daily_stats/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /weekly_stats {
+      match /weekly_stats/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /yearly_stats {
+      match /yearly_stats/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /lifetime_stats {
+      match /lifetime_stats/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /daily_stats_archive {
+      match /daily_stats_archive/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /yearly_stats_archive {
+      match /yearly_stats_archive/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
 
-      match /financial_time_series {
+      match /financial_time_series/{entryId} {
         allow read: if isSuperAdmin();
         allow write: if isSuperAdmin();
       }
@@ -1090,6 +1152,11 @@ service cloud.firestore {
           resource.data.get('assignedAgentId', '') == request.auth.uid
         ));
       allow create: if isAuthenticated() && isNotSuspended() &&
+        !('assignedAgentId' in request.resource.data) &&
+        (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
+        (!('userUid' in request.resource.data) || request.resource.data.userUid == request.auth.uid) &&
+        (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid) &&
+        (!('driverId' in request.resource.data) || request.resource.data.driverId == request.auth.uid) &&
         (request.resource.data.get('userId', '') == request.auth.uid ||
          request.resource.data.get('userUid', '') == request.auth.uid ||
          request.resource.data.get('uid', '') == request.auth.uid ||
@@ -1106,16 +1173,23 @@ service cloud.firestore {
          resource.data.get('uid', '') == request.auth.uid ||
          resource.data.get('driverId', '') == request.auth.uid) &&
         (
-          // (a) Sending messages or escalating across active sessions.
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'status', 'updatedAt', 'lastMessage', 'escalateReason', 'escalateDetail', 'escalatedAt'
-          ])
+          // (a) Sending messages or escalating across active sessions (cannot self-resolve or reopen).
+          (resource.data.get('status', '') != 'resolved' &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'status', 'updatedAt', 'lastMessage', 'escalateReason', 'escalateDetail', 'escalatedAt'
+           ]) &&
+           request.resource.data.get('status', '') in ['ai_active', 'open', 'pending', 'queued', 'pending_agent', 'escalated', 'agent_connected'])
           ||
-          // (b) CSAT path, once resolved.
-          resource.data.get('status', '') == 'resolved' &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'csatRating', 'csatComment', 'csatSubmittedAt'
-          ])
+          // (b) CSAT path, strictly once resolved with valid 1..5 rating.
+          (resource.data.get('status', '') == 'resolved' &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'csatRating', 'csatComment', 'csatSubmittedAt'
+           ]) &&
+           request.resource.data.csatRating is int &&
+           request.resource.data.csatRating >= 1 &&
+           request.resource.data.csatRating <= 5 &&
+           (!('csatComment' in request.resource.data) ||
+             (request.resource.data.csatComment is string && request.resource.data.csatComment.size() <= 1000)))
         );
     }
 
@@ -1123,11 +1197,7 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow read: if adminSupportAccess() || isChatParticipant(chatId);
-        // Text/Images/Audio support messages:
-        // `type` may be absent (legacy text) or 'text'/'image'/'audio'.
-        // Images may carry an imageUrl (Storage support_media/).
-        // Audio may carry an optional audioUrl (Storage support_media/) and
-        // optional duration or durationSeconds.
+        // Text/Images/Audio support messages (AI replies are written exclusively by Admin SDK).
         allow create: if isAuthenticated() && isNotSuspended() &&
           (!('type' in request.resource.data) ||
             request.resource.data.type in ['text', 'image', 'audio']) &&
@@ -1152,10 +1222,7 @@ service cloud.firestore {
            (!('text' in request.resource.data) || request.resource.data.text is string)) ||
           (adminSupportAccess() &&
            request.resource.data.senderType == 'agent' &&
-           (!('text' in request.resource.data) || request.resource.data.text is string)) ||
-          (isChatParticipant(chatId) &&
-           request.resource.data.senderType == 'ai' &&
-           request.resource.data.senderId == 'ai_assistant')
+           (!('text' in request.resource.data) || request.resource.data.text is string))
         );
         allow update, delete: if false;
       }
@@ -1184,11 +1251,19 @@ service cloud.firestore {
           'durationSeconds', 'endReason', 'provider', 'fallback',
           'fallbackReason', 'fallbackAt'
         ]) &&
-        (!request.resource.data.keys().hasAny(['status']) ||
-          request.resource.data.status in [
-            'ringing', 'connecting', 'connected', 'ended', 'rejected',
-            'declined', 'cancelled', 'missed', 'failed', 'completed', 'idle'
-          ]) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+          (!(resource.data.status in [
+              'ended', 'rejected', 'declined', 'cancelled', 'missed', 'failed', 'completed'
+            ]) &&
+            request.resource.data.status in [
+              'ringing', 'connecting', 'connected', 'ended', 'rejected',
+              'declined', 'cancelled', 'missed', 'failed', 'completed', 'idle'
+            ])) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['offer']) ||
+          resource.data.callerId == request.auth.uid) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['answer']) ||
+          resource.data.receiverId == request.auth.uid ||
+          resource.data.get('targetUserId', '') == request.auth.uid) &&
         (!request.resource.data.keys().hasAny(['provider']) ||
           request.resource.data.provider in ['webrtc', 'agora']) &&
         (!request.resource.data.keys().hasAny(['fallback']) ||
@@ -1271,7 +1346,7 @@ service cloud.firestore {
     match /kyc_submissions/{submissionId} {
       allow read: if isOperationsAdmin() ||
         (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated() &&
+      allow create: if isAuthenticated() && isNotSuspended() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'pendingReview';
       allow update: if isOperationsAdmin() &&
@@ -1286,11 +1361,12 @@ service cloud.firestore {
     // Clients may read their own and cancel only their own upcoming booking.
     match /scheduled_rides/{rideId} {
       allow read: if isAuthenticated() && resource.data.riderId == request.auth.uid;
-      allow create: if isAuthenticated() &&
+      allow create: if isAuthenticated() && isNotSuspended() &&
         request.resource.data.riderId == request.auth.uid &&
         request.resource.data.status == 'SCHEDULED';
-      allow update: if isAuthenticated() &&
-        request.resource.data.riderId == request.auth.uid &&
+      allow update: if isAuthenticated() && isNotSuspended() &&
+        resource.data.riderId == request.auth.uid &&
+        resource.data.status == 'SCHEDULED' &&
         request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status']) &&
         request.resource.data.status == 'CANCELLED';
@@ -1302,7 +1378,7 @@ service cloud.firestore {
     // `riderProfileSave` callable so routing flags can never be forged.
     match /rider_profiles/{userId} {
       allow read: if isAuthenticated() && isOwner(userId);
-      allow write: if isAuthenticated() && isOwner(userId);
+      allow write: if isAuthenticated() && isNotSuspended() && isOwner(userId);
     }
 
     // ===== MICRO-DEBIT CARD AUTHENTICATION (PROMPT 56) =====
@@ -1313,7 +1389,7 @@ service cloud.firestore {
     match /card_verifications/{verificationId} {
       allow read: if isAuthenticated() &&
         (isOperationsAdmin() || resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated() &&
+      allow create: if isAuthenticated() && isNotSuspended() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'PENDING';
       allow update: if isOperationsAdmin();
@@ -1325,13 +1401,15 @@ service cloud.firestore {
     // never touch the token). Riders read/delete their own card metadata.
     match /saved_cards/{cardId} {
       allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
-      allow create: if isAuthenticated() &&
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.cardToken is string;
+      // Cards may only be tokenized and created server-side via payment webhooks/functions.
+      allow create: if false;
       allow update: if isAuthenticated() &&
+        isNotSuspended() &&
         resource.data.userId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['isDefault', 'updatedAt']);
+          .hasOnly(['isDefault', 'updatedAt']) &&
+        (!('isDefault' in request.resource.data) ||
+          request.resource.data.isDefault is bool);
       allow delete: if isAuthenticated() &&
         resource.data.userId == request.auth.uid;
     }
@@ -1343,7 +1421,7 @@ service cloud.firestore {
       allow read: if isAuthenticated() &&
         (isOperationsAdmin() ||
          resource.data.user_id == request.auth.uid);
-      allow create: if isAuthenticated() &&
+      allow create: if isAuthenticated() && isNotSuspended() &&
         request.resource.data.user_id == request.auth.uid &&
         request.resource.data.status == 'ACTIVE';
       allow update: if isOperationsAdmin() &&
@@ -1410,16 +1488,32 @@ service cloud.firestore {
     // Text/Images strictly: voice notes are hard-disabled at the schema
     // layer (`type` absent/text/image only; audio/voice never passes).
     match /active_trips/{tripId}/messages/{messageId} {
+      function isActiveTripParticipant() {
+        return exists(/databases/$(database)/documents/active_trips/$(tripId)) &&
+          (get(/databases/$(database)/documents/active_trips/$(tripId)).data.customerId == request.auth.uid ||
+           get(/databases/$(database)/documents/active_trips/$(tripId)).data.driverId == request.auth.uid);
+      }
+
       allow read: if isAuthenticated() &&
-        (resource.data.senderId == request.auth.uid ||
+        (isActiveTripParticipant() ||
+         resource.data.senderId == request.auth.uid ||
          resource.data.recipientId == request.auth.uid);
       allow create: if isAuthenticated() &&
+        isNotSuspended() &&
+        isActiveTripParticipant() &&
+        request.resource.data.keys().hasOnly([
+          'senderId', 'recipientId', 'type', 'text', 'imageUrl', 'timestamp'
+        ]) &&
         request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.recipientId is string &&
+        request.resource.data.recipientId != request.auth.uid &&
         request.resource.data.timestamp != null &&
         (!('type' in request.resource.data) ||
           request.resource.data.type in ['text', 'image']) &&
+        (!('text' in request.resource.data) ||
+          (request.resource.data.text is string && request.resource.data.text.size() <= 2000)) &&
         (!('imageUrl' in request.resource.data) ||
-          request.resource.data.imageUrl is string);
+          (request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 1000));
       allow update, delete: if false; // Server-managed lifecycle (TTL)
     }
 
@@ -1447,15 +1541,20 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid ||
         resource.data.assignedDriverId == request.auth.uid ||
-        resource.data.status == 'searching' ||
+        (resource.data.status == 'searching' && isDriver() && isNotSuspended()) ||
         isOperationsAdmin()
       );
       allow create: if isAuthenticated() &&
-        request.resource.data.customerId == request.auth.uid;
+        isNotSuspended() &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.get('status', 'searching') == 'searching';
       allow update: if isAuthenticated() && (
-        resource.data.customerId == request.auth.uid ||
-        resource.data.assignedDriverId == request.auth.uid ||
-        isOperationsAdmin()
+        isOperationsAdmin() ||
+        (isNotSuspended() &&
+         (resource.data.customerId == request.auth.uid ||
+          resource.data.assignedDriverId == request.auth.uid) &&
+         !request.resource.data.diff(resource.data).affectedKeys()
+           .hasAny(['fare', 'paymentStatus', 'customerId', 'assignedDriverId']))
       );
       allow delete: if isSuperAdmin();
     }
@@ -1486,7 +1585,7 @@ service cloud.firestore {
     // Listing the entire collection is restricted to authenticated users to prevent scraping.
     match /referral_codes/{code} {
       allow get: if true;
-      allow list: if isAuthenticated();
+      allow list: if isSuperAdmin() || isHubStaff();
       allow write: if false;
     }
 
@@ -1496,10 +1595,10 @@ service cloud.firestore {
     // Server-only write via Cloud Functions atomic transaction.
     // Unauthenticated clients may fetch a specific document (get) so
     // that onboarding ReferralInputWidget can validate a code before signup completes.
-    // Listing the entire collection is restricted to authenticated users to prevent scraping.
+    // Listing the entire collection is restricted to super admins and hub staff to prevent scraping.
     match /unique_sequential_ids/{seqId} {
       allow get: if true;
-      allow list: if isAuthenticated();
+      allow list: if isSuperAdmin() || isHubStaff();
       allow write: if false;
     }
 
@@ -1535,10 +1634,21 @@ service cloud.firestore {
         'referral_settings', 'referral_rates', 'dispatch_settings',
         'kyc_rules', 'dispatch_rules'];
     }
+    function isProtectedSystemSecretDoc(docId) {
+      return docId in [
+        'paystack_secrets', 'opay_secrets', 'insurance_secrets',
+        'insurance_settings', 'sms_sync_secrets', 'exchange_rate_secrets',
+        'call_secrets', 'remote_keys'
+      ];
+    }
+
     match /system_config/{docId} {
-      allow read: if isAuthenticated() && isPublicSystemConfig(docId);
-      allow read: if isSuperAdmin() || isOperationsAdmin();
-      allow write: if isAdminAuthClaim() &&
+      allow read: if !isProtectedSystemSecretDoc(docId) &&
+        isAuthenticated() && isPublicSystemConfig(docId);
+      allow read: if !isProtectedSystemSecretDoc(docId) &&
+        (isSuperAdmin() || isOperationsAdmin());
+      allow write: if !isProtectedSystemSecretDoc(docId) &&
+        isAdminAuthClaim() &&
         claimsScopeContains(scopeCodeOf('manageSystemSettings'));
     }
     // PROMPT 48 SECURITY — partner secrets / webhook secret / SMS-sync channel
@@ -1598,13 +1708,21 @@ service cloud.firestore {
     // Never readable by mobile client apps.
     match /system_config/paystack_secrets {
       allow read: if false;
-      allow write: if isHubStaff() || isSuperAdmin() || (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
+      allow write: if isSuperAdmin() ||
+        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
+        (isHubStaff() &&
+         exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
+         get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
     }
     // `opay_secrets`: server-only OPay Checkout API credentials (OPAYPRV...).
-    // Write-only from authorized Hub admins; never readable by any client.
+    // Write-only from authorized Hub Super/Admin; never readable by any client.
     match /system_config/opay_secrets {
       allow read: if false;
-      allow write: if isHubStaff() || isSuperAdmin() || (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
+      allow write: if isSuperAdmin() ||
+        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
+        (isHubStaff() &&
+         exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
+         get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
     }
     // `financial_limits`: hub admin/ops read; super admin writes.
     match /system_config/financial_limits {
@@ -1627,7 +1745,9 @@ service cloud.firestore {
     // clients are limited to create-by-creator and driver reads.
     function isDriver() {
       return isAuthenticated() &&
-        exists(/databases/$(database)/documents/drivers/$(request.auth.uid));
+        exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
+        (get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('isVerified', false) == true ||
+         get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('isProfileVerified', false) == true);
     }
     match /delivery_jobs/{jobId} {
       allow read: if isAuthenticated() && (
@@ -1859,10 +1979,13 @@ service cloud.firestore {
          isSuperAdmin());
       allow create: if isVerifiedFleetOperator() &&
         request.resource.data.operatorId == request.auth.uid;
-      allow update: if (isVerifiedFleetOperator() || isSuperAdmin()) &&
-        request.resource.data.operatorId == request.auth.uid &&
+      allow update: if isSuperAdmin() || (
+        isVerifiedFleetOperator() &&
+        resource.data.operatorId == request.auth.uid &&
+        request.resource.data.operatorId == resource.data.operatorId &&
         request.resource.data.balanceRemaining == resource.data.balanceRemaining &&
-        request.resource.data.totalAssetValue == resource.data.totalAssetValue;
+        request.resource.data.totalAssetValue == resource.data.totalAssetValue
+      );
       allow delete: if isSuperAdmin();
     }
 
@@ -1879,10 +2002,14 @@ service cloud.firestore {
         request.resource.data.operatorId == request.auth.uid &&
         request.resource.data.status == 'pending' &&
         request.resource.data.totalCollected == 0;
-      allow update: if (isVerifiedFleetOperator() || isSuperAdmin()) &&
-        request.resource.data.operatorId == request.auth.uid &&
+      allow update: if isSuperAdmin() || (
+        isVerifiedFleetOperator() &&
+        resource.data.operatorId == request.auth.uid &&
+        request.resource.data.operatorId == resource.data.operatorId &&
+        resource.data.status == 'pending' &&
         request.resource.data.status == resource.data.status &&
-        request.resource.data.totalCollected == resource.data.totalCollected;
+        request.resource.data.totalCollected == resource.data.totalCollected
+      );
       allow delete: if isSuperAdmin();
     }
 
@@ -1915,12 +2042,16 @@ service cloud.firestore {
 
     // ===== ADMIN / AGENT APPLICATIONS ("Work With Us") =====
     match /admin_applications/{applicationId} {
-      allow read: if isOwner(applicationId) || isHubStaff() || isAgent() || isAdminAuthClaim() || isSuperAdmin();
+      allow read: if isOwner(applicationId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
       allow create: if isAuthenticated() && isNotSuspended() &&
         isOwner(applicationId) &&
         request.resource.data.status == 'pending';
-      allow update: if isHubStaff() || isAgent() || isAdminAuthClaim() || isSuperAdmin() ||
-        (isOwner(applicationId) && resource.data.status == 'rejected' && request.resource.data.status == 'pending');
+      allow update: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin() ||
+        (isAuthenticated() && isNotSuspended() && isOwner(applicationId) &&
+         resource.data.status == 'rejected' &&
+         request.resource.data.status == 'pending' &&
+         request.resource.data.diff(resource.data).affectedKeys()
+           .hasOnly(['fullName', 'phone', 'experience', 'city', 'state', 'reason', 'documents', 'status', 'updatedAt']));
       allow delete: if isSuperAdmin();
     }
 
@@ -2048,9 +2179,8 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         resource.data.driverId == request.auth.uid || isAdminAuthClaim()
       );
-      allow create: if isAuthenticated() &&
-        request.resource.data.driverId == request.auth.uid &&
-        request.resource.data.status == 'active';
+      // Policy issuance is strictly server-authoritative via Cloud Functions.
+      allow create: if false;
       allow update: if isAdminAuthClaim();
       allow delete: if false;
     }
@@ -2059,21 +2189,18 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid || isAdminAuthClaim()
       );
-      allow create: if isAuthenticated() &&
-        request.resource.data.customerId == request.auth.uid &&
-        request.resource.data.status == 'bound';
+      allow create: if false;
       allow update: if isAdminAuthClaim();
       allow delete: if false;
     }
 
     // Legacy client-written GIT mirror (customer_git_insurance) stays readable
-    // for existing screens; writes are owner-scoped like delivery_jobs.
+    // for existing screens; creation is strictly server-authoritative.
     match /customer_git_insurance/{insuranceId} {
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid || isAdminAuthClaim()
       );
-      allow create: if isAuthenticated() &&
-        request.resource.data.customerId == request.auth.uid;
+      allow create: if false;
       allow update: if isAdminAuthClaim();
       allow delete: if false;
     }
@@ -2082,8 +2209,13 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         resource.data.claimantId == request.auth.uid || isAdminAuthClaim()
       );
-      allow create: if isAuthenticated() &&
-        request.resource.data.claimantId == request.auth.uid;
+      allow create: if isAuthenticated() && isNotSuspended() &&
+        request.resource.data.claimantId == request.auth.uid &&
+        request.resource.data.status == 'submitted' &&
+        request.resource.data.keys().hasOnly([
+          'claimantId', 'tripId', 'policyId', 'reason', 'description',
+          'evidenceUrls', 'status', 'createdAt', 'updatedAt'
+        ]);
       allow update: if isAdminAuthClaim();
       allow delete: if false;
     }

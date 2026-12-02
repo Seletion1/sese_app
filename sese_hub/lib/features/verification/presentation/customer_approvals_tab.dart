@@ -185,7 +185,12 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                         ? data['displayName'].toString().trim()
                         : ((data['email'] ?? '').toString().trim().isNotEmpty
                             ? data['email'].toString().trim()
-                            : doc.id)));
+                            : ((data['sequentialId'] ?? '')
+                                    .toString()
+                                    .trim()
+                                    .isNotEmpty
+                                ? data['sequentialId'].toString().trim()
+                                : 'Customer (Pending ID)'))));
 
             final phone = (data['phoneNumber'] ??
                     data['phoneNumberE164'] ??

@@ -33,15 +33,14 @@ void main() {
       expect(service.isIos, isFalse);
     });
 
-    test('bubble setting can be saved and read via SharedPreferences', () async {
+    test('onAppBackgrounded and onAppForegrounded handle online/offline cleanly', () async {
       final service = DriverPresenceService.instance;
-      expect(await service.isBubbleSettingEnabled(), isTrue);
-
-      await service.setBubbleSettingEnabled(false);
-      expect(await service.isBubbleSettingEnabled(), isFalse);
-
-      await service.setBubbleSettingEnabled(true);
-      expect(await service.isBubbleSettingEnabled(), isTrue);
+      await service.onAppBackgrounded();
+      await service.onDriverOnline(driverId: 'driver_test_123');
+      await service.onAppBackgrounded();
+      await service.onAppForegrounded();
+      await service.onDriverOffline();
+      expect(service.isOnline, isFalse);
     });
 
     test('onDriverOnline and onDriverOffline maintain state lifecycle', () async {
@@ -64,6 +63,7 @@ void main() {
 
       await service.onDriverSignOut();
       expect(service.isOnline, isFalse);
+      expect(service.hasActiveTrip, isFalse);
     });
   });
 }

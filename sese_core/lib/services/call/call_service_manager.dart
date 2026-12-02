@@ -54,6 +54,65 @@ class CallServiceManager implements ICallService {
   final ValueNotifier<bool> isCallUiExpanded = ValueNotifier<bool>(false);
 
   String? _lastCallId;
+  String? _activeHintCallId;
+
+  /// Returns `true` if [callId] has already been rejected/ended or is currently
+  /// connecting/connected so duplicate UI triggers for that call are ignored.
+  bool isCallTerminalOrActive(String callId) {
+    final id = callId.trim();
+    if (id.isEmpty) return true;
+    if (_terminalCallIds.contains(id) ||
+        PushNotificationService.isCallDismissed(id)) {
+      return true;
+    }
+    if (_currentSession?.callId == id &&
+        (_currentState == CallState.outgoing ||
+            _currentState == CallState.connecting ||
+            _currentState == CallState.connected ||
+            _currentState == CallState.reconnecting)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Surfaces an incoming call hint (e.g., from an overlay/FCM wake intent)
+  /// through [incomingCallStream] so [IncomingCallOverlay] shows a single
+  /// deduplicated incoming-call bar even before the Firestore snapshot lands.
+  void presentIncomingCallHint({
+    required String callId,
+    required String callerId,
+    required String callerName,
+    String? callerAvatar,
+  }) {
+    final id = callId.trim();
+    if (isCallTerminalOrActive(id)) return;
+    if (_activeHintCallId == id) return;
+    if (_currentState == CallState.outgoing ||
+        _currentState == CallState.connecting ||
+        _currentState == CallState.connected ||
+        _currentState == CallState.reconnecting) {
+      return;
+    }
+    _activeHintCallId = id;
+    unawaited(PushNotificationService.cancelIncomingCallNotification(callId: id));
+    if (!_incomingCallController.isClosed) {
+      _incomingCallController.add(
+        CallSession(
+          callId: id,
+          callerId: callerId,
+          callerName: callerName.isNotEmpty ? callerName : 'Caller',
+          callerAvatar:
+              (callerAvatar != null && callerAvatar.isNotEmpty) ? callerAvatar : null,
+          receiverId: _currentUserId ?? '',
+          receiverName: _displayName ?? '',
+          receiverAvatar: _avatarUrl,
+          provider: CallProviderType.webrtc,
+          state: CallState.incoming,
+          startedAt: DateTime.now(),
+        ),
+      );
+    }
+  }
 
   @override
   CallProviderType get providerType => CallProviderType.webrtc;
@@ -190,6 +249,10 @@ class CallServiceManager implements ICallService {
       debugPrint('CallServiceManager: ignoring duplicate answerCall($callId)');
       return;
     }
+    if (_activeHintCallId == callId) {
+      _activeHintCallId = null;
+    }
+    PushNotificationService.markCallDismissed(callId);
     if (!_incomingCallController.isClosed) {
       _incomingCallController.add(null);
     }
@@ -202,6 +265,10 @@ class CallServiceManager implements ICallService {
   @override
   Future<void> rejectCall(String callId, {String? reason}) async {
     _terminalCallIds.add(callId);
+    if (_activeHintCallId == callId) {
+      _activeHintCallId = null;
+    }
+    PushNotificationService.markCallDismissed(callId);
 
     if (!_incomingCallController.isClosed) {
       _incomingCallController.add(null);
@@ -238,6 +305,10 @@ class CallServiceManager implements ICallService {
     unawaited(PushNotificationService.cancelIncomingCallNotification(callId: callId));
     if (callId != null) {
       _terminalCallIds.add(callId);
+      if (_activeHintCallId == callId) {
+        _activeHintCallId = null;
+      }
+      PushNotificationService.markCallDismissed(callId);
       if (_safeFirestore != null) {
         try {
           await _safeFirestore!.collection('calls').doc(callId).update({
@@ -314,6 +385,7 @@ class CallServiceManager implements ICallService {
     _currentSession = null;
     _currentDuration = Duration.zero;
     _lastCallId = null;
+    _activeHintCallId = null;
     isCallUiExpanded.value = false;
     _terminalCallIds.clear();
   }

@@ -9,7 +9,9 @@ enum UniquenessIdentifierType {
   bvn('bvn'),
   passport('passport'),
   plateNumber('plate_number'),
-  driversLicense('drivers_license');
+  driversLicense('drivers_license'),
+  votersCard('voters_card'),
+  governmentId('government_id');
 
   final String wireName;
   const UniquenessIdentifierType(this.wireName);
@@ -17,6 +19,9 @@ enum UniquenessIdentifierType {
 
 /// Result of an identifier availability pre-flight check.
 class IdentifierAvailabilityResult {
+  static const String genericConflictMessage =
+      'Check your documents and try again';
+
   final bool available;
   final bool selfOwned;
   final String maskedValue;
@@ -31,14 +36,14 @@ class IdentifierAvailabilityResult {
 
   factory IdentifierAvailabilityResult.fromMap(Map<String, dynamic> map) {
     final available = map['available'] == true;
-    final rawMsg = map['message']?.toString();
+    final selfOwned = map['selfOwned'] == true;
     return IdentifierAvailabilityResult(
       available: available,
-      selfOwned: map['selfOwned'] == true,
-      maskedValue: (map['maskedValue'] ?? '').toString(),
-      message: available
-          ? rawMsg
-          : (rawMsg ?? 'This value is already registered with another account.'),
+      selfOwned: selfOwned,
+      maskedValue: (available || selfOwned)
+          ? (map['maskedValue'] ?? '').toString()
+          : '',
+      message: available ? null : genericConflictMessage,
     );
   }
 }
@@ -122,10 +127,9 @@ class UniquenessService {
     } on FirebaseFunctionsException catch (e) {
       debugPrint('UniquenessService.checkAvailability functions error: $e');
       if (e.code == 'already-exists') {
-        return IdentifierAvailabilityResult(
+        return const IdentifierAvailabilityResult(
           available: false,
-          message:
-              'This ${type.wireName.replaceAll('_', ' ')} is already registered.',
+          message: IdentifierAvailabilityResult.genericConflictMessage,
         );
       }
       return IdentifierAvailabilityResult(
@@ -136,5 +140,40 @@ class UniquenessService {
       debugPrint('UniquenessService.checkAvailability fallback: $e');
       return const IdentifierAvailabilityResult(available: true);
     }
+  }
+
+  /// Explicitly releases/unlinks an identifier owned by the currently
+  /// authenticated user after ownership & recent-auth verification on the server.
+  Future<void> releaseIdentifier({
+    required UniquenessIdentifierType type,
+    required String value,
+  }) async {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('Identifier value is required.');
+    }
+    final callable = FirebaseFunctions.instance.httpsCallable(
+      'releaseIdentifier',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+    );
+    await callable.call<Map<String, dynamic>>({
+      'type': type.wireName,
+      'value': trimmed,
+    });
+  }
+
+  /// Removes a non-active vehicle and releases its plate reservation.
+  Future<void> releaseVehicle(String vehicleId) async {
+    final trimmed = vehicleId.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('Vehicle identifier is required.');
+    }
+    final callable = FirebaseFunctions.instance.httpsCallable(
+      'releaseVehicle',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+    );
+    await callable.call<Map<String, dynamic>>({
+      'vehicleId': trimmed,
+    });
   }
 }

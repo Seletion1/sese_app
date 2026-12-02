@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -31,12 +33,30 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
   bool _loadingPage = true;
   bool _verifying = false;
   bool _webViewFailed = false;
+  bool _settled = false;
   String? _error;
   String? _webViewErrorDetails;
+  Timer? _loadTimeoutTimer;
+  StreamSubscription<String?>? _intentSub;
 
   @override
   void initState() {
     super.initState();
+    _startLoadTimeout();
+    _intentSub = widget.service
+        .streamPaymentIntentStatus(widget.auth.reference)
+        .listen((status) {
+      if (!mounted || _settled) return;
+      final normalized = (status ?? '').toUpperCase();
+      if (normalized == 'SETTLED' || normalized == 'CREDITED') {
+        _settled = true;
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Payment confirmed — credits updated.')),
+        );
+      }
+    });
+
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
@@ -51,6 +71,7 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
             }
           },
           onPageFinished: (url) async {
+            _loadTimeoutTimer?.cancel();
             if (!mounted) return;
             setState(() => _loadingPage = false);
 
@@ -171,6 +192,28 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
               }
             }
 
+            final scheme = uri?.scheme.toLowerCase() ?? '';
+            const safeExternalSchemes = {
+              'opay',
+              'intent',
+              'tel',
+              'mailto',
+              'seseride',
+              'paystack',
+              'sms',
+            };
+            if (uri != null &&
+                scheme.isNotEmpty &&
+                scheme != 'http' &&
+                scheme != 'https' &&
+                scheme != 'about') {
+              // Allow only vetted payment/contact deep-link schemes (never file://, content://, javascript:, data:).
+              if (safeExternalSchemes.contains(scheme)) {
+                widget.service.launchCheckout(request.url);
+              }
+              return NavigationDecision.prevent;
+            }
+
             final ref = _callbackReference(request.url);
             if (ref != null && !_verifying) {
               _verifyAndClose(ref);
@@ -181,6 +224,27 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
         ),
       )
       ..loadRequest(Uri.parse(widget.auth.authorizationUrl));
+  }
+
+  void _startLoadTimeout() {
+    _loadTimeoutTimer?.cancel();
+    _loadTimeoutTimer = Timer(const Duration(seconds: 15), () {
+      if (!mounted || !_loadingPage || _webViewFailed || _verifying) return;
+      setState(() {
+        _loadingPage = false;
+        _webViewFailed = true;
+        _webViewErrorDetails =
+            'Checkout is taking longer than expected to load in the embedded view. '
+            'Tap Open in Browser to complete payment seamlessly.';
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _loadTimeoutTimer?.cancel();
+    _intentSub?.cancel();
+    super.dispose();
   }
 
   /// Paystack & OPay redirect to callback URLs with the transaction reference
@@ -235,6 +299,7 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
 
   Future<void> _retry() async {
     if (!mounted) return;
+    _startLoadTimeout();
     setState(() {
       _webViewFailed = false;
       _webViewErrorDetails = null;

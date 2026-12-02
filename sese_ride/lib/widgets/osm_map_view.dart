@@ -135,8 +135,15 @@ class OsmMapView extends StatefulWidget {
     Color color = Colors.orangeAccent,
     int width = 4,
     String id = 'route',
+    bool isDashed = false,
   }) {
-    return MapRoute(id: id, points: points, color: color, width: width);
+    return MapRoute(
+      id: id,
+      points: points,
+      color: color,
+      width: width,
+      isDashed: isDashed,
+    );
   }
 
   @override
@@ -281,9 +288,14 @@ class _OsmMapViewState extends State<OsmMapView> {
               if (r.points.length >= 2)
                 fm.Polyline(
                   points: r.points.map(_toFm).toList(),
-                  color: r.color,
-                  strokeWidth: r.width < 5 ? 5.0 : r.width.toDouble(),
-                  borderStrokeWidth: 1.5,
+                  color: r.isDashed ? r.color.withValues(alpha: 0.7) : r.color,
+                  strokeWidth: r.isDashed
+                      ? math.max(3.0, r.width.toDouble())
+                      : (r.width < 5 ? 5.0 : r.width.toDouble()),
+                  pattern: r.isDashed
+                      ? fm.StrokePattern.dashed(segments: const [10, 8])
+                      : const fm.StrokePattern.solid(),
+                  borderStrokeWidth: r.isDashed ? 0.0 : 1.5,
                   borderColor: isDark
                       ? const Color(0x99000000)
                       : const Color(0xCCFFFFFF),
@@ -366,11 +378,16 @@ class MapRoute {
   final Color color;
   final int width;
 
+  /// True only for genuine routing-failure straight-line fallbacks so the
+  /// renderer can style them distinctly as subtle dashed connectors.
+  final bool isDashed;
+
   const MapRoute({
     required this.id,
     required this.points,
     required this.color,
     required this.width,
+    this.isDashed = false,
   });
 }
 
@@ -632,6 +649,12 @@ class SeSeMapController {
   double _lastZoom = 17.0;
   double _lastBearing = 0.0;
   double _lastTilt = 0.0;
+
+  /// Returns the most recently commanded camera target, or `null` if none yet.
+  base.LatLng? get lastTarget => _lastTarget;
+
+  /// Returns the most recently commanded zoom level.
+  double get lastZoom => _lastZoom;
 
   /// Returns the most recently commanded camera bearing (in degrees, 0..360).
   double get lastBearing => _lastBearing;
@@ -1059,6 +1082,72 @@ class SeSeMapController {
       run();
     } catch (e) {
       debugPrint('SeSeMapController.fitPoints failed: $e');
+    }
+  }
+
+  /// Fits the camera to contain every valid coordinate in [points] with [padding] insets.
+  /// Useful for fitting full curved road polylines cleanly instead of only endpoints.
+  Future<void> fitPolyline(
+    List<base.LatLng> points, {
+    double padding = 56,
+  }) async {
+    final valid = points
+        .where((p) => p.latitude != 0.0 || p.longitude != 0.0)
+        .toList(growable: false);
+    if (valid.isEmpty) return;
+    if (valid.length == 1) {
+      return move(valid.first, 15.0);
+    }
+
+    var minLat = valid.first.latitude;
+    var maxLat = valid.first.latitude;
+    var minLng = valid.first.longitude;
+    var maxLng = valid.first.longitude;
+    for (final p in valid.skip(1)) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
+    }
+    if (minLat == maxLat && minLng == maxLng) {
+      return move(valid.first, 15.0);
+    }
+
+    void run() {
+      _noteProgrammatic();
+      final google = _google;
+      if (google != null) {
+        google.animateCamera(
+          gmaps.CameraUpdate.newLatLngBounds(
+            gmaps.LatLngBounds(
+              southwest: gmaps.LatLng(minLat, minLng),
+              northeast: gmaps.LatLng(maxLat, maxLng),
+            ),
+            padding,
+          ),
+        );
+        return;
+      }
+      final bounds = fm.LatLngBounds(
+        LatLng(minLat, minLng),
+        LatLng(maxLat, maxLng),
+      );
+      _native.fitCamera(
+        fm.CameraFit.bounds(
+          bounds: bounds,
+          padding: EdgeInsets.all(padding),
+        ),
+      );
+    }
+
+    if (!_ready && _google == null) {
+      _pending.add(run);
+      return;
+    }
+    try {
+      run();
+    } catch (e) {
+      debugPrint('SeSeMapController.fitPolyline failed: $e');
     }
   }
 }

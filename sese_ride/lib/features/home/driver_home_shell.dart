@@ -1,14 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sese_core/sese_core.dart';
+import '../../core/services/user_session_state_service.dart';
 import '../driver/presentation/driver_dashboard_screen.dart';
-import '../driver/services/driver_wake_service.dart';
 import '../driver/presentation/driver_profile_screen.dart';
 import '../driver/services/driver_fleet_service.dart';
 import '../settings/screens/settings_screen.dart';
 import '../referral/referral_hub_screen.dart';
 import '../support/support_chat_screen.dart';
 import '../trips/presentation/customer_trips_screen.dart';
+import '../trips/presentation/live_trip_screen.dart';
 import '../trips/services/trip_service.dart';
 import '../driver/presentation/earnings_screen.dart';
 import '../driver/presentation/sese_credits_screen.dart';
@@ -35,7 +38,8 @@ class DriverHomeShell extends StatefulWidget {
   State<DriverHomeShell> createState() => _DriverHomeShellState();
 }
 
-class _DriverHomeShellState extends State<DriverHomeShell> {
+class _DriverHomeShellState extends State<DriverHomeShell>
+    with WidgetsBindingObserver {
   /// Default active tab: Home (center item).
   int _currentIndex = 1;
 
@@ -47,6 +51,19 @@ class _DriverHomeShellState extends State<DriverHomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _currentIndex = UserSessionStateService.instance.getSavedTabSync(
+      widget.user.uid,
+      UserRole.driver,
+      defaultIndex: _homeIndex,
+      maxIndex: 3,
+    );
+    _tabHistory
+      ..clear()
+      ..add(_homeIndex);
+    if (_currentIndex != _homeIndex) {
+      _tabHistory.add(_currentIndex);
+    }
     // Base user-topic push (verification + announcements). The driver
     // topic is additionally subscribed on go-online (dashboard).
     // ignore: discarded_futures
@@ -65,12 +82,47 @@ class _DriverHomeShellState extends State<DriverHomeShell> {
           userId: widget.user.uid,
           userRole: 'driver',
         );
+        unawaited(_maybeRestoreSavedRoute());
       }
     });
   }
 
+  Future<void> _maybeRestoreSavedRoute() async {
+    final pending = UserSessionStateService.instance
+        .getPendingRestoreRouteSync(widget.user.uid);
+    if (pending == null || !mounted) return;
+    if (pending.route == 'live_trip' && pending.tripId != null) {
+      await UserSessionStateService.instance.clearRoute(widget.user.uid);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => LiveTripScreen(
+            tripId: pending.tripId!,
+            repository: widget.tripRepository ?? FirestoreTripRepository(),
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      unawaited(
+        UserSessionStateService.instance.saveTab(
+          widget.user.uid,
+          UserRole.driver,
+          _currentIndex,
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // ignore: discarded_futures
     PushNotificationService.unsubscribe('user_${widget.user.uid}');
     super.dispose();
@@ -94,6 +146,13 @@ class _DriverHomeShellState extends State<DriverHomeShell> {
         _tabHistory.add(index);
       }
     });
+    unawaited(
+      UserSessionStateService.instance.saveTab(
+        widget.user.uid,
+        UserRole.driver,
+        index,
+      ),
+    );
   }
 
   void _handlePopInvoked(bool didPop) {
@@ -159,7 +218,9 @@ class _DriverHomeShellState extends State<DriverHomeShell> {
                       user: widget.user,
                       driverId: widget.user.uid,
                       onSignOut: () async {
-                        await DriverWakeService.instance.clearSession();
+                        await UserSessionStateService.instance.clearAllOnSignOut(
+                          userId: widget.user.uid,
+                        );
                         await widget.auth.signOut();
                       },
                     ),

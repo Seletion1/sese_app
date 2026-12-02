@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -9,6 +10,7 @@ import '../../dashboard/services/hub_pending_counts_service.dart';
 import '../../drivers/presentation/driver_management_screen.dart';
 import '../../staff/services/hub_access_service.dart';
 import '../../../widgets/hub_badge.dart';
+import '../../../widgets/hub_sequential_id_text.dart';
 import '../services/fleet_repository.dart';
 import 'customer_approvals_tab.dart';
 import 'dispatch_queue_screen.dart';
@@ -47,6 +49,8 @@ class VehicleApprovalsScreen extends StatefulWidget {
 
 class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
   FirebaseFirestore get _db => widget.firestore ?? FirebaseFirestore.instance;
+  FirebaseFirestore? get _safeDb =>
+      widget.firestore ?? (Firebase.apps.isNotEmpty ? FirebaseFirestore.instance : null);
 
   late final FleetRepository _fleet =
       widget.fleetRepository ?? FleetRepository(widget.firestore);
@@ -349,10 +353,15 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 16),
                               ),
-                              Text(
-                                'Driver ID: ${veh.driverId} • Category: ${veh.category.displayName}',
+                              HubSequentialIdText(
+                                collection: 'drivers',
+                                docId: veh.driverId,
+                                prefix: 'Driver ID: ',
+                                suffix:
+                                    ' • Category: ${veh.category.displayName}',
                                 style: const TextStyle(
                                     color: Colors.grey, fontSize: 12),
+                                firestore: _safeDb,
                               ),
                             ],
                           ),
@@ -542,6 +551,59 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
               style: TextStyle(color: Colors.grey, fontSize: 12))
         else
           docWrap(ownershipEntries),
+        if (veh.documentExpiries.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          sectionTitle('Document Expiry Dates:'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: veh.documentExpiries.entries.map((e) {
+              final d = e.value;
+              final expired = !d.isAfter(DateTime.now());
+              final soon = !expired &&
+                  d.difference(DateTime.now()) <= const Duration(days: 7);
+              final label = req.slots
+                      .where((s) => s.key == e.key)
+                      .map((s) => s.label)
+                      .firstOrNull ??
+                  e.key;
+              final dateStr =
+                  '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+              return Chip(
+                avatar: Icon(
+                  expired
+                      ? Icons.error_outline
+                      : soon
+                          ? Icons.schedule
+                          : Icons.event_available,
+                  size: 16,
+                  color: expired
+                      ? Colors.red.shade800
+                      : soon
+                          ? Colors.orange.shade900
+                          : Colors.green.shade800,
+                ),
+                backgroundColor: expired
+                    ? Colors.red.shade50
+                    : soon
+                        ? Colors.orange.shade50
+                        : Colors.green.shade50,
+                label: Text(
+                  '$label: $dateStr${expired ? " (EXPIRED)" : ""}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: expired
+                        ? Colors.red.shade900
+                        : soon
+                            ? Colors.orange.shade900
+                            : Colors.green.shade900,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
         const SizedBox(height: 10),
         sectionTitle(
           'Inspection Photos '
@@ -638,7 +700,16 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Driver: ${log.driverId} • Vehicle: ${log.vehicleId}'),
+                    HubSequentialIdText(
+                      collection: 'drivers',
+                      docId: log.driverId,
+                      prefix: 'Driver: ',
+                      suffix: log.licensePlateDetected != null &&
+                              log.licensePlateDetected!.isNotEmpty
+                          ? ' • Plate: ${log.licensePlateDetected}'
+                          : '',
+                      firestore: _safeDb,
+                    ),
                     Text('Mode: ${log.captureMode} (Enforced live camera)'),
                     if (log.auditNotes != null) Text('Notes: ${log.auditNotes}'),
                     Text('Captured: ${log.capturedAt.toLocal()}'),

@@ -44,7 +44,7 @@ Last Updated: November 20, 2026
 Official Web Portal: https://sesetech.com/terms
 
 1. ACCEPTANCE & GOVERNING AGREEMENT
-By creating an account, accessing, or using SESE Technology LTD ("SESE", "Company", "We", "Us") platforms — including SESE Ride (Rider and Driver modes) and SESE Hub operations desk — you ("User", "Rider", "Driver", "Partner") agree to be bound by these Terms of Service, our Privacy Policy (https://sesetech.com/PrivacyPolicy), and our Account Deletion Policy (https://sesetech.com/delete). If you do not agree, you must immediately cease accessing or using our services.
+By creating an account, accessing, or using SESE Technology LTD ("SESE", "Company", "We", "Us") platforms — including SESE Ride (Rider and Driver modes) and the SESE Operations portal — you ("User", "Rider", "Driver", "Partner") agree to be bound by these Terms of Service, our Privacy Policy (https://sesetech.com/PrivacyPolicy), and our Account Deletion Policy (https://sesetech.com/delete). If you do not agree, you must immediately cease accessing or using our services.
 
 2. ACCOUNT REGISTRATION, IDENTITY VERIFICATION & ONE-ACCOUNT POLICY
 • Account Creation Methods: Users may create an account using phone number verification, email and password, or federated OAuth (Google Sign-In). All account credentials are bound to a verified identity.
@@ -182,26 +182,26 @@ In strict alignment with our Google Play Console Data Safety disclosures, SESE T
   • Web Browsing History: In-app WebView browsing events strictly associated with Paystack 3D-Secure card verification, bank authorization flows, and official legal portals (sesetech.com).
 
 (11) App Info and Performance:
-  • Crash Logs: Firebase Crashlytics stack traces, exceptions, and memory states collected for Analytics, Diagnostics, and Software stabilization.
-  • Diagnostics: Network latency, WebRTC signaling quality, and API response timing collected for App performance optimization.
+  • Crash Logs: Automated crash reports, exceptions, and memory diagnostics collected for reliability and software stabilization.
+  • Diagnostics: Network latency, audio call signaling quality, and service response timing collected for app performance optimization.
   • Other App Performance Data: App launch duration, frame rendering performance, and device battery/memory telemetry.
 
 (12) Device or Other IDs:
-  • Device or Other IDs: Firebase installation identifier, Firebase Cloud Messaging (FCM) push token, device manufacturer, model, and OS version collected for App functionality, Push notifications, Device binding, Fraud prevention, and Account management.
+  • Device or Other IDs: App installation identifier, push notification delivery identifier, device manufacturer, model, and OS version collected for App functionality, Push notifications, Device binding, Fraud prevention, and Account management.
 
 4. DATA ENCRYPTION & SECURITY PRACTICES
 • Encrypted in Transit: All network communications between the mobile application and SESE backend servers are strictly encrypted using Transport Layer Security (TLS 1.3).
-• Account Creation Methods: SESE supports account creation via username (email/phone) and password, as well as federated OAuth (Google Sign-In).
-• Independent Third-Party Sharing: SESE declares "No data shared with third parties" on Google Play. Data is processed solely by certified infrastructure processors (Firebase, Google Cloud Platform, Paystack) under strict data processing agreements.
+• Account Creation Methods: SESE supports account creation via username (email/phone) and password, as well as federated sign-in (Google Sign-In).
+• Independent Third-Party Sharing: SESE declares "No data shared with third parties" on Google Play. Data is processed solely by certified cloud infrastructure processors (Google Cloud Platform and Paystack) under strict data processing agreements.
 • Identifier Masking: Government identification numbers (NIN, BVN, Driver's License) are converted to SHA-256 cryptographic hashes before database persistence. Raw identity numbers are never stored on SESE servers.
 • Fare Tamper Protection: Fares and financial calculations use rotating 256-bit HMAC signatures to guarantee server authority.
 
 5. THIRD-PARTY INFRASTRUCTURE PROCESSORS
 • Payments: Paystack (PCI-DSS Level 1 Certified).
 • Maps & Geocoding: Google Maps Platform and OpenStreetMap tiles.
-• Audio Calling: WebRTC (peer-to-peer audio) and Agora RTC (relay fallback).
-• Backend & Cloud Compute: Google Cloud Platform and Firebase (Firestore, Cloud Functions, Cloud Messaging, Crashlytics).
-• Transactional Communications: Resend API (for administrative emails and OTP delivery).
+• Audio Calling: Peer-to-peer real-time audio and relay fallback.
+• Backend & Cloud Compute: Managed Google Cloud infrastructure for database storage, serverless execution, push delivery, and crash diagnostics.
+• Transactional Communications: Resend transactional mail service (for administrative emails and OTP delivery).
 
 6. DATA RETENTION & ACCOUNT DELETION
 Users have the absolute right to delete their SESE account and associated personal data at any time:

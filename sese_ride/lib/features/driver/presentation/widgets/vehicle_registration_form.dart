@@ -40,6 +40,9 @@ class VehicleRegistrationForm extends StatefulWidget {
     required String localPath,
   })? uploadDocument;
 
+  /// Optional test seam: pick an expiry date for an expiring document slot.
+  final Future<DateTime?> Function(VehicleDocSlot slot)? pickExpiryDate;
+
   final void Function(VehicleModel vehicle)? onRegistered;
 
   /// Optional existing vehicle to edit and resubmit after administrative rejection.
@@ -52,6 +55,7 @@ class VehicleRegistrationForm extends StatefulWidget {
     this.config,
     this.pickImage,
     this.uploadDocument,
+    this.pickExpiryDate,
     this.onRegistered,
     this.existingVehicle,
   });
@@ -77,6 +81,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   final _plateCtrl = TextEditingController();
 
   final Map<String, _SlotUpload> _uploads = {};
+  final Map<String, DateTime> _documentExpiries = {};
   bool _submitting = false;
 
   VehicleDocumentRequirements get _req =>
@@ -129,6 +134,9 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
     for (final slot in _req.slots) {
       final up = _uploads[slot.key];
       if (up == null || up.url == null || up.uploading) return false;
+      if (slot.requiresExpiry && _documentExpiries[slot.key] == null) {
+        return false;
+      }
     }
     return true;
   }
@@ -177,6 +185,10 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
         final docUrl = ev.documents[slot.label] ?? ev.documents[slot.key];
         if (docUrl != null && docUrl.isNotEmpty) {
           _uploads[slot.key] = _SlotUpload()..url = docUrl;
+        }
+        final existingExp = ev.documentExpiries[slot.key];
+        if (existingExp != null) {
+          _documentExpiries[slot.key] = existingExp;
         }
       }
     }
@@ -301,6 +313,26 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
     }
   }
 
+  Future<void> _pickExpiry(VehicleDocSlot slot) async {
+    final now = DateTime.now();
+    final current = _documentExpiries[slot.key];
+    final picked = widget.pickExpiryDate != null
+        ? await widget.pickExpiryDate!(slot)
+        : await showDatePicker(
+            context: context,
+            initialDate: current != null && current.isAfter(now)
+                ? current
+                : now.add(const Duration(days: 365)),
+            firstDate: now,
+            lastDate: now.add(const Duration(days: 365 * 10)),
+            helpText: '${slot.label} Expiry Date',
+          );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _documentExpiries[slot.key] = picked;
+    });
+  }
+
   Future<void> _register() async {
     if (!canSubmit) return;
     setState(() => _submitting = true);
@@ -308,7 +340,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       final VehicleModel vehicle;
       if (widget.existingVehicle != null) {
         vehicle = await widget.fleetService.resubmitVehicle(
-          driverId: widget.driverId,
+          driverId: driverIdOrWidget(),
           vehicleId: widget.existingVehicle!.id,
           category: _category,
           make: effectiveMake,
@@ -319,6 +351,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
           documents: {
             for (final slot in _req.slots) slot.label: _uploads[slot.key]!.url!,
           },
+          documentExpiries: Map<String, DateTime>.from(_documentExpiries),
           thresholds:
               widget.config?.carTierThresholds ?? const CarTierThresholds(),
         );
@@ -334,6 +367,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
           documents: {
             for (final slot in _req.slots) slot.label: _uploads[slot.key]!.url!,
           },
+          documentExpiries: Map<String, DateTime>.from(_documentExpiries),
           thresholds:
               widget.config?.carTierThresholds ?? const CarTierThresholds(),
         );
@@ -343,10 +377,20 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       if (widget.existingVehicle == null) {
         _reset();
       }
+    } on DriverFleetUploadException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.userMessage),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
   }
+
+  String driverIdOrWidget() => widget.driverId;
 
   void _reset() {
     setState(() {
@@ -361,6 +405,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       _yearCustomCtrl.clear();
       _plateCtrl.clear();
       _uploads.clear();
+      _documentExpiries.clear();
     });
   }
 
@@ -565,12 +610,21 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final slot in _req.documents)
-                  _buildDocChip(slot),
+                for (final slot in _req.documents) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _buildDocChip(slot),
+                      if (slot.requiresExpiry) _buildExpiryChip(slot),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -794,6 +848,31 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
         ),
       ),
       onPressed: up?.uploading == true ? null : () => _pickSlot(slot),
+    );
+  }
+
+  Widget _buildExpiryChip(VehicleDocSlot slot) {
+    final exp = _documentExpiries[slot.key];
+    final hasExp = exp != null;
+    final expStr = hasExp
+        ? '${exp.year.toString().padLeft(4, '0')}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}'
+        : null;
+    return ActionChip(
+      key: Key('expiry_chip_${slot.key}'),
+      avatar: Icon(
+        hasExp ? Icons.event_available : Icons.calendar_today_outlined,
+        size: 16,
+        color: hasExp ? Colors.blue.shade800 : Colors.orange.shade800,
+      ),
+      label: Text(
+        hasExp ? 'Exp: $expStr' : 'Expiry Date * (${slot.label})',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: hasExp ? FontWeight.bold : FontWeight.w500,
+          color: hasExp ? Colors.blue.shade900 : Colors.orange.shade900,
+        ),
+      ),
+      onPressed: _submitting ? null : () => _pickExpiry(slot),
     );
   }
 }

@@ -110,6 +110,58 @@ export const onDriverUpdated = onDocumentUpdated(
   }
 );
 
+function _isHubStaffActive(data: Record<string, unknown> | undefined): boolean {
+  if (!data) return false;
+  return (
+    data.active === true ||
+    data.status === "active" ||
+    data.active === undefined
+  ) && data.active !== false && data.status !== "revoked" && data.status !== "suspended";
+}
+
+/**
+ * Trigger: onHubStaffCreated
+ *
+ * Assigns an official sequential Staff ID (`SH0001`, `SH0002`, ...) when a new
+ * `hub_staff/{staffId}` record is created.
+ */
+export const onHubStaffCreated = onDocumentCreated(
+  "hub_staff/{staffId}",
+  async (event) => {
+    const staffId = event.params.staffId;
+    const data = event.data?.data();
+    if (!_isHubStaffActive(data)) return;
+    try {
+      await _assignSequentialId(staffId, "staff");
+    } catch (err) {
+      console.warn(`onHubStaffCreated sequential ID assignment failed for ${staffId}:`, err);
+    }
+  }
+);
+
+/**
+ * Trigger: onHubStaffUpdated
+ *
+ * Backfills `SH...` sequential Staff ID if an active hub staff document lacks one.
+ */
+export const onHubStaffUpdated = onDocumentUpdated(
+  "hub_staff/{staffId}",
+  async (event) => {
+    const after = event.data?.after.data();
+    if (!after || !_isHubStaffActive(after)) return;
+
+    const existingSeq = String(after.sequentialId ?? "").trim();
+    if (existingSeq.startsWith("SH")) return;
+
+    const staffId = event.params.staffId;
+    try {
+      await _assignSequentialId(staffId, "staff");
+    } catch (err) {
+      console.warn(`onHubStaffUpdated sequential ID assignment failed for ${staffId}:`, err);
+    }
+  }
+);
+
 interface ReviewCustomerData {
   userId: string;
   approved: boolean;
@@ -166,7 +218,14 @@ export async function assertHubStaffOrAdmin(
     );
   }
 
-  if (isPlatformOwnerEmail(email) || (process.env.OWNER_EMAIL && email === process.env.OWNER_EMAIL.trim().toLowerCase())) {
+  const firebaseInfo = (tok.firebase ?? {}) as Record<string, any>;
+  const isGoogleProvider = firebaseInfo.sign_in_provider === "google.com";
+  const emailVerified = tok.email_verified === true || isGoogleProvider;
+  if (
+    emailVerified &&
+    (isPlatformOwnerEmail(email) ||
+      (process.env.OWNER_EMAIL && email === process.env.OWNER_EMAIL.trim().toLowerCase()))
+  ) {
     return;
   }
   const role = String(tok.role ?? tok.adminRole ?? "").toUpperCase();
@@ -182,10 +241,18 @@ export async function assertHubStaffOrAdmin(
     return;
   }
 
-  if (email) {
+  if (email && emailVerified) {
     try {
       const snap = await db().collection("hub_staff").doc(email).get();
-      if (snap.exists && snap.data()?.active !== false) {
+      const staffData = snap.exists ? snap.data() : undefined;
+      const staffStatus = String(staffData?.status ?? "active").toLowerCase().trim();
+      if (
+        snap.exists &&
+        staffData?.active === true &&
+        staffStatus !== "revoked" &&
+        staffStatus !== "suspended" &&
+        staffStatus !== "inactive"
+      ) {
         return;
       }
     } catch (e) {

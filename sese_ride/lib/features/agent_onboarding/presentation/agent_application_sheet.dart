@@ -280,7 +280,7 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
                           ),
                         ),
                         Text(
-                          'Submit your credentials to join Sese Hub staff',
+                          'Submit your credentials to join SeSe Operations staff',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: cs.onSurfaceVariant,
                           ),

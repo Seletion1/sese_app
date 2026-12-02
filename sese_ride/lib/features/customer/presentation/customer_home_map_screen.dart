@@ -130,9 +130,13 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
   /// standalone prompts are completely suppressed.
   Future<void> _resolvePosition() async {
     try {
-      final enabled = await Geolocator.isLocationServiceEnabled();
+      final checks = await Future.wait([
+        Geolocator.isLocationServiceEnabled(),
+        Geolocator.checkPermission(),
+      ]);
+      final enabled = checks[0] as bool;
+      final permission = checks[1] as LocationPermission;
       if (!enabled) return;
-      final permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         if (mounted && _hasLocationPermission) {
@@ -143,23 +147,29 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
       if (mounted && !_hasLocationPermission) {
         setState(() => _hasLocationPermission = true);
       }
+      // Kick off stream + fast lastKnown lookup concurrently so map centering
+      // and live tracking start without blocking on a cold GPS fix.
+      _startPositionStream();
       try {
         final lastKnown = await Geolocator.getLastKnownPosition();
-        if (lastKnown != null && mounted) {
+        if (lastKnown != null && !lastKnown.isMocked && mounted) {
           final fastPos = LatLng(lastKnown.latitude, lastKnown.longitude);
+          LocationService.recordKnownPosition(fastPos);
           setState(() => _position = fastPos);
           _mapController.recenterTo(fastPos, 16.0);
+          if (SeseUniversalMap.debugTileProviderOverride == null &&
+              LocationService.peekCachedAddress(fastPos.latitude, fastPos.longitude) ==
+                  null) {
+            unawaited(
+              LocationService.reverseGeocode(
+                fastPos.latitude,
+                fastPos.longitude,
+                allowPublicFallback: true,
+              ),
+            );
+          }
         }
       } catch (_) {}
-      // Request the highest-accuracy fix the device can provide.
-      // Without explicit locationSettings the platform defaults to
-      // LocationAccuracy.medium (~100 m), which causes the blue dot and
-      // initial pickup pin to land on a road centroid far from the true
-      // position.  bestForNavigation uses GPS + sensor fusion and gives
-      // sub-10 m accuracy on modern hardware; the 8 s limit prevents an
-      // indefinite stall on devices where GPS takes long to acquire.
-      // Start continuous fixes regardless of whether the one-shot fix timed out.
-      _startPositionStream();
 
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -168,7 +178,20 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
         ),
       );
       if (!mounted) return;
+      if (pos.isMocked) return;
       final newPos = LatLng(pos.latitude, pos.longitude);
+      LocationService.recordKnownPosition(newPos);
+      if (SeseUniversalMap.debugTileProviderOverride == null &&
+          LocationService.peekCachedAddress(newPos.latitude, newPos.longitude) ==
+              null) {
+        unawaited(
+          LocationService.reverseGeocode(
+            newPos.latitude,
+            newPos.longitude,
+            allowPublicFallback: true,
+          ),
+        );
+      }
       setState(() {
         _position = newPos;
       });
@@ -203,6 +226,7 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
           return;
         }
         final updatedPos = LatLng(fix.latitude, fix.longitude);
+        LocationService.recordKnownPosition(updatedPos);
         final wasDefault =
             _position.latitude == 6.5244 && _position.longitude == 3.3792;
         setState(() {

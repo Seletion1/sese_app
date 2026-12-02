@@ -12,6 +12,9 @@ Future<String> _fakeUpload(
         {required String docType, required String localPath}) async =>
     'https://example.com/$docType.jpg';
 
+Future<DateTime?> _fakePickExpiry(VehicleDocSlot slot) async =>
+    DateTime.now().add(const Duration(days: 365));
+
 Future<void> _pumpForm(
   WidgetTester tester, {
   void Function(VehicleModel)? onRegistered,
@@ -25,6 +28,7 @@ Future<void> _pumpForm(
             driverId: 'test_driver',
             pickImage: _fakePick,
             uploadDocument: _fakeUpload,
+            pickExpiryDate: _fakePickExpiry,
             onRegistered: onRegistered,
           ),
         ),
@@ -127,7 +131,10 @@ void main() {
         (tester) async {
       await _pumpForm(tester);
 
-      await tester.tap(find.text('View Photo Guide'));
+      final guideBtn = find.text('View Photo Guide');
+      await tester.ensureVisible(guideBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(guideBtn);
       await tester.pumpAndSettle();
       expect(find.text('Photo Guide — Car / Sedan'), findsOneWidget);
       expect(find.text('Front View'), findsOneWidget);
@@ -166,6 +173,22 @@ void main() {
         expect(find.text('$label (Attached)'), findsOneWidget);
       }
 
+      // Required document expiry dates keep submit disabled until selected.
+      expect(
+        tester
+            .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Register Vehicle to Fleet'))
+            .enabled,
+        isFalse,
+      );
+
+      for (final key in ['vehicle_license', 'insurance_certificate']) {
+        final chip = find.byKey(Key('expiry_chip_$key'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+      }
+
       final btn = tester.widget<FilledButton>(
           find.widgetWithText(FilledButton, 'Register Vehicle to Fleet'));
       expect(btn.enabled, isTrue);
@@ -181,6 +204,7 @@ void main() {
       expect(registered!.licensePlate, 'LAG-734-XY');
       expect(registered!.make, 'Toyota');
       expect(registered!.documents, hasLength(7));
+      expect(registered!.documentExpiries, hasLength(2));
     });
   });
 

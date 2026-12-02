@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/api_keys_config.dart';
 import '../services/api_keys_service.dart';
@@ -32,14 +34,98 @@ class MapConfigController {
   final ValueNotifier<GlobalMapConfig> configNotifier =
       ValueNotifier<GlobalMapConfig>(const GlobalMapConfig());
 
+  /// True while credentials are actively being fetched/restarted so UI surfaces
+  /// keep showing an initializing indicator instead of a premature error screen.
+  final ValueNotifier<bool> isRefreshingCredentialsNotifier =
+      ValueNotifier<bool>(false);
+
   StreamSubscription<ApiKeysConfig>? _subscription;
   StreamSubscription<RemoteKeysConfig>? _remoteKeysSubscription;
+  Future<void>? _refreshInFlight;
   ApiKeysConfig _latestApiKeys = const ApiKeysConfig();
   bool _hasApiKeysSnapshot = false;
+  bool _hasRemoteKeysSnapshot = false;
+  bool _hasCachedSnapshot = false;
+  bool _hasExplicitConfig = false;
+  bool _lastCredentialsFetchFailed = false;
   bool _autoFallback = true;
+
+  static const String _cachedConfigPrefsKey = 'sese_cached_map_config_v1';
 
   ApiKeysConfig get latestApiKeys => _latestApiKeys;
   bool get autoFallbackEnabled => _autoFallback;
+  bool get lastCredentialsFetchFailed => _lastCredentialsFetchFailed;
+
+  /// Records whether the most recent credential fetch genuinely failed after
+  /// timeout/error (so UI can surface a retryable error instead of spinning
+  /// forever), or clears it once valid keys arrive.
+  void markCredentialsFetchOutcome({required bool failed}) {
+    _lastCredentialsFetchFailed = failed;
+  }
+
+  /// True once at least one config source (cache, Hub snapshot, or explicit
+  /// [updateConfig] call) has populated [configNotifier], OR a fetch genuinely
+  /// failed/settled so UI should leave the initializing spinner.
+  bool get hasReceivedSnapshot =>
+      _hasApiKeysSnapshot ||
+      _hasRemoteKeysSnapshot ||
+      _hasCachedSnapshot ||
+      _hasExplicitConfig ||
+      _lastCredentialsFetchFailed;
+
+  /// Hydrates the last known valid [GlobalMapConfig] from local storage
+  /// so cold launches render map tiles and reverse-geocode immediately instead
+  /// of waiting for the initial Firestore snapshot.
+  Future<void> hydrateFromCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cachedConfigPrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = json.decode(raw);
+      if (decoded is! Map) return;
+      final m = Map<String, dynamic>.from(decoded);
+      final cached = GlobalMapConfig(
+        activeProvider: (m['activeProvider'] ?? 'google').toString(),
+        apiKey: (m['apiKey'] ?? '').toString(),
+        mapboxToken: m['mapboxToken']?.toString(),
+        googleWebKey: m['googleWebKey']?.toString(),
+        mapboxWebToken: m['mapboxWebToken']?.toString(),
+        manualOverrideProvider: m['manualOverrideProvider']?.toString(),
+        mapboxStyle:
+            (m['mapboxStyle'] ?? GlobalMapConfig.defaultMapboxStyle).toString(),
+        googleMonthlyCap: (m['googleMonthlyCap'] as num?)?.toInt() ?? 20000,
+        mapboxMonthlyCap: (m['mapboxMonthlyCap'] as num?)?.toInt() ?? 50000,
+      );
+      if (!cached.hasAnyValidProvider) return;
+      _hasCachedSnapshot = true;
+      if (!configNotifier.value.hasAnyValidProvider) {
+        configNotifier.value = cached;
+      }
+    } catch (e) {
+      debugPrint('MapConfigController.hydrateFromCache warning: $e');
+    }
+  }
+
+  Future<void> _persistConfigSnapshot(GlobalMapConfig cfg) async {
+    if (!cfg.hasAnyValidProvider) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _cachedConfigPrefsKey,
+        json.encode({
+          'activeProvider': cfg.activeProvider,
+          'apiKey': cfg.apiKey,
+          'mapboxToken': cfg.mapboxToken,
+          'googleWebKey': cfg.googleWebKey,
+          'mapboxWebToken': cfg.mapboxWebToken,
+          'manualOverrideProvider': cfg.manualOverrideProvider,
+          'mapboxStyle': cfg.mapboxStyle,
+          'googleMonthlyCap': cfg.googleMonthlyCap,
+          'mapboxMonthlyCap': cfg.mapboxMonthlyCap,
+        }),
+      );
+    } catch (_) {}
+  }
 
   // ── Google fallback state ──────────────────────────────────────────────────
 
@@ -182,6 +268,76 @@ class MapConfigController {
     }
   }
 
+  /// Cancels any existing Firestore snapshot subscriptions (e.g. a stream that
+  /// errored pre-auth) and opens fresh listeners.
+  void restartStreams() {
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+    unawaited(_remoteKeysSubscription?.cancel());
+    _remoteKeysSubscription = null;
+    _initStream();
+  }
+
+  /// Re-fetches map credentials from Firestore and restarts listeners if needed.
+  /// Safe to call repeatedly when entering Home after login or permissions.
+  Future<void> refreshCredentials({bool force = false}) {
+    if (!force && currentConfig.hasAnyValidProvider) {
+      return Future<void>.value();
+    }
+    if (_refreshInFlight != null) {
+      return _refreshInFlight!;
+    }
+    final future = _performRefreshCredentials(force: force);
+    _refreshInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _performRefreshCredentials({required bool force}) async {
+    isRefreshingCredentialsNotifier.value = true;
+    try {
+      if (force) {
+        restartStreams();
+      }
+      final detailed = await const ApiKeysService().fetchApiKeysDetailed();
+      if (!detailed.hadError) {
+        applyApiKeysConfig(
+          detailed.config,
+          isAuthoritativeEmpty:
+              detailed.fromServer && !buildEffectiveConfigFromApiKeys(detailed.config).hasAnyValidProvider,
+        );
+        if (currentConfig.hasAnyValidProvider) {
+          _lastCredentialsFetchFailed = false;
+          return;
+        }
+      }
+      try {
+        final remoteKeys = await const RemoteKeysService()
+            .fetchRemoteKeys()
+            .timeout(const Duration(seconds: 4));
+        applyRemoteKeysConfig(
+          remoteKeys,
+          isAuthoritativeEmpty:
+              !detailed.hadError && detailed.fromServer && !remoteKeys.globalMapConfig.hasAnyValidProvider,
+        );
+        if (currentConfig.hasAnyValidProvider) {
+          _lastCredentialsFetchFailed = false;
+          return;
+        }
+      } catch (_) {}
+      _lastCredentialsFetchFailed = detailed.hadError;
+    } finally {
+      isRefreshingCredentialsNotifier.value = false;
+    }
+  }
+
+  /// Builds the platform-resolved [GlobalMapConfig] from an [ApiKeysConfig].
+  GlobalMapConfig buildEffectiveConfigFromApiKeys(ApiKeysConfig apiKeys) =>
+      _buildEffectiveConfigFromApiKeys(apiKeys);
+
   GlobalMapConfig _buildEffectiveConfigFromApiKeys(ApiKeysConfig apiKeys) {
     final googleKey = apiKeys.googleKeyForPlatform(defaultTargetPlatform);
     final mapboxToken = apiKeys.mapboxTokenForPlatform(defaultTargetPlatform);
@@ -200,21 +356,31 @@ class MapConfigController {
 
   /// Applies an [ApiKeysConfig] snapshot from `system_config/api_keys`,
   /// syncing live counters, auto-fallback state, and platform credentials.
-  void applyApiKeysConfig(ApiKeysConfig apiKeys) {
+  ///
+  /// Empty fallback configs emitted before authentication or during transient
+  /// errors are ignored unless [isAuthoritativeEmpty] is explicitly true so they
+  /// never lock maps into an unconfigured placeholder state.
+  void applyApiKeysConfig(
+    ApiKeysConfig apiKeys, {
+    bool isAuthoritativeEmpty = false,
+  }) {
+    final config = _buildEffectiveConfigFromApiKeys(apiKeys);
+    if (!config.hasAnyValidProvider) {
+      if (isAuthoritativeEmpty && !configNotifier.value.hasAnyValidProvider) {
+        _hasApiKeysSnapshot = true;
+      }
+      return;
+    }
+
     _hasApiKeysSnapshot = true;
+    _lastCredentialsFetchFailed = false;
     _latestApiKeys = apiKeys;
     _autoFallback = apiKeys.autoFallback;
     _googleUsageCount = apiKeys.effectiveGoogleCalls;
     _mapboxUsageCount = apiKeys.effectiveMapboxCalls;
 
-    final config = _buildEffectiveConfigFromApiKeys(apiKeys);
-    // If incoming config is empty but current config notifier value has a valid key,
-    // retain the valid config to prevent locking into an unconfigured error state on transient delays.
-    if (!config.hasAnyValidProvider && configNotifier.value.hasAnyValidProvider) {
-      return;
-    }
-
     configNotifier.value = config;
+    unawaited(_persistConfigSnapshot(config));
     if (!config.isGoogle || config.hasValidApiKey) {
       _isGoogleFallbackActive = false;
       _googleFallbackReason = null;
@@ -222,12 +388,22 @@ class MapConfigController {
   }
 
   /// Applies a [RemoteKeysConfig] snapshot from `/system_config/remote_keys` or `/system_configs/global_default`.
-  void applyRemoteKeysConfig(RemoteKeysConfig remoteKeys) {
+  void applyRemoteKeysConfig(
+    RemoteKeysConfig remoteKeys, {
+    bool isAuthoritativeEmpty = false,
+  }) {
     final mapConfig = remoteKeys.globalMapConfig;
-    if (!mapConfig.hasAnyValidProvider && configNotifier.value.hasAnyValidProvider) {
+    if (!mapConfig.hasAnyValidProvider) {
+      if (isAuthoritativeEmpty && !configNotifier.value.hasAnyValidProvider) {
+        _hasRemoteKeysSnapshot = true;
+      }
       return;
     }
+
+    _hasRemoteKeysSnapshot = true;
+    _lastCredentialsFetchFailed = false;
     configNotifier.value = mapConfig;
+    unawaited(_persistConfigSnapshot(mapConfig));
     if (!mapConfig.isGoogle || mapConfig.hasValidApiKey) {
       _isGoogleFallbackActive = false;
       _googleFallbackReason = null;
@@ -239,11 +415,25 @@ class MapConfigController {
   /// Manually updates or overrides the configuration (used by Hub or tests).
   void updateConfig(GlobalMapConfig newConfig) {
     _hasApiKeysSnapshot = false;
+    _hasRemoteKeysSnapshot = false;
+    _hasExplicitConfig = true;
     configNotifier.value = newConfig;
     if (!newConfig.isGoogle || newConfig.hasValidApiKey) {
       _isGoogleFallbackActive = false;
       _googleFallbackReason = null;
     }
+  }
+
+  @visibleForTesting
+  void resetSnapshotStateForTest() {
+    _hasApiKeysSnapshot = false;
+    _hasRemoteKeysSnapshot = false;
+    _hasCachedSnapshot = false;
+    _hasExplicitConfig = false;
+    _lastCredentialsFetchFailed = false;
+    _latestApiKeys = const ApiKeysConfig();
+    isRefreshingCredentialsNotifier.value = false;
+    configNotifier.value = const GlobalMapConfig();
   }
 
   // ── Fallback triggers ──────────────────────────────────────────────────────

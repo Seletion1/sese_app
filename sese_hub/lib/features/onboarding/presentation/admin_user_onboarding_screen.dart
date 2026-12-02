@@ -5,6 +5,7 @@ import 'package:sese_core/sese_core.dart';
 import '../services/hub_onboarding_service.dart';
 import '../../dashboard/services/hub_pending_counts_service.dart';
 import '../../../widgets/hub_badge.dart';
+import '../../../widgets/hub_sequential_id_text.dart';
 import 'widgets/onboarding_wizard_dialog.dart';
 import '../../verification/presentation/agent_applications_tab.dart';
 
@@ -338,9 +339,22 @@ class _AdminUserOnboardingScreenState extends State<AdminUserOnboardingScreen> {
                           style: const TextStyle(fontWeight: FontWeight.bold),
                           softWrap: true,
                         ),
-                        subtitle: Text(
-                          '$phone • Role: ${role.toUpperCase()}\n${adminId != null ? "Created by Admin: $adminId" : "Self-Registered"}',
-                          softWrap: true,
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('$phone • Role: ${role.toUpperCase()}'),
+                            if (adminId != null && adminId.trim().isNotEmpty)
+                              HubSequentialIdText(
+                                collection: 'hub_staff',
+                                docId: adminId.trim().toLowerCase(),
+                                knownSequentialId: adminId.trim(),
+                                prefix: 'Created by Admin: ',
+                                pendingLabel: 'Hub Staff',
+                              )
+                            else
+                              const Text('Self-Registered'),
+                          ],
                         ),
                         isThreeLine: true,
                         trailing: ElevatedButton(

@@ -715,7 +715,9 @@ typedef _PoolOrderDetailSheet = PoolOrderDetailSheet;
 class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
   final SeSeMapController _mapController = SeSeMapController();
   List<LatLng> _routePoints = [];
+  bool _routeIsFallback = false;
   List<LatLng> _driverLegPoints = [];
+  bool _driverLegIsFallback = false;
   late final TextEditingController _bidCtrl;
   final FocusNode _bidFocusNode = FocusNode();
   Timer? _countdownTimer;
@@ -732,6 +734,9 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
 
   LatLng get _pickup => LatLng(widget.trip.pickupLat, widget.trip.pickupLng);
   LatLng get _dropoff => LatLng(widget.trip.dropoffLat, widget.trip.dropoffLng);
+  bool get _hasValidDriverPos =>
+      widget.driverPosition.latitude != 0.0 ||
+      widget.driverPosition.longitude != 0.0;
 
   String get _effectiveDriverId {
     if (widget.driverId != null && widget.driverId!.isNotEmpty) {
@@ -846,16 +851,40 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
   }
 
   Future<void> _loadRoutes() async {
-    final main = await LocationService.fetchRoutePolyline(_pickup, _dropoff);
-    final leg = await LocationService.fetchRoutePolyline(
-        widget.driverPosition, _pickup);
+    final mainFuture = LocationService.fetchRoadRoute(_pickup, _dropoff);
+    final shouldFetchLeg = _hasValidDriverPos &&
+        const Distance().as(
+              LengthUnit.Meter,
+              widget.driverPosition,
+              _pickup,
+            ) >
+            30;
+    final legFuture = shouldFetchLeg
+        ? LocationService.fetchRoadRoute(widget.driverPosition, _pickup)
+        : Future.value((
+            points: <LatLng>[],
+            distanceM: 0,
+            durationS: 0,
+            isFallback: false,
+          ));
+
+    final results = await Future.wait([mainFuture, legFuture]);
     if (!mounted) return;
+    final main = results[0];
+    final leg = results[1];
     setState(() {
-      _routePoints = main.isNotEmpty ? main : [_pickup, _dropoff];
-      _driverLegPoints =
-          leg.isNotEmpty ? leg : [widget.driverPosition, _pickup];
+      _routePoints = main.points;
+      _routeIsFallback = main.isFallback;
+      _driverLegPoints = leg.points;
+      _driverLegIsFallback = leg.isFallback;
     });
-    _mapController.fitPoints(_pickup, _dropoff, padding: 88);
+    final fitAll = <LatLng>[
+      _pickup,
+      _dropoff,
+      ..._routePoints,
+      if (_driverLegPoints.isNotEmpty) ..._driverLegPoints,
+    ];
+    _mapController.fitPolyline(fitAll, padding: 88);
   }
 
   double _roundTo100(double val) {
@@ -1210,11 +1239,12 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                   color: Colors.redAccent,
                                   label: 'Drop-off (B)',
                                 ),
-                                SeSeMapView.pin(
-                                  point: widget.driverPosition,
-                                  color: Colors.blue,
-                                  label: 'You',
-                                ),
+                                if (_hasValidDriverPos)
+                                  SeSeMapView.pin(
+                                    point: widget.driverPosition,
+                                    color: Colors.blue,
+                                    label: 'You',
+                                  ),
                               ],
                               polylines: [
                                 if (_routePoints.isNotEmpty)
@@ -1223,6 +1253,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                     color: Colors.green.shade700,
                                     width: 4,
                                     id: 'pool-trip-route',
+                                    isDashed: _routeIsFallback,
                                   ),
                                 if (_driverLegPoints.isNotEmpty)
                                   SeSeMapView.route(
@@ -1230,6 +1261,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                     color: Colors.blue,
                                     width: 3,
                                     id: 'pool-driver-route',
+                                    isDashed: _driverLegIsFallback,
                                   ),
                               ],
                             ),

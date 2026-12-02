@@ -64,17 +64,17 @@ class GoogleMapsService {
       if (cfg.hasValidGoogleKey) {
         debugPrint(
           'GoogleMapsService.$action blocked: native SDK key is present, '
-          'but google_maps.web_key is empty in SeseHub. Refusing to send '
-          'platform-restricted SDK key to HTTP endpoint.',
+          'but google_maps.web_key is empty. Refusing to send '
+          'platform-restricted key to HTTP endpoint.',
         );
         throw const GoogleMapsException(
           'unconfigured',
-          'Google Maps Web API key (web_key) is not configured in SeseHub.',
+          'Location lookup is temporarily unavailable.',
         );
       }
       throw const GoogleMapsException(
         'unconfigured',
-        'Google Maps API key is not configured in SeseHub.',
+        'Location lookup is temporarily unavailable.',
       );
     }
 
@@ -116,9 +116,10 @@ class GoogleMapsService {
       if (_client == null) client.close();
     }
     if (response.statusCode != 200) {
-      throw GoogleMapsException(
+      debugPrint('GoogleMapsService HTTP ${response.statusCode} on ${uri.path}');
+      throw const GoogleMapsException(
         'unavailable',
-        'Location lookup failed (HTTP ${response.statusCode}).',
+        'Location lookup failed. Please try again.',
       );
     }
     final decoded = json.decode(response.body);
@@ -144,9 +145,9 @@ class GoogleMapsService {
       final errMsg =
           (data['error_message'] ?? 'Google Maps request denied.').toString();
       debugPrint('GoogleMapsService $status (${uri.path}): $errMsg');
-      throw GoogleMapsException(
+      throw const GoogleMapsException(
         'denied',
-        errMsg,
+        'Location search is temporarily unavailable. Please try again.',
       );
     }
     throw const GoogleMapsException(
@@ -263,6 +264,168 @@ class GoogleMapsService {
     };
   }
 
+  static final RegExp _rawCoordPattern = RegExp(
+    r'^-?\d+(?:\.\d+)?,\s*-?\d+(?:\.\d+)?$',
+  );
+  static final RegExp _plusCodeSegmentPattern = RegExp(
+    r'^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,4}(?:\s+.*)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _leadingPlusCodePattern = RegExp(
+    r'^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,4}[\s,]+',
+    caseSensitive: false,
+  );
+
+  /// True when [value] is empty or just raw `"lat, lng"` coordinates.
+  static bool isRawCoordinateString(String value) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty || _rawCoordPattern.hasMatch(trimmed);
+  }
+
+  /// Strips Open Location Code (Plus Code) prefixes, empty segments, and
+  /// duplicate adjacent segments from a candidate formatted address.
+  static String cleanReadableAddress(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    // Strip leading Plus Code followed by locality (e.g. "MFMJ+VM7, Ikeja, Lagos").
+    trimmed = trimmed.replaceFirst(_leadingPlusCodePattern, '').trim();
+    final seen = <String>{};
+    final parts = <String>[];
+    for (final rawPart in trimmed.split(',')) {
+      final part = rawPart.trim();
+      if (part.isEmpty) continue;
+      if (_plusCodeSegmentPattern.hasMatch(part)) continue;
+      final normalized = part.toLowerCase();
+      if (seen.add(normalized)) {
+        parts.add(part);
+      }
+    }
+    return parts.join(', ');
+  }
+
+  /// Selects the most human-readable street/area address from Google Geocoding
+  /// [results], ranking street-level results above broad area names and Plus Codes.
+  static String pickBestReverseGeocodeAddress(List<dynamic> results) {
+    const typePriorityTiers = <Set<String>>[
+      {'street_address', 'premise', 'subpremise'},
+      {'route', 'intersection'},
+      {'point_of_interest', 'establishment'},
+      {'neighborhood', 'sublocality_level_1', 'sublocality'},
+    ];
+
+    final tierCandidates = List<String?>.filled(typePriorityTiers.length, null);
+    String? componentFallback;
+
+    for (final item in results) {
+      if (item is! Map) continue;
+      final map = Map<String, dynamic>.from(item);
+      final types = (map['types'] as List? ?? const [])
+          .map((e) => e.toString().toLowerCase())
+          .toSet();
+      if (types.contains('plus_code')) {
+        componentFallback ??= _formatFromAddressComponents(map);
+        continue;
+      }
+
+      final formatted = cleanReadableAddress(
+        (map['formatted_address'] ?? '').toString(),
+      );
+      if (formatted.isNotEmpty && !isRawCoordinateString(formatted)) {
+        for (var tier = 0; tier < typePriorityTiers.length; tier++) {
+          if (tierCandidates[tier] == null &&
+              types.any(typePriorityTiers[tier].contains)) {
+            tierCandidates[tier] = formatted;
+            break;
+          }
+        }
+      }
+      componentFallback ??= _formatFromAddressComponents(map);
+    }
+
+    for (final match in tierCandidates) {
+      if (match != null && match.isNotEmpty) return match;
+    }
+
+    if (componentFallback != null && componentFallback.isNotEmpty) {
+      return componentFallback;
+    }
+
+    for (final item in results) {
+      if (item is! Map) continue;
+      final formatted = cleanReadableAddress(
+        (item['formatted_address'] ?? '').toString(),
+      );
+      if (formatted.isNotEmpty && !isRawCoordinateString(formatted)) {
+        return formatted;
+      }
+    }
+    return '';
+  }
+
+  static String? _formatFromAddressComponents(Map<String, dynamic> result) {
+    final comps = result['address_components'] as List?;
+    if (comps == null || comps.isEmpty) return null;
+
+    String? pickType(List<String> candidates) {
+      for (final type in candidates) {
+        for (final raw in comps) {
+          if (raw is! Map) continue;
+          final types = (raw['types'] as List? ?? const [])
+              .map((e) => e.toString().toLowerCase())
+              .toList();
+          if (types.contains(type)) {
+            final name = (raw['long_name'] ?? raw['short_name'] ?? '')
+                .toString()
+                .trim();
+            if (name.isNotEmpty && !_plusCodeSegmentPattern.hasMatch(name)) {
+              return name;
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    final streetNumber = pickType(const ['street_number', 'premise']);
+    final route = pickType(const ['route', 'point_of_interest', 'establishment']);
+    final area = pickType(const [
+      'neighborhood',
+      'sublocality_level_1',
+      'sublocality',
+    ]);
+    final city = pickType(const [
+      'locality',
+      'administrative_area_level_2',
+    ]);
+    final postalCode = pickType(const ['postal_code']);
+    final rawState = pickType(const ['administrative_area_level_1']);
+    final state = rawState
+        ?.replaceFirst(RegExp(r'\s+State$', caseSensitive: false), '')
+        .trim();
+
+    final streetLine = [
+      ?streetNumber,
+      ?route,
+    ].join(' ').trim();
+
+    final segments = <String>[
+      if (streetLine.isNotEmpty) streetLine,
+      if (area != null && area.toLowerCase() != route?.toLowerCase()) area,
+      if (city != null &&
+          city.toLowerCase() != area?.toLowerCase() &&
+          city.toLowerCase() != route?.toLowerCase())
+        city,
+      if (postalCode != null && postalCode.isNotEmpty) postalCode,
+      if (state != null &&
+          state.isNotEmpty &&
+          state.toLowerCase() != city?.toLowerCase() &&
+          state.toLowerCase() != area?.toLowerCase())
+        state,
+    ];
+    if (segments.isEmpty) return null;
+    return cleanReadableAddress(segments.join(', '));
+  }
+
   Future<Map<String, dynamic>> _restReverseGeocode(
     String apiKey,
     Map<String, dynamic> params,
@@ -272,6 +435,7 @@ class GoogleMapsService {
       '/maps/api/geocode/json',
       {
         'latlng': '${params['lat']},${params['lng']}',
+        'language': 'en',
         'key': apiKey,
       },
     );
@@ -280,9 +444,12 @@ class GoogleMapsService {
     if (results.isEmpty || results.first is! Map) {
       throw const GoogleMapsException('not-found', 'No address found.');
     }
-    final first = Map<String, dynamic>.from(results.first as Map);
+    final bestAddress = pickBestReverseGeocodeAddress(results);
+    if (bestAddress.isEmpty) {
+      throw const GoogleMapsException('not-found', 'No address found.');
+    }
     return {
-      'address': (first['formatted_address'] ?? '').toString(),
+      'address': bestAddress,
     };
   }
 
@@ -391,9 +558,10 @@ class GoogleMapsService {
   Future<String> reverseGeocode(double lat, double lng) async {
     try {
       final data = await _call('reverseGeocode', {'lat': lat, 'lng': lng});
-      final address = (data['address'] ?? '').toString();
-      return address.isNotEmpty
-          ? address
+      final raw = (data['address'] ?? '').toString();
+      final cleaned = cleanReadableAddress(raw);
+      return (cleaned.isNotEmpty && !isRawCoordinateString(cleaned))
+          ? cleaned
           : _fallbackCoord(lat, lng);
     } on GoogleMapsException {
       return _fallbackCoord(lat, lng);

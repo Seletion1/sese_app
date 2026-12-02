@@ -15,6 +15,7 @@ class VehicleModel {
   final String licensePlate;
   final String color;
   final Map<String, String> documents; // documentType -> url / identifier
+  final Map<String, DateTime> documentExpiries; // documentKey -> expiryDate
   final VehicleVerificationStatus verificationStatus;
   final VehicleLifecycleStatus lifecycleStatus;
   final bool isActiveSelected;
@@ -35,6 +36,7 @@ class VehicleModel {
     required this.licensePlate,
     required this.color,
     this.documents = const {},
+    this.documentExpiries = const {},
     this.verificationStatus = VehicleVerificationStatus.pending,
     this.lifecycleStatus = VehicleLifecycleStatus.active,
     this.isActiveSelected = false,
@@ -70,6 +72,9 @@ class VehicleModel {
       'licensePlate': licensePlate,
       'color': color,
       'documents': documents,
+      if (documentExpiries.isNotEmpty)
+        'documentExpiries': documentExpiries
+            .map((k, v) => MapEntry(k, v.toIso8601String())),
       'verificationStatus': verificationStatus.toDbString(),
       'lifecycleStatus': lifecycleStatus.toDbString(),
       'isActiveSelected': isActiveSelected,
@@ -93,6 +98,17 @@ class VehicleModel {
     final docsRaw = map['documents'] is Map ? Map<String, dynamic>.from(map['documents'] as Map) : <String, dynamic>{};
     final docs = docsRaw.map((k, v) => MapEntry(k, v.toString()));
 
+    final expiriesRaw = map['documentExpiries'] is Map
+        ? Map<String, dynamic>.from(map['documentExpiries'] as Map)
+        : <String, dynamic>{};
+    final expiries = <String, DateTime>{};
+    for (final entry in expiriesRaw.entries) {
+      final parsed = _parseOptionalDateTime(entry.value);
+      if (parsed != null) {
+        expiries[entry.key] = parsed;
+      }
+    }
+
     // Legacy approval aliases written by sese_hub (`isVerified`, `status`):
     // an explicit admin approval flag upgrades the canonical status so old
     // and new clients agree. Never downgrades (spec: approvals stick).
@@ -114,6 +130,7 @@ class VehicleModel {
       licensePlate: map['licensePlate'] ?? '',
       color: map['color'] ?? '',
       documents: docs,
+      documentExpiries: expiries,
       verificationStatus: verificationStatus,
       lifecycleStatus: VehicleLifecycleStatus.fromString(
         map['lifecycleStatus'] ?? 'ACTIVE',
@@ -142,17 +159,20 @@ class VehicleModel {
     );
   }
 
-  static DateTime _parseDateTime(dynamic value) {
-    if (value == null) return DateTime.now();
+  static DateTime? _parseOptionalDateTime(dynamic value) {
+    if (value == null) return null;
     if (value is DateTime) return value;
     if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
-    if (value is String) return DateTime.tryParse(value) ?? DateTime.now();
+    if (value is String) return DateTime.tryParse(value);
     try {
       final dynamic dyn = value;
       return dyn.toDate() as DateTime;
     } catch (_) {}
-    return DateTime.now();
+    return null;
   }
+
+  static DateTime _parseDateTime(dynamic value) =>
+      _parseOptionalDateTime(value) ?? DateTime.now();
 
   VehicleModel copyWith({
     String? id,
@@ -165,6 +185,7 @@ class VehicleModel {
     String? licensePlate,
     String? color,
     Map<String, String>? documents,
+    Map<String, DateTime>? documentExpiries,
     VehicleVerificationStatus? verificationStatus,
     VehicleLifecycleStatus? lifecycleStatus,
     bool? isActiveSelected,
@@ -185,6 +206,7 @@ class VehicleModel {
       licensePlate: licensePlate ?? this.licensePlate,
       color: color ?? this.color,
       documents: documents ?? this.documents,
+      documentExpiries: documentExpiries ?? this.documentExpiries,
       verificationStatus: verificationStatus ?? this.verificationStatus,
       lifecycleStatus: lifecycleStatus ?? this.lifecycleStatus,
       isActiveSelected: isActiveSelected ?? this.isActiveSelected,

@@ -1,7 +1,11 @@
 import { describe, it, before, after } from "node:test";
 import * as assert from "node:assert";
 import { createHmac } from "node:crypto";
-import { opayConfig } from "../payments";
+import {
+  buildOpayCashierCreatePayload,
+  opayConfig,
+  parseOpayAmountAndCurrency,
+} from "../payments";
 
 describe("OPay Checkout Integration & Cryptographic Security", () => {
   const originalSecret = process.env.OPAY_SECRET_KEY;
@@ -71,7 +75,7 @@ describe("OPay Checkout Integration & Cryptographic Security", () => {
     assert.strictEqual(koboFromString, 200000);
   });
 
-  it("4. Throws OPAY_NOT_CONFIGURED error when secret or merchantId is missing", async () => {
+  it("4. Throws OPAY_NOT_CONFIGURED error when secret, merchantId, or publicKey is missing", async () => {
     delete process.env.OPAY_SECRET_KEY;
     delete process.env.OPAY_MERCHANT_ID;
     try {
@@ -84,5 +88,36 @@ describe("OPay Checkout Integration & Cryptographic Security", () => {
       process.env.OPAY_SECRET_KEY = "test_opay_secret_key_12345";
       process.env.OPAY_MERCHANT_ID = "256600001122334";
     }
+  });
+
+  it("5. Builds OPay /cashier/create payload with object amount { total, currency } and productList", () => {
+    const payload = buildOpayCashierCreatePayload({
+      reference: "sese_drv_abc123",
+      amountKobo: 130000,
+      callbackUrl: "https://sesetech.com/payment/callback",
+      email: "driver@sesetech.com",
+      uid: "driver_uid_1",
+      purpose: "driver_credit",
+    });
+
+    assert.deepStrictEqual(payload.amount, { total: 130000, currency: "NGN" });
+    assert.strictEqual(payload.expireAt, 30);
+    assert.strictEqual(payload.country, "NG");
+    assert.strictEqual(payload.productList.length, 1);
+    assert.strictEqual(payload.productList[0].price, 130000);
+    assert.strictEqual(payload.productList[0].quantity, 1);
+  });
+
+  it("6. Parses OPay status/webhook amount from both object minor-unit and flat Naira formats", () => {
+    const objParsed = parseOpayAmountAndCurrency({
+      amount: { total: 130000, currency: "NGN" },
+    });
+    assert.deepStrictEqual(objParsed, { paidKobo: 130000, currency: "NGN" });
+
+    const flatParsed = parseOpayAmountAndCurrency({
+      amount: "1300.00",
+      currency: "NGN",
+    });
+    assert.deepStrictEqual(flatParsed, { paidKobo: 130000, currency: "NGN" });
   });
 });

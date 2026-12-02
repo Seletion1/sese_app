@@ -61,7 +61,7 @@ class MapboxService {
       final firstRaw = features.first;
       if (firstRaw is! Map) return '';
       final first = Map<String, dynamic>.from(firstRaw);
-      return _extractFormattedName(first);
+      return GoogleMapsService.cleanReadableAddress(_extractFormattedName(first));
     } catch (e) {
       debugPrint('MapboxService.reverseGeocode failed: $e');
       return '';

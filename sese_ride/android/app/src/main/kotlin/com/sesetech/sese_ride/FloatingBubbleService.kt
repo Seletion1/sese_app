@@ -28,8 +28,8 @@ import kotlin.math.abs
  *
  * Lifecycle rules:
  * - Shown ONLY when `isDriverOnline == true` (or `hasActiveTrip == true`),
- *   `driverUid` is non-empty, `bubbleEnabled == true`, the app is NOT in the
- *   foreground, and `Settings.canDrawOverlays` is granted.
+ *   `driverUid` is non-empty, the app is NOT in the foreground, and
+ *   `Settings.canDrawOverlays` is granted.
  * - Immediately removed when the driver returns to the foreground, goes offline,
  *   or signs out.
  * - Supports smooth dragging and snaps cleanly to the nearest horizontal edge.
@@ -270,7 +270,6 @@ class FloatingBubbleService : Service() {
         const val ACTION_HIDE = "com.sesetech.sese_ride.ACTION_HIDE_BUBBLE"
 
         const val KEY_APP_IN_FOREGROUND = "appInForeground"
-        const val KEY_BUBBLE_ENABLED = "floatingBubbleEnabled"
 
         fun shouldShowBubble(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
@@ -284,8 +283,7 @@ class FloatingBubbleService : Service() {
             val hasActiveTrip = prefs.getBoolean(SeseLocationForegroundService.KEY_HAS_ACTIVE_TRIP, false)
             val driverUid = prefs.getString(SeseLocationForegroundService.KEY_DRIVER_UID, "")?.trim().orEmpty()
             val inForeground = prefs.getBoolean(KEY_APP_IN_FOREGROUND, true)
-            val bubbleEnabled = prefs.getBoolean(KEY_BUBBLE_ENABLED, true)
-            return (isOnline || hasActiveTrip) && driverUid.isNotEmpty() && !inForeground && bubbleEnabled
+            return (isOnline || hasActiveTrip) && driverUid.isNotEmpty() && !inForeground
         }
 
         fun syncFromPrefs(context: Context) {

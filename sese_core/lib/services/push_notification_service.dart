@@ -642,6 +642,17 @@ class PushNotificationService {
         await cancelOnlineAlert();
         return;
       }
+      final rawType = (data['type'] ?? '').toString().trim();
+      if (rawType == 'call_ended' ||
+          rawType == 'call_cancelled' ||
+          rawType == 'call_missed') {
+        final endedCallId = (data['callId'] ?? '').toString().trim();
+        if (endedCallId.isNotEmpty) {
+          markCallDismissed(endedCallId);
+          await cancelIncomingCallNotification(callId: endedCallId);
+        }
+        return;
+      }
       final channel = _channelFor(data);
       final isCall = channel == PushChannels.calls;
       final isOffer = channel == PushChannels.driverOffers;
@@ -649,6 +660,23 @@ class PushNotificationService {
       final isBroadcast = channel == PushChannels.broadcast;
 
       if (isOffer && isAppInForeground) {
+        return;
+      }
+
+      if (isCall) {
+        final callId = (data['callId'] ?? '').toString().trim();
+        if (callId.isEmpty || isAppInForeground || _dismissedCallIds.contains(callId)) {
+          return;
+        }
+        if (await _tryWakeOverlayForCall()) {
+          return;
+        }
+        await showIncomingCallNotification(
+          callId: callId,
+          callerId: (data['callerId'] ?? '').toString(),
+          callerName: (data['callerName'] ?? 'Incoming Call').toString(),
+          callerAvatar: data['callerAvatar']?.toString(),
+        );
         return;
       }
 
@@ -804,22 +832,95 @@ class PushNotificationService {
   }
 
   static const int _incomingCallNotificationId = 888001;
+  static const int _maxDismissedCallIds = 100;
+  static final Set<String> _dismissedCallIds = <String>{};
+  static final Set<String> _activeCallBannerIds = <String>{};
+
+  /// Optional host hook returning `true` when Android `SYSTEM_ALERT_WINDOW`
+  /// overlay permission is granted so incoming calls wake the overlay UI
+  /// instead of stacking a redundant OS notification banner.
+  static Future<bool> Function()? canShowCallOverlay;
+
+  /// Optional host hook to bring the app / overlay to the foreground for an
+  /// incoming call when [canShowCallOverlay] returns `true`.
+  static Future<void> Function()? onWakeForIncomingCall;
+
+  /// Marks [callId] as handled (accepted, declined, or ended) so late FCM/stream
+  /// deliveries cannot re-post or resurrect a notification banner for it.
+  static void markCallDismissed(String callId) {
+    final trimmed = callId.trim();
+    if (trimmed.isEmpty) return;
+    if (_dismissedCallIds.length >= _maxDismissedCallIds) {
+      _dismissedCallIds.remove(_dismissedCallIds.first);
+    }
+    _dismissedCallIds.add(trimmed);
+    _activeCallBannerIds.remove(trimmed);
+  }
+
+  /// Whether [callId] has already been dismissed/terminalized.
+  static bool isCallDismissed(String callId) =>
+      _dismissedCallIds.contains(callId.trim());
+
+  /// Exposes currently active Flutter call notification IDs (primarily for tests).
+  @visibleForTesting
+  static Set<String> get activeCallBannerIds =>
+      Set<String>.unmodifiable(_activeCallBannerIds);
+
+  @visibleForTesting
+  static void resetCallDeduplication() {
+    _dismissedCallIds.clear();
+    _activeCallBannerIds.clear();
+    canShowCallOverlay = null;
+    onWakeForIncomingCall = null;
+  }
+
+  static Future<bool> _tryWakeOverlayForCall() async {
+    final canOverlay = canShowCallOverlay;
+    if (canOverlay == null) return false;
+    try {
+      if (await canOverlay()) {
+        await onWakeForIncomingCall?.call();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
 
   /// Displays a high-priority heads-up notification for an incoming in-app voice call
   /// with caller name and Accept / Decline action buttons.
   ///
-  /// Fully compliant with targetSdk 36 and Google Play Console policies without
-  /// requesting `USE_FULL_SCREEN_INTENT`.
+  /// Deduplicates by [callId], suppresses banners while foregrounded or when
+  /// overlay wake owns presentation, and clears any matching native notification
+  /// so at most one incoming-call UI appears at a time.
   static Future<void> showIncomingCallNotification({
     required String callId,
     required String callerId,
     required String callerName,
     String? callerAvatar,
   }) async {
+    final trimmedId = callId.trim();
+    if (trimmedId.isEmpty) return;
+    if (isAppInForeground ||
+        _dismissedCallIds.contains(trimmedId) ||
+        _activeCallBannerIds.contains(trimmedId)) {
+      return;
+    }
+    if (await _tryWakeOverlayForCall()) {
+      return;
+    }
     try {
+      // Ensure we never stack Flutter's 888001 banner alongside a native
+      // SeseFirebaseMessagingService banner for the same callId.
+      final nativeCancel = onCancelNativeCallNotification;
+      if (nativeCancel != null) {
+        try {
+          await nativeCancel(trimmedId);
+        } catch (_) {}
+      }
+      _activeCallBannerIds.add(trimmedId);
       final payloadData = {
         'type': 'incoming_call',
-        'callId': callId,
+        'callId': trimmedId,
         'callerId': callerId,
         'callerName': callerName,
         if (callerAvatar != null && callerAvatar.isNotEmpty)
@@ -872,6 +973,7 @@ class PushNotificationService {
         payload: payload,
       );
     } catch (e) {
+      _activeCallBannerIds.remove(trimmedId);
       debugPrint('PushNotificationService showIncomingCallNotification failed: $e');
     }
   }
@@ -883,6 +985,11 @@ class PushNotificationService {
 
   /// Cancels any active incoming-call heads-up notification.
   static Future<void> cancelIncomingCallNotification({String? callId}) async {
+    if (callId != null && callId.trim().isNotEmpty) {
+      _activeCallBannerIds.remove(callId.trim());
+    } else {
+      _activeCallBannerIds.clear();
+    }
     try {
       await _local.cancel(id: _incomingCallNotificationId);
     } catch (e) {

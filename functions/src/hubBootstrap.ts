@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
 import { guardedOnCall } from "./accountGuard";
+import { _assignSequentialId } from "./sequentialIds";
 
 /** Primary platform owners with inherent super admin bootstrap authority. */
 export const PRIMARY_OWNER_EMAILS = [
@@ -32,10 +33,13 @@ export const bootstrapHubOwner = guardedOnCall(async (request) => {
   }
 
   const email = (request.auth.token.email ?? "").trim().toLowerCase();
-  if (!isPlatformOwnerEmail(email)) {
+  const isGoogleProvider = request.auth.token.firebase?.sign_in_provider === "google.com";
+  const emailVerified = request.auth.token.email_verified === true || isGoogleProvider;
+
+  if (!emailVerified || !isPlatformOwnerEmail(email)) {
     throw new HttpsError(
       "permission-denied",
-      "Only the primary platform owner can trigger owner bootstrap."
+      "Only the verified primary platform owner can trigger owner bootstrap."
     );
   }
 
@@ -68,11 +72,16 @@ export const bootstrapHubOwner = guardedOnCall(async (request) => {
     console.warn(`bootstrapHubOwner: setup guard check warning: ${err}`);
   }
 
-  // 1. Set custom claims on Firebase Auth token
+  // 1. Set custom claims on Firebase Auth token & update emailVerified
   try {
+    try {
+      await admin.auth().updateUser(uid, { emailVerified: true });
+    } catch (err) {
+      console.warn(`bootstrapHubOwner: updateUser emailVerified warning for ${uid}: ${err}`);
+    }
     const userRecord = await admin.auth().getUser(uid);
     await admin.auth().setCustomUserClaims(uid, {
-      ...(userRecord.customClaims || {}),
+      ...(userRecord?.customClaims || {}),
       role: "SUPER_ADMIN",
       admin: true,
       adminAuth: true,
@@ -111,10 +120,18 @@ export const bootstrapHubOwner = guardedOnCall(async (request) => {
     { merge: true }
   );
 
+  let sequentialId = "";
+  try {
+    sequentialId = await _assignSequentialId(email, "staff");
+  } catch (err) {
+    console.warn(`bootstrapHubOwner: sequential ID assignment warning for ${email}: ${err}`);
+  }
+
   return {
     success: true,
     email,
     role: "Super",
+    sequentialId,
     message: `Account ${email} successfully bootstrapped as Platform Super Owner.`,
   };
 });

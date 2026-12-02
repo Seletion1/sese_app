@@ -793,6 +793,16 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
             if ((data['idExpiryDate'] ?? '').toString().trim().isNotEmpty)
               _fieldReviewRow('idExpiry', 'ID Expiry',
                   _formatDate(data['idExpiryDate'])),
+            if ((data['licenseExpiry'] ?? '').toString().trim().isNotEmpty &&
+                (data['licenseExpiry'] ?? '') != (data['idExpiryDate'] ?? ''))
+              _fieldReviewRow('licenseExpiry', "Driver's License Expiry",
+                  _formatDate(data['licenseExpiry'])),
+            if ((data['inspectionExpiry'] ?? '').toString().trim().isNotEmpty)
+              _fieldReviewRow('inspectionExpiry', 'Inspection Expiry',
+                  _formatDate(data['inspectionExpiry'])),
+            if ((data['insuranceExpiry'] ?? '').toString().trim().isNotEmpty)
+              _fieldReviewRow('insuranceExpiry', 'Insurance Expiry',
+                  _formatDate(data['insuranceExpiry'])),
             _fieldReviewRow(
                 'emergencyContact', 'Next of Kin', _formatKin(kin)),
             if ((kin['address'] ?? '').toString().trim().isNotEmpty)

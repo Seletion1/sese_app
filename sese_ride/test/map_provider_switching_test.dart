@@ -373,7 +373,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('map_unconfigured_state')), findsOneWidget);
-      expect(find.text('Map Service Not Configured'), findsOneWidget);
+      expect(find.text('Map Temporarily Unavailable'), findsOneWidget);
     });
   });
 }

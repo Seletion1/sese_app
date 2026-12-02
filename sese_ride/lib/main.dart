@@ -23,6 +23,7 @@ import 'core/screens/maintenance_screen.dart';
 import 'core/services/remote_config_service.dart';
 import 'core/services/shorebird_update_service.dart';
 import 'core/services/update_prompt_service.dart';
+import 'core/services/user_session_state_service.dart';
 import 'firebase_options.dart';
 import 'features/auth/login_page.dart';
 import 'features/driver/presentation/driver_onboarding_screen.dart';
@@ -37,183 +38,154 @@ import 'features/support/support_chat_screen.dart';
 import 'features/trips/presentation/live_trip_screen.dart';
 import 'features/trips/presentation/trip_chat_screen.dart';
 import 'features/trips/services/trip_service.dart';
-import 'widgets/map_provider.dart' show GmsAvailability, SeseUniversalMap;
+import 'widgets/map_provider.dart'
+    show GmsAvailability, GoogleMapsRendererWarmup, SeseUniversalMap;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Use AndroidViewSurface (Hybrid Composition) so native Google Maps renders
-  // directly through Android's window surface composition. This completely avoids
-  // OpenGL dequeueBuffer timeouts (-110) and GPU texture synchronization deadlocks
-  // on Kirin/Mali devices (e.g. Huawei Mate 20 Pro), and ensures touch events register
-  // immediately on cold-start without requiring a mode switch to unblock gesture dispatch.
+  // directly through Android's window surface composition without frame-1 stalls.
   final GoogleMapsFlutterPlatform mapsImplementation =
       GoogleMapsFlutterPlatform.instance;
   if (mapsImplementation is GoogleMapsFlutterAndroid) {
     mapsImplementation.useAndroidViewSurface = true;
   }
 
-  // Prime GMS availability check so map surfaces have synchronous 0ms resolution.
+  // Prime GMS availability and native Android Maps renderer immediately in parallel.
   // ignore: discarded_futures
   unawaited(GmsAvailability.isAvailable());
+  // ignore: discarded_futures
+  unawaited(GoogleMapsRendererWarmup.ensureInitialized());
 
   assert(
     !kReleaseMode || SeseUniversalMap.debugTileProviderOverride == null,
     'FATAL: debugTileProviderOverride active in release build',
   );
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Run ONLY fast local SharedPreferences hydration before runApp() (< 30 ms) so
+  // the branded first Flutter frame appears immediately on tap without blocking on
+  // network, App Check, or Remote Config initialization.
+  await Future.wait([
+    LocalCacheService.instance
+        .init()
+        .then((_) => DriverSessionCache.instance.init()),
+    ThemeController.instance.load(),
+    MapConfigController.instance.hydrateFromCache(),
+  ]);
 
-  // App Check attestation is ENFORCED on Firestore: MUST be activated BEFORE
-  // any Firestore settings or network calls so the very first request carries attestation headers.
-  await AppCheckService.initialize(appId: 'sese_ride');
-
-  // Execute client-side zero-trust security & anti-tampering verification.
-  final securityResult =
-      await SecurityBootstrapService.instance.verifyAppIntegrity();
-
-  // Enable persistent offline cache with unbounded capacity for instant zero-latency startup.
-  try {
-    FirebaseFirestore.instance.settings = const Settings(
-      persistenceEnabled: true,
-      cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
-    );
-  } catch (e) {
-    debugPrint('Firestore persistence setting error: $e');
-  }
-
-  // Prime local storage cache for instant screen hydration.
-  await LocalCacheService.instance.init();
-
-  // Prime driver session cache for zero-latency cold-start hydration.
-  // DriverSessionCache shares the same SharedPreferences instance and reads
-  // synchronously after init(), so the first frame sees the last-known
-  // online/session/trip state before any Firestore round-trip.
-  await DriverSessionCache.instance.init();
-
-  // Analytics SDK is present so Firebase AB-testing / Remote Config can
-  // resolve the ABT bridge (silences the "Analytics SDK not available"
-  // runtime warning). Collection is explicitly disabled until a privacy
-  // decision is made and the consent flow ships; the native SDK still
-  // initializes and the warning disappears.
-  try {
-    await FirebaseAnalytics.instance.setAnalyticsCollectionEnabled(false);
-  } catch (e) {
-    debugPrint('Analytics init error: $e');
-  }
-
-  // Detect user's country/dial code at startup (primary: locale, fallback: timezone, default: NG).
-  // Result is cached synchronously for SesePhoneInputField's initialValue.
-  await CountryDetectionService.instance.detectCountryCode();
-
-  // Proactive fast location priming on boot (uses last known position for instant load)
-  // ignore: discarded_futures
-  unawaited(LocationService.primeFastLocation());
-
-  // Restore the persisted theme (defaults to system theme) before first frame builds.
-  await ThemeController.instance.load();
-
-  // App-wide dynamic flags (maintenance mode, minimum version, driver
-  // verification rules). Must run after App Check is activated so the fetch
-  // is not rejected, and before runApp so the first frame is already gated.
-  // Never throws: RemoteConfigService falls back to compiled defaults.
-  await RemoteConfigService.init();
-
-  // Prime custom UI icons cache (vehicles, package boxes) from local storage
-  // and sync from backend Firebase Storage.
-  // ignore: discarded_futures
-  unawaited(IconCacheService.instance.initialize());
-
-  // Prime dynamic awareness & info tooltips from server and local view tracking.
-  // ignore: discarded_futures
-  unawaited(AwarenessTooltipService.instance.initialize());
-
-  // Non-blocking Over-The-Air (OTA) Dart patch check via Shorebird.
-  // Downloads updates in background; applied on next cold app restart.
-  // ignore: discarded_futures
-  unawaited(ShorebirdUpdateService().checkForUpdates());
-
-  // Resolved here, behind the splash, so _AppGuard can decide synchronously.
-  // An empty string means "unknown" and is treated as supported.
-  final installedVersion = await _resolveInstalledVersion();
-
-  // Unified high-priority push (order/chat/system) with custom chime.
-  // Suppress immediate notification permission prompt on cold launch:
-  // All permissions are handled exclusively via the role-based Permission Dashboard.
-  // ignore: discarded_futures
-  PushNotificationService.init(
-    onTap: _handlePushTap,
-    backgroundMessageHandler: driverBackgroundHandler,
-    onBackgroundNotificationResponse: driverNotificationActionBackgroundHandler,
-    requestPermissionImmediately: false,
+  final bootstrapState = ValueNotifier<({String version, SecurityCheckResult? security})>(
+    (version: '', security: null),
   );
-  PushNotificationService.isSupportChatVisible =
-      (chatId) => SupportChatScreen.isViewingChat(chatId);
+  final bootstrapFuture = _bootstrapAppServices(bootstrapState);
 
-  // ── Killed-state offer cold-start handoff ──────────────────────────────
-  // When a driver offer FCM arrives while the app is killed, pushBackgroundHandler
-  // stashes the payload in SharedPreferences. Consume it here (after the
-  // notifications pipeline is live) and immediately expand the overlay order
-  // card so the driver sees the interactive offer instantly on first frame.
-  unawaited(_consumeKilledStateOffer());
-
-  // Initialize enterprise silent crash logging & error recovery handlers.
-  // Catches framework errors, unhandled isolate errors, and widget build failures.
-  // Captures stack traces & device context in background to Firestore crash_reports
-  // for The Hub developer queue, and presents a clean, reassuring UI to the user.
-  CrashReporterService.initialize(
-    appName: 'sese_ride',
-    appVersion: installedVersion,
-  );
-
-  // Start background network reachability monitoring for instant top warning banner.
-  NetworkStatusService.instance.startMonitoring();
-
-  // Initialize optimistic cancellation queue and background retry executor
-  CancellationQueueService.instance.cancellationExecutor = (req) async {
-    try {
-      await FirebaseFunctions.instance.httpsCallable('cancelTrip').call({
-        'tripId': req.tripId,
-        if (req.reason != null && req.reason!.isNotEmpty) 'reason': req.reason,
-        if (req.useCashSettlement) 'useCashSettlement': true,
-      });
-    } catch (e) {
-      debugPrint('Cancellation executor retry failed for ${req.tripId}: $e');
-      rethrow;
-    }
-  };
-  unawaited(CancellationQueueService.instance.init());
-  unawaited(_initDynamicMapCredentials());
-
-  // ── Splash bypass for incoming-order wake ──────────────────────────────
-  // When the app is killed and an incoming order wakes it via FCM or native
-  // FullScreenIntent, the driver must see the Accept/Reject screen in the
-  // minimum possible frames. Skip the 2-second branded splash when:
-  //   1. A pending offer payload was stashed by driverBackgroundHandler, OR
-  //   2. DriverSessionCache confirms the driver was online and there is a
-  //      pending wake order ID from the native MainActivity intent.
-  // The splash is still shown for normal cold-starts (no pending offer).
+  // Check urgent killed-state order wake before deciding splash bypass.
+  final stashedOffer = await PushNotificationService.consumePendingOfferPayload();
+  if (stashedOffer != null && stashedOffer.isNotEmpty) {
+    PushNotificationService.incomingOfferNotifier.value = stashedOffer;
+  }
   final hasPendingOffer = PushNotificationService.incomingOfferNotifier.value != null;
   final hasCachedOnlineSession = DriverSessionCache.instance.isOnline &&
       DriverSessionCache.instance.driverUid.isNotEmpty;
 
-  // showSplash: suppress for order-wake cold starts so the driver reaches
-  // the incoming-offer screen in the fewest frames possible.
-  // The native Android window is a plain solid-colour fill matching the system
-  // theme, so there is no flash on wake; the Flutter engine renders directly
-  // into the auth gate → driver shell → incoming offer.
+  // Skip animated splash hold ONLY when an urgent incoming order woke the app.
   final showSplash = !hasPendingOffer && !hasCachedOnlineSession;
-  debugPrint(
-    'sese_ride: showSplash=$showSplash '
-    '(hasPendingOffer=$hasPendingOffer, '
-    'hasCachedOnlineSession=$hasCachedOnlineSession)',
-  );
 
   runApp(MyApp(
     showSplash: showSplash,
-    installedVersion: installedVersion,
-    securityResult: securityResult,
+    bootstrapFuture: bootstrapFuture,
+    bootstrapState: bootstrapState,
   ));
+}
+
+Future<void> _bootstrapAppServices(
+  ValueNotifier<({String version, SecurityCheckResult? security})> stateNotifier,
+) async {
+  try {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
+    // App Check attestation MUST activate before Firestore network reads.
+    await AppCheckService.initialize(appId: 'sese_ride');
+
+    try {
+      FirebaseFirestore.instance.settings = const Settings(
+        persistenceEnabled: true,
+        cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+      );
+    } catch (e) {
+      debugPrint('Firestore persistence setting error: $e');
+    }
+
+    SecurityCheckResult? securityResult;
+    var installedVersion = '';
+
+    await Future.wait([
+      SecurityBootstrapService.instance
+          .verifyAppIntegrity()
+          .then<void>((r) => securityResult = r)
+          .catchError((_) {}),
+      CountryDetectionService.instance
+          .detectCountryCode()
+          .then<void>((_) {})
+          .catchError((_) {}),
+      RemoteConfigService.init().catchError((_) {}),
+      _resolveInstalledVersion().then((v) => installedVersion = v),
+      FirebaseAnalytics.instance
+          .setAnalyticsCollectionEnabled(false)
+          .catchError((Object e) {
+        debugPrint('Analytics init error: $e');
+      }),
+    ]);
+
+    stateNotifier.value = (
+      version: installedVersion,
+      security: securityResult,
+    );
+
+    unawaited(_initDynamicMapCredentials());
+    unawaited(LocationService.primeFastLocation(reverseGeocodeInitial: true));
+    // ignore: discarded_futures
+    unawaited(IconCacheService.instance.initialize());
+    // ignore: discarded_futures
+    unawaited(AwarenessTooltipService.instance.initialize());
+    // ignore: discarded_futures
+    unawaited(ShorebirdUpdateService().checkForUpdates());
+
+    // ignore: discarded_futures
+    PushNotificationService.init(
+      onTap: _handlePushTap,
+      backgroundMessageHandler: driverBackgroundHandler,
+      onBackgroundNotificationResponse: driverNotificationActionBackgroundHandler,
+      requestPermissionImmediately: false,
+    );
+    PushNotificationService.isSupportChatVisible =
+        (chatId) => SupportChatScreen.isViewingChat(chatId);
+
+    unawaited(_consumeKilledStateOffer());
+
+    CrashReporterService.initialize(
+      appName: 'sese_ride',
+      appVersion: installedVersion,
+    );
+
+    NetworkStatusService.instance.startMonitoring();
+
+    CancellationQueueService.instance.cancellationExecutor = (req) async {
+      try {
+        await FirebaseFunctions.instance.httpsCallable('cancelTrip').call({
+          'tripId': req.tripId,
+          if (req.reason != null && req.reason!.isNotEmpty) 'reason': req.reason,
+          if (req.useCashSettlement) 'useCashSettlement': true,
+        });
+      } catch (e) {
+        debugPrint('Cancellation executor retry failed for ${req.tripId}: $e');
+        rethrow;
+      }
+    };
+    unawaited(CancellationQueueService.instance.init());
+  } catch (e) {
+    debugPrint('sese_ride: _bootstrapAppServices non-fatal error: $e');
+  }
 }
 
 /// Reads the running build's version, or `''` when the platform channel is
@@ -467,11 +439,16 @@ Future<void> _injectNativeMapCredentials(GlobalMapConfig cfg) async {
 }
 
 StreamSubscription<Map<String, String>>? _nativeCallActionSub;
+final Set<String> _handledNativeCallActionKeys = <String>{};
 
 void _ensureNativeCallActionListener() {
   DriverWakeService.instance.initialize();
   PushNotificationService.onCancelNativeCallNotification =
       DriverWakeService.instance.cancelCallNotification;
+  PushNotificationService.canShowCallOverlay =
+      DriverWakeService.instance.canDrawOverlays;
+  PushNotificationService.onWakeForIncomingCall =
+      DriverWakeService.instance.bringAppToForeground;
   _nativeCallActionSub ??= DriverWakeService.instance.incomingCallActionStream
       .listen(_handleNativeCallAction);
   WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -528,6 +505,15 @@ Future<void> _handleNativeCallAction(Map<String, String> payload) async {
   final callId = (payload['callId'] ?? '').trim();
   if (callId.isEmpty) return;
   final action = (payload['action'] ?? 'open').trim();
+  final actionKey = '$callId:$action';
+  if (_handledNativeCallActionKeys.contains(actionKey)) {
+    return;
+  }
+  if (_handledNativeCallActionKeys.length >= 64) {
+    _handledNativeCallActionKeys.remove(_handledNativeCallActionKeys.first);
+  }
+  _handledNativeCallActionKeys.add(actionKey);
+
   final callerId = (payload['callerId'] ?? '').trim();
   final rawCallerName = (payload['callerName'] ?? '').trim();
   final callerName = rawCallerName.isEmpty ? 'Caller' : rawCallerName;
@@ -536,6 +522,7 @@ Future<void> _handleNativeCallAction(Map<String, String> payload) async {
   unawaited(PushNotificationService.cancelIncomingCallNotification(callId: callId));
 
   if (action == 'reject' || action == 'decline') {
+    PushNotificationService.markCallDismissed(callId);
     await CallServiceManager.instance.rejectCall(
       callId,
       reason: 'declined_from_notification',
@@ -543,9 +530,26 @@ Future<void> _handleNativeCallAction(Map<String, String> payload) async {
     return;
   }
 
+  if (CallServiceManager.instance.isCallTerminalOrActive(callId)) {
+    return;
+  }
+
   await _ensureCallManagerInitializedForCurrentUser();
 
+  if (action == 'open') {
+    // Surfaced via overlay wake / tapping notification body: present the single
+    // unified IncomingCallOverlay top bar without pushing duplicate UIs.
+    CallServiceManager.instance.presentIncomingCallHint(
+      callId: callId,
+      callerId: callerId,
+      callerName: callerName,
+      callerAvatar: callerAvatar,
+    );
+    return;
+  }
+
   if (action == 'accept') {
+    PushNotificationService.markCallDismissed(callId);
     // InAppCallScreen(isIncoming: true) calls answerCall(callId) in initState;
     // do not invoke answerCall a second time here to avoid duplicate peer
     // connections or racing ICE/signaling listeners.
@@ -560,60 +564,117 @@ Future<void> _handleNativeCallAction(Map<String, String> payload) async {
 
 StreamSubscription<ApiKeysConfig>? _apiKeysSub;
 StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
+Future<void>? _credsInitInFlight;
+bool _credsListenerAttached = false;
 
-Future<void> _initDynamicMapCredentials() async {
-  // Keep native credentials in sync with real-time system_config/api_keys updates.
-  MapConfigController.instance.configNotifier.addListener(() {
-    // ignore: discarded_futures
-    _injectNativeMapCredentials(MapConfigController.instance.currentConfig);
+Future<void> _initDynamicMapCredentials({bool force = false}) {
+  if (!force && MapConfigController.instance.currentConfig.hasAnyValidProvider) {
+    return Future<void>.value();
+  }
+  if (_credsInitInFlight != null) {
+    return _credsInitInFlight!;
+  }
+  final future = _performInitDynamicMapCredentials(force: force);
+  _credsInitInFlight = future;
+  return future.whenComplete(() {
+    if (identical(_credsInitInFlight, future)) {
+      _credsInitInFlight = null;
+    }
   });
+}
 
-  // Subscribe to live Firestore snapshots so even if cold-start fetch times out,
-  // credentials, caps, and usage counters apply as soon as Firestore connects.
-  await _apiKeysSub?.cancel();
-  _apiKeysSub = const ApiKeysService().streamApiKeys().listen(
-    (liveKeys) {
-      MapConfigController.instance.applyApiKeysConfig(liveKeys);
-    },
-    onError: (Object e) {
-      debugPrint('sese_ride: streamApiKeys listener warning: $e');
-    },
-  );
+Future<void> _performInitDynamicMapCredentials({required bool force}) async {
+  SeseUniversalMap.onRefreshCredentials = _initDynamicMapCredentials;
+  final ctrl = MapConfigController.instance;
+  ctrl.isRefreshingCredentialsNotifier.value = true;
 
-  await _remoteKeysSub?.cancel();
-  _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
-    (remoteKeys) {
-      MapConfigController.instance.applyRemoteKeysConfig(remoteKeys);
-    },
-    onError: (Object e) {
-      debugPrint('sese_ride: streamRemoteKeys listener warning: $e');
-    },
-  );
+  // Keep native credentials in sync with real-time system_config/api_keys updates.
+  if (!_credsListenerAttached) {
+    _credsListenerAttached = true;
+    ctrl.configNotifier.addListener(() {
+      // ignore: discarded_futures
+      _injectNativeMapCredentials(ctrl.currentConfig);
+    });
+  }
+
+  // Subscribe (or re-subscribe after authentication) to live Firestore snapshots
+  // so credentials, caps, and usage counters apply as soon as Firestore connects.
+  if (force || _apiKeysSub == null) {
+    await _apiKeysSub?.cancel();
+    _apiKeysSub = const ApiKeysService().streamApiKeys().listen(
+      (liveKeys) async {
+        final cfg = ctrl.buildEffectiveConfigFromApiKeys(liveKeys);
+        if (cfg.hasAnyValidProvider) {
+          await _injectNativeMapCredentials(cfg);
+        }
+        ctrl.applyApiKeysConfig(liveKeys);
+      },
+      onError: (Object e) {
+        debugPrint('sese_ride: streamApiKeys listener warning: $e');
+      },
+    );
+  }
+
+  if (force || _remoteKeysSub == null) {
+    await _remoteKeysSub?.cancel();
+    _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
+      (remoteKeys) async {
+        if (remoteKeys.globalMapConfig.hasAnyValidProvider) {
+          await _injectNativeMapCredentials(remoteKeys.globalMapConfig);
+        }
+        ctrl.applyRemoteKeysConfig(remoteKeys);
+      },
+      onError: (Object e) {
+        debugPrint('sese_ride: streamRemoteKeys listener warning: $e');
+      },
+    );
+  }
 
   try {
-    final apiKeys = await const ApiKeysService()
-        .fetchApiKeys()
-        .timeout(const Duration(seconds: 4));
+    final detailed = await const ApiKeysService()
+        .fetchApiKeysDetailed()
+        .timeout(const Duration(seconds: 5));
 
-    MapConfigController.instance.applyApiKeysConfig(apiKeys);
-    await _injectNativeMapCredentials(MapConfigController.instance.currentConfig);
-    // Cache the resolved provider so cold-starts can skip a re-init delay.
-    DriverSessionCache.instance
-        .saveMapProvider(apiKeys.effectiveProvider);
+    if (!detailed.hadError) {
+      final apiKeys = detailed.config;
+      final resolved = ctrl.buildEffectiveConfigFromApiKeys(apiKeys);
+      if (resolved.hasAnyValidProvider) {
+        await _injectNativeMapCredentials(resolved);
+        // Cache the resolved provider so cold-starts can skip a re-init delay.
+        DriverSessionCache.instance.saveMapProvider(apiKeys.effectiveProvider);
+        debugPrint(
+            'sese_ride: Dynamic map credentials initialized (provider: ${apiKeys.effectiveProvider})');
+      }
+      ctrl.applyApiKeysConfig(
+        apiKeys,
+        isAuthoritativeEmpty: detailed.fromServer && !resolved.hasAnyValidProvider,
+      );
+      if (resolved.hasAnyValidProvider) return;
+    }
 
-    debugPrint(
-        'sese_ride: Dynamic map credentials initialized (provider: ${apiKeys.effectiveProvider})');
+    // Secondary fallback to RemoteKeysService when api_keys had no valid key or
+    // failed pre-auth.
+    final remoteKeys = await const RemoteKeysService()
+        .fetchRemoteKeys()
+        .timeout(const Duration(seconds: 3));
+    if (remoteKeys.globalMapConfig.hasAnyValidProvider) {
+      await _injectNativeMapCredentials(remoteKeys.globalMapConfig);
+      ctrl.applyRemoteKeysConfig(remoteKeys);
+      ctrl.markCredentialsFetchOutcome(failed: false);
+    } else if (!detailed.hadError && detailed.fromServer) {
+      ctrl.applyRemoteKeysConfig(remoteKeys, isAuthoritativeEmpty: true);
+    } else {
+      // Only surface a retryable failure UI when already authenticated; pre-auth
+      // failures on LoginPage stay in initializing state until Auth completes.
+      final isSignedIn = FirebaseAuth.instance.currentUser != null;
+      ctrl.markCredentialsFetchOutcome(failed: isSignedIn && detailed.hadError);
+    }
   } catch (e) {
     debugPrint('sese_ride: _initDynamicMapCredentials fallback warning: $e');
-    try {
-      final remoteKeys = await const RemoteKeysService()
-          .fetchRemoteKeys()
-          .timeout(const Duration(seconds: 3));
-      MapConfigController.instance.applyRemoteKeysConfig(remoteKeys);
-      await _injectNativeMapCredentials(MapConfigController.instance.currentConfig);
-    } catch (_) {
-      // Retain pre-existing cached config without resetting to empty.
-    }
+    final isSignedIn = FirebaseAuth.instance.currentUser != null;
+    ctrl.markCredentialsFetchOutcome(failed: isSignedIn);
+  } finally {
+    ctrl.isRefreshingCredentialsNotifier.value = false;
   }
 }
 
@@ -638,6 +699,12 @@ class MyApp extends StatefulWidget {
   final AuthRepository? authRepository;
   final bool showSplash;
 
+  /// Optional async bootstrap future awaited concurrently with splash / waiting
+  /// view so cold starts render Frame 1 without waiting for network init.
+  final Future<void>? bootstrapFuture;
+  final ValueListenable<({String version, SecurityCheckResult? security})>?
+      bootstrapState;
+
   /// Running build version, resolved in `main()`. Empty or null means unknown,
   /// which `_AppGuard` treats as "supported" so a platform-channel failure can
   /// never lock users out of the app.
@@ -648,6 +715,8 @@ class MyApp extends StatefulWidget {
     super.key,
     this.authRepository,
     this.showSplash = false,
+    this.bootstrapFuture,
+    this.bootstrapState,
     this.installedVersion,
     this.securityResult,
   });
@@ -657,6 +726,20 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  bool _securityShown = false;
+
+  void _maybeShowSecurityModal(SecurityCheckResult? result) {
+    if (_securityShown || result?.hasViolation != true) return;
+    _securityShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = IncomingCallOverlay.navigatorKey.currentContext;
+      if (ctx != null && result != null) {
+        // ignore: discarded_futures
+        SecurityBootstrapService.instance.showSecurityModal(ctx, result);
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -665,22 +748,20 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     // Best-effort restore of the persisted theme (defaults to system).
     ThemeController.instance.load();
 
-    if (widget.securityResult?.hasViolation == true) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final ctx = IncomingCallOverlay.navigatorKey.currentContext;
-        if (ctx != null && widget.securityResult != null) {
-          // ignore: discarded_futures
-          SecurityBootstrapService.instance.showSecurityModal(
-            ctx,
-            widget.securityResult!,
-          );
-        }
-      });
-    }
+    _maybeShowSecurityModal(
+      widget.bootstrapState?.value.security ?? widget.securityResult,
+    );
+    widget.bootstrapState?.addListener(_onBootstrapUpdated);
+  }
+
+  void _onBootstrapUpdated() {
+    _maybeShowSecurityModal(widget.bootstrapState?.value.security);
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.bootstrapState?.removeListener(_onBootstrapUpdated);
     PushNotificationService.isAppInForeground = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -697,12 +778,25 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveVersion =
+        widget.bootstrapState?.value.version ?? widget.installedVersion ?? '';
+
     // Rebuilds the gate when a live Remote Config push changes a gated flag.
     final gate = ValueListenableBuilder<int>(
       valueListenable: RemoteConfigService.revision,
       builder: (context, _, _) => _AppGuard(
-        installedVersion: widget.installedVersion ?? '',
-        child: _AuthGate(authRepository: widget.authRepository),
+        installedVersion: effectiveVersion,
+        child: widget.bootstrapFuture == null
+            ? _AuthGate(authRepository: widget.authRepository)
+            : FutureBuilder<void>(
+                future: widget.bootstrapFuture,
+                builder: (context, bootSnap) {
+                  if (bootSnap.connectionState != ConnectionState.done) {
+                    return const _BrandedWaitingScaffold();
+                  }
+                  return _AuthGate(authRepository: widget.authRepository);
+                },
+              ),
       ),
     );
 
@@ -738,6 +832,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           home: widget.showSplash
               ? SeSeSplashScreen(
                   nextScreen: gate,
+                  minDuration: const Duration(milliseconds: 950),
+                  readyFuture: widget.bootstrapFuture,
                   subtitle: 'Ride & Delivery in Motion',
                 )
               : gate,
@@ -799,12 +895,43 @@ class _AuthGate extends StatefulWidget {
   State<_AuthGate> createState() => _AuthGateState();
 }
 
+class _BrandedWaitingScaffold extends StatelessWidget {
+  const _BrandedWaitingScaffold();
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      body: const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SeSeLogo(size: 132),
+            SizedBox(height: 24),
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFFFB800)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AuthGateState extends State<_AuthGate> {
   /// Created once in [initState] and held for the widget's lifetime.
   /// Using [widget.authRepository] when injected (tests), or a fresh
   /// [FirebaseAuthRepository] otherwise — both are created exactly once.
   late final AuthRepository _auth;
   String? _modeRestoreUid;
+  String? _credentialsSyncedUid;
+  String? _lastAuthUid;
   Future<UserRole>? _modeRestoreFuture;
 
   @override
@@ -823,10 +950,7 @@ class _AuthGateState extends State<_AuthGate> {
       stream: _auth.authStateChanges,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          // Transparent scaffold — blends into the SeSeSplashScreen that
-          // is still fading in above us. The spinner is intentionally absent
-          // here; any loading cue will appear after the splash finishes.
-          return const Scaffold(body: SizedBox.shrink());
+          return const _BrandedWaitingScaffold();
         }
 
         final user = snapshot.data;
@@ -840,17 +964,24 @@ class _AuthGateState extends State<_AuthGate> {
         }
 
         if (user == null) {
+          final previousUid = _lastAuthUid;
+          _lastAuthUid = null;
           _modeRestoreUid = null;
+          _credentialsSyncedUid = null;
           _modeRestoreFuture = null;
-          // Clear active background call service session and awareness streams when signed out
-          // ignore: discarded_futures
-          CallServiceManager.instance.clearUserSession();
-          // Clear fast-hydration driver session cache so a fresh login does not
-          // inherit a stale online/cached-trip state from the previous session.
-          // ignore: discarded_futures
-          unawaited(DriverSessionCache.instance.clear());
-          AwarenessTooltipService.instance.resetSession();
+          // Clear ALL per-user navigation/tab/draft/role/driver caches on sign-out
+          // so the next login starts completely fresh on its own state.
+          unawaited(
+            UserSessionStateService.instance.clearAllOnSignOut(
+              userId: previousUid,
+            ),
+          );
           return LoginPage(auth: _auth);
+        }
+
+        if (_lastAuthUid != user.uid) {
+          _lastAuthUid = user.uid;
+          unawaited(UserSessionStateService.instance.bindActiveUser(user.uid));
         }
 
         // Initialize in-app VoIP calling subsystem with the authenticated user credentials
@@ -861,6 +992,16 @@ class _AuthGateState extends State<_AuthGate> {
           avatarUrl: user.photoUrl,
         );
         _ensureNativeCallActionListener();
+
+        // /system_config/api_keys requires an authenticated session in Firestore rules.
+        // Re-fetch & re-subscribe as soon as Auth signs in so fresh login -> Permissions
+        // -> Home always mounts with valid map keys without requiring an app restart.
+        if (_credentialsSyncedUid != user.uid) {
+          _credentialsSyncedUid = user.uid;
+          if (!MapConfigController.instance.currentConfig.hasAnyValidProvider) {
+            unawaited(_initDynamicMapCredentials(force: true));
+          }
+        }
 
         // Driver onboarding gate:
         // - `pending_onboarding` (fresh Create Account, Step 2 not yet
@@ -903,7 +1044,7 @@ class _AuthGateState extends State<_AuthGate> {
             builder: (context, modeSnapshot) {
               if (modeSnapshot.connectionState != ConnectionState.done &&
                   !modeSnapshot.hasData) {
-                return const Scaffold(body: SizedBox.shrink());
+                return const _BrandedWaitingScaffold();
               }
               return ListenableBuilder(
                 listenable: RoleController.instance,

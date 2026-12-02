@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -12,6 +13,7 @@ import '../../home/customer_home_shell.dart';
 import '../../home/driver_home_shell.dart';
 import '../../permissions/permission_onboarding_gate.dart';
 import '../../settings/role_controller.dart';
+import '../../../core/services/user_session_state_service.dart';
 import '../../../widgets/location_picker_map.dart';
 
 /// Step 2 of driver registration: Driver Personal Information Form.
@@ -521,6 +523,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       );
       return;
     }
+    if (!_nonExpiringIdTypes.contains(_idType) && _idExpiryDate == null) {
+      _snack('Select the expiry date for your $_idType.', isError: true);
+      return;
+    }
     if (_selfie == null) {
       _snack('Capture a live selfie for face verification.',
           isError: true);
@@ -577,7 +583,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
             ],
           ),
           content: const Text(
-            'Your driver profile details and KYC verification documents have been successfully submitted to Cloud Firestore.\n\n'
+            'Your driver profile details and verification documents have been submitted.\n\n'
             'Our team will review your submission. You will be notified once your profile is verified.',
           ),
           actions: [
@@ -717,10 +723,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       }
     } else if (choice == 'sign_out') {
       try {
-        // Clean up active session listeners and ongoing alerts
         PushNotificationService.cancelOnlineAlert();
-        CallServiceManager.instance.clearUserSession();
-        AwarenessTooltipService.instance.resetSession();
+        await UserSessionStateService.instance.clearAllOnSignOut(
+          userId: widget.user.uid,
+        );
       } catch (e) {
         debugPrint('DriverOnboardingScreen sign-out cleanup error: $e');
       }
@@ -917,6 +923,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                       builder: (_) => FullScreenLocationPickerScreen(
                         initialCenter: _pin,
                         initialAddress: _address.text,
+                        user: widget.user,
+                        role: UserRole.driver,
                       ),
                     ),
                   );
@@ -938,6 +946,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                           initialZoom: 13,
                           initialAddress:
                               _address.text.isNotEmpty ? _address.text : null,
+                          user: widget.user,
+                          role: UserRole.driver,
                         ),
                       ),
                       Positioned.fill(
@@ -1073,9 +1083,16 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                   readOnly: true,
                   onTap: _pickIdExpiry,
                   decoration: InputDecoration(
-                    labelText: '$_idType Expiry Date',
+                    labelText: '$_idType Expiry Date *',
                     suffixIcon: const Icon(Icons.calendar_today_outlined),
                   ),
+                  validator: (v) {
+                    if (_nonExpiringIdTypes.contains(_idType)) return null;
+                    if (v == null || v.trim().isEmpty || _idExpiryDate == null) {
+                      return 'Select your $_idType expiry date';
+                    }
+                    return null;
+                  },
                 ),
               ],
               const SizedBox(height: 12),
@@ -1428,6 +1445,9 @@ class DriverOnboardingService {
       'idNumber': idNumber,
       if (idExpiryDate != null)
         'idExpiryDate': idExpiryDate.toIso8601String(),
+      if (idExpiryDate != null &&
+          idType.toLowerCase().contains('license'))
+        'licenseExpiry': idExpiryDate.toIso8601String(),
       'idFrontUrl': idFrontUrl,
       'idBackUrl': idBackUrl,
       'selfieUrl': selfieUrl,
@@ -1447,6 +1467,65 @@ class DriverOnboardingService {
       'onboardingStep2CompletedAt': DateTime.now().toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
     };
+
+    final inTest = _firestore != null ||
+        uploadOverride != null ||
+        DriverOnboardingService.debugGeocodingProviderOverride != null;
+
+    if (!inTest) {
+      try {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'submitDriverOnboarding',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+            )
+            .call<Map<String, dynamic>>({
+          'driverId': driverId,
+          'firstName': firstName,
+          'lastName': lastName,
+          'phone': phone,
+          'dateOfBirth': dateOfBirth.toIso8601String(),
+          'gender': gender,
+          'country': country,
+          'stateOrRegion': stateOrRegion,
+          'homeAddress': homeAddress,
+          'latitude': latitude,
+          'longitude': longitude,
+          'idType': idType,
+          'idNumber': idNumber,
+          if (idExpiryDate != null)
+            'idExpiryDate': idExpiryDate.toIso8601String(),
+          'idFrontUrl': idFrontUrl,
+          'idBackUrl': idBackUrl,
+          'selfieUrl': selfieUrl,
+          'kinName': kinName,
+          'kinRelationship': kinRelationship,
+          'kinPhone': kinPhone,
+          'kinAddress': kinAddress,
+        });
+        return;
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'already-exists') {
+          throw const DriverOnboardingException(
+            'already-exists',
+            'Check your documents and try again',
+          );
+        }
+        throw DriverOnboardingException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not submit onboarding details. Please try again.',
+        );
+      } on DriverOnboardingException {
+        rethrow;
+      } catch (_) {
+        throw const DriverOnboardingException(
+          'submit-failed',
+          'Could not reach the verification server. Please check your connection and try again.',
+        );
+      }
+    }
 
     await db.collection('drivers').doc(driverId).set(
       payload,
@@ -1476,11 +1555,15 @@ class LocationResult {
 class FullScreenLocationPickerScreen extends StatefulWidget {
   final LatLng initialCenter;
   final String initialAddress;
+  final AppUser? user;
+  final UserRole? role;
 
   const FullScreenLocationPickerScreen({
     super.key,
     required this.initialCenter,
     required this.initialAddress,
+    this.user,
+    this.role,
   });
 
   @override
@@ -1526,6 +1609,8 @@ class _FullScreenLocationPickerScreenState
             initialCenter: _selectedCenter,
             initialZoom: 15,
             initialAddress: _selectedAddress,
+            user: widget.user,
+            role: widget.role,
             onLocationChanged: (pos, addr) {
               setState(() {
                 _selectedCenter = pos;

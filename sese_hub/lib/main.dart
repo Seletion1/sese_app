@@ -279,14 +279,8 @@ class _AuthGateState extends State<_AuthGate> {
           return _NoRoleAssigned(auth: _authRepo);
         }
 
-        final cachedAccess = LocalCacheService.instance
-            .getJsonMap('cached_hub_access_${email.toLowerCase()}');
-        final cachedResult =
-            cachedAccess != null ? HubAccessResult.fromMap(cachedAccess) : null;
-
         return FutureBuilder<HubAccessResult>(
           future: _check(email),
-          initialData: cachedResult,
           builder: (context, accessSnap) {
             if (accessSnap.connectionState == ConnectionState.waiting &&
                 !accessSnap.hasData) {

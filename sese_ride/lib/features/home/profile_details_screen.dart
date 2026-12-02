@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -45,6 +46,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   late final TextEditingController _dob;
   late final TextEditingController _address;
   late final TextEditingController _orgName;
+  late final TextEditingController _sequentialId;
 
   // ── State ────────────────────────────────────────────────────────────────
   String _kycStatus = '';
@@ -67,6 +69,10 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _dob = TextEditingController();
     _address = TextEditingController();
     _orgName = TextEditingController();
+    _sequentialId = TextEditingController(
+        text: widget.user.sequentialId.isNotEmpty
+            ? widget.user.sequentialId
+            : 'Pending ID');
   }
 
   @override
@@ -79,6 +85,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _dob.dispose();
     _address.dispose();
     _orgName.dispose();
+    _sequentialId.dispose();
     super.dispose();
   }
 
@@ -88,6 +95,11 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
 
     _kycStatus =
         (data[CustomerVerification.fieldStatus] ?? '').toString();
+
+    final seq = (data['sequentialId'] ?? '').toString().trim();
+    if (seq.isNotEmpty) {
+      _sequentialId.text = seq;
+    }
 
     if (kycMap.isNotEmpty) {
       _firstName.text = (kycMap['firstName'] ?? _firstName.text).toString();
@@ -105,34 +117,63 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     if (_saving) return;
     setState(() => _saving = true);
     try {
-      final updates = <String, dynamic>{
-        'phoneNumber': _phone.text.trim(),
-        'secondaryPhone': _secondaryPhone.text.trim(),
-      };
+      final rawPhone = _phone.text.trim();
+      final fullName = '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim();
 
-      // Only allow free-form edits on unlocked fields
-      if (!_locksActive) {
-        updates['kycData.firstName'] = _firstName.text.trim();
-        updates['kycData.lastName'] = _lastName.text.trim();
-        updates['kycData.fullName'] =
-            '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim();
-        updates['fullName'] =
-            '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim();
-        updates['kycData.dateOfBirth'] = _dob.text.trim();
-        updates['kycData.residentialAddress'] = _address.text.trim();
-        updates['kycData.orgName'] = _orgName.text.trim();
+      if (widget.userStream == null) {
+        final payload = <String, dynamic>{
+          if (rawPhone.isNotEmpty) 'phoneNumber': rawPhone,
+          if (!_locksActive) ...{
+            if (fullName.isNotEmpty) 'fullName': fullName,
+            'address': _address.text.trim(),
+            'dateOfBirth': _dob.text.trim(),
+            'orgName': _orgName.text.trim(),
+            'kycData': {
+              'firstName': _firstName.text.trim(),
+              'lastName': _lastName.text.trim(),
+              'fullName': fullName,
+              'dateOfBirth': _dob.text.trim(),
+              'residentialAddress': _address.text.trim(),
+              'orgName': _orgName.text.trim(),
+            },
+          },
+        };
+        if (payload.isNotEmpty) {
+          await FirebaseFunctions.instance
+              .httpsCallable(
+                'updateProfile',
+                options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+              )
+              .call<Map<String, dynamic>>(payload);
+        }
       }
 
       await FirebaseFirestore.instance
           .collection('users')
           .doc(widget.user.uid)
-          .set(updates, SetOptions(merge: true));
+          .set({
+        'secondaryPhone': _secondaryPhone.text.trim(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Profile updated.'),
           backgroundColor: Colors.green,
+        ),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+      final msg = e.code == 'already-exists'
+          ? IdentifierAvailabilityResult.genericConflictMessage
+          : (e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Failed to save. Please try again.');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: Colors.red,
         ),
       );
     } catch (_) {
@@ -353,7 +394,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         // ── Account Identifiers ──────────────────────────────────────────
         _sectionHeader('Account Identifiers'),
         TextFormField(
-          initialValue: widget.user.sequentialId.isNotEmpty ? widget.user.sequentialId : '—',
+          controller: _sequentialId,
           decoration: const InputDecoration(
             labelText: 'Customer ID',
             prefixIcon: Icon(Icons.tag),

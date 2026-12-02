@@ -6,6 +6,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../widgets/map_provider.dart';
+import '../customer/services/location_service.dart';
 import '../driver/services/driver_wake_service.dart';
 import 'permission_item_model.dart';
 
@@ -26,6 +27,7 @@ class PermissionBundleResult {
 /// OS settings navigation, and local persistent bypass flags.
 class PermissionOnboardingService {
   static const String _flagPrefix = 'permission_onboarding_completed_';
+  static const String _contactsConsentKey = 'has_accepted_contacts_disclosure';
 
   /// Live OS location permission notifier observed by Home/Driver map screens
   /// so `myLocationEnabled` and GPS camera centering fire the instant Precise
@@ -34,6 +36,21 @@ class PermissionOnboardingService {
       ValueNotifier<bool>(false);
 
   static final Set<String> _sessionSkippedKeys = <String>{};
+
+  @visibleForTesting
+  static Future<PermissionStatus> Function(PermissionItem item)?
+      debugCheckStatusOverride;
+
+  @visibleForTesting
+  static Future<PermissionStatus> Function(PermissionItem item)?
+      debugRequestOverride;
+
+  @visibleForTesting
+  static Future<bool> Function()? debugOpenSettingsOverride;
+
+  @visibleForTesting
+  static Future<bool> Function(PermissionItem item)?
+      debugOpenSystemSettingsOverride;
 
   static String _flagKey(String userId, UserRole role) {
     final effectiveUserId = userId.isEmpty ? 'guest' : userId;
@@ -51,6 +68,10 @@ class PermissionOnboardingService {
   static void resetForTesting() {
     _sessionSkippedKeys.clear();
     locationGrantedNotifier.value = false;
+    debugCheckStatusOverride = null;
+    debugRequestOverride = null;
+    debugOpenSettingsOverride = null;
+    debugOpenSystemSettingsOverride = null;
   }
 
   /// Queries real OS location permission and updates [locationGrantedNotifier].
@@ -60,9 +81,20 @@ class PermissionOnboardingService {
         return locationGrantedNotifier.value;
       }
       final status = await Permission.locationWhenInUse.status;
-      final granted = _isGrantedStatus(status);
+      final granted = isGrantedStatus(status);
       if (locationGrantedNotifier.value != granted) {
         locationGrantedNotifier.value = granted;
+      }
+      if (granted) {
+        // Ensure renderer warmup and fast position + reverse geocode run
+        // immediately on permission grant so maps render live without restart.
+        unawaited(GoogleMapsRendererWarmup.ensureInitialized());
+        final lastPos = LocationService.lastKnownPosition;
+        if (lastPos == null ||
+            LocationService.peekCachedAddress(lastPos.latitude, lastPos.longitude) ==
+                null) {
+          unawaited(LocationService.primeFastLocation(reverseGeocodeInitial: true));
+        }
       }
       return granted;
     } catch (_) {
@@ -72,16 +104,6 @@ class PermissionOnboardingService {
 
   /// Checks if Precise Location & baseline mandatory permissions are currently
   /// granted at the OS level for [role].
-  ///
-  /// **Test mode** (`debugTileProviderOverride != null`): skips live OS
-  /// permission checks and returns the persistent SharedPreferences flag
-  /// directly — platform permission APIs are unavailable in the Flutter test
-  /// host, so the prefs flag is the only source of truth there.
-  ///
-  /// **Production**: always re-checks real OS Precise Location status first so
-  /// a user landing after login without Precise Location immediately sees the
-  /// unified "Permissions Required" board (unless explicitly skipped this
-  /// session).
   static Future<bool> isCompleted({
     required String userId,
     required UserRole role,
@@ -93,9 +115,9 @@ class PermissionOnboardingService {
       }
 
       // In the Flutter test environment the platform permission channel is
-      // unavailable. Fall back to the SharedPreferences completion flag so
-      // tests that call setCompleted() observe isCompleted() == true.
-      if (SeseUniversalMap.debugTileProviderOverride != null) {
+      // unavailable unless overridden. Fall back to SharedPreferences.
+      if (SeseUniversalMap.debugTileProviderOverride != null &&
+          debugCheckStatusOverride == null) {
         final prefs = await SharedPreferences.getInstance();
         return prefs.getBool(key) ?? false;
       }
@@ -109,16 +131,23 @@ class PermissionOnboardingService {
       final items = PermissionItem.bundleForRole(role);
       final statuses = await checkStatuses(items);
 
-      final allGranted = items
+      final allMandatoryGranted = items
           .where((item) => item.isMandatory)
-          .every((item) => _isGrantedStatus(statuses[item.id]));
+          .every((item) => isGrantedStatus(statuses[item.id]));
 
-      if (allGranted) {
+      if (!allMandatoryGranted) {
+        return false;
+      }
+
+      final allItemsGranted =
+          items.every((item) => isGrantedStatus(statuses[item.id]));
+      if (allItemsGranted) {
         await setCompleted(userId: userId, role: role);
         return true;
       }
 
-      return false;
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(key) ?? false;
     } catch (e) {
       debugPrint('PermissionOnboardingService.isCompleted check error: $e');
       return false;
@@ -158,7 +187,7 @@ class PermissionOnboardingService {
     final Map<String, PermissionStatus> result = {};
     for (final item in items) {
       try {
-        result[item.id] = await _checkSinglePermission(item);
+        result[item.id] = await checkSinglePermission(item);
       } catch (e) {
         debugPrint(
             'PermissionOnboardingService.checkStatuses failed for ${item.id}: $e');
@@ -168,39 +197,136 @@ class PermissionOnboardingService {
     return result;
   }
 
-  /// Requests a single permission with OS-specific fallbacks and ordering.
-  static Future<PermissionStatus> requestSinglePermission(
+  /// Checks the live status of a single [PermissionItem].
+  static Future<PermissionStatus> checkSinglePermission(
     PermissionItem item,
   ) async {
+    if (debugCheckStatusOverride != null) {
+      return debugCheckStatusOverride!(item);
+    }
+    if (SeseUniversalMap.debugTileProviderOverride != null) {
+      return PermissionStatus.denied;
+    }
+    try {
+      if (item.id == 'background_popups') {
+        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        return (await DriverWakeService.instance.canDisplayBackgroundPopups())
+            ? PermissionStatus.granted
+            : PermissionStatus.denied;
+      }
+
+      if (item.permission == Permission.systemAlertWindow) {
+        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        return (await DriverWakeService.instance.canDrawOverlays())
+            ? PermissionStatus.granted
+            : PermissionStatus.denied;
+      }
+
+      if (item.id == 'photos_storage') {
+        if (defaultTargetPlatform == TargetPlatform.android || kIsWeb) {
+          // Android uses the system Photo Picker (no storage/media permission);
+          // Camera permission gates live verification and inspection photos.
+          return await Permission.camera.status;
+        }
+        final cameraStatus = await Permission.camera.status;
+        final photosStatus = await Permission.photos.status;
+        return _combineStatuses(cameraStatus, photosStatus);
+      }
+
+      if (item.permission == Permission.locationAlways) {
+        final fgStatus = await Permission.locationWhenInUse.status;
+        if (!isGrantedStatus(fgStatus)) {
+          return fgStatus.isPermanentlyDenied
+              ? PermissionStatus.permanentlyDenied
+              : PermissionStatus.denied;
+        }
+        return await Permission.locationAlways.status;
+      }
+
+      if (item.permission == Permission.photos) {
+        if (defaultTargetPlatform == TargetPlatform.android || kIsWeb) {
+          return await Permission.camera.status;
+        }
+        return await Permission.photos.status;
+      }
+
+      return await item.permission.status;
+    } catch (_) {
+      return PermissionStatus.denied;
+    }
+  }
+
+  /// Triggers the appropriate action when a user taps an individual permission
+  /// card on the **Permissions Required** board:
+  /// - System-settings permissions (`Display Over Other Apps`, `Background Pop-ups`)
+  ///   open their dedicated OS settings screen directly.
+  /// - Permanently denied or restricted permissions open App Settings cleanly.
+  /// - Otherwise triggers the OS runtime permission request (with prominent
+  ///   disclosure first where required by Google Play policy), falling back to
+  ///   App Settings if the prompt resolves to permanently denied.
+  static Future<PermissionStatus> requestOrOpenSettings(
+    PermissionItem item, {
+    Future<bool> Function(PermissionItem item)? confirmDisclosure,
+  }) async {
+    final current = await checkSinglePermission(item);
+    if (isGrantedStatus(current)) {
+      return current;
+    }
+
+    if (item.kind == PermissionKind.systemSettings) {
+      return requestSinglePermission(
+        item,
+        confirmDisclosure: confirmDisclosure,
+      );
+    }
+
+    if (current.isPermanentlyDenied || current.isRestricted) {
+      await openSettings();
+      return checkSinglePermission(item);
+    }
+
+    var updated = await requestSinglePermission(
+      item,
+      confirmDisclosure: confirmDisclosure,
+    );
+    if (updated.isPermanentlyDenied || updated.isRestricted) {
+      await openSettings();
+      updated = await checkSinglePermission(item);
+    }
+    return updated;
+  }
+
+  /// Requests a single permission with OS-specific fallbacks and ordering.
+  static Future<PermissionStatus> requestSinglePermission(
+    PermissionItem item, {
+    Future<bool> Function(PermissionItem item)? confirmDisclosure,
+  }) async {
+    if (debugRequestOverride != null) {
+      return debugRequestOverride!(item);
+    }
     if (SeseUniversalMap.debugTileProviderOverride != null) {
       return PermissionStatus.granted;
     }
     try {
-      if (item.permission == Permission.locationAlways) {
-        // On Android: ACCESS_BACKGROUND_LOCATION is stripped via tools:node="remove"
-        // to avoid a Google Play policy declaration gate. Return granted immediately
-        // so the onboarding flow proceeds; foreground-only GPS is sufficient.
-        if (defaultTargetPlatform == TargetPlatform.android) {
+      if (item.id == 'background_popups') {
+        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
           return PermissionStatus.granted;
         }
-        // iOS: foreground location must be granted before background.
-        final fgStatus = await Permission.locationWhenInUse.status;
-        if (!fgStatus.isGranted) {
-          final fgReq = await Permission.locationWhenInUse.request();
-          if (!fgReq.isGranted) {
-            return fgReq;
-          }
+        if (await DriverWakeService.instance.canDisplayBackgroundPopups()) {
+          return PermissionStatus.granted;
         }
-        return await Permission.locationAlways.request();
-      }
-
-      if (item.permission == Permission.notification) {
-        await PushNotificationService.requestNotificationPermission();
-        return await Permission.notification.status;
-      }
-
-      if (item.permission == Permission.camera) {
-        return await Permission.camera.request();
+        if (debugOpenSystemSettingsOverride != null) {
+          await debugOpenSystemSettingsOverride!(item);
+        } else {
+          await DriverWakeService.instance.openBackgroundPopupSettings();
+        }
+        return (await DriverWakeService.instance.canDisplayBackgroundPopups())
+            ? PermissionStatus.granted
+            : PermissionStatus.denied;
       }
 
       if (item.permission == Permission.systemAlertWindow) {
@@ -210,42 +336,147 @@ class PermissionOnboardingService {
         if (await DriverWakeService.instance.canDrawOverlays()) {
           return PermissionStatus.granted;
         }
-        await DriverWakeService.instance.openOverlaySettings();
+        if (debugOpenSystemSettingsOverride != null) {
+          await debugOpenSystemSettingsOverride!(item);
+        } else {
+          await DriverWakeService.instance.openOverlaySettings();
+        }
         return (await DriverWakeService.instance.canDrawOverlays())
             ? PermissionStatus.granted
             : PermissionStatus.denied;
       }
 
+      if (item.permission == Permission.locationAlways) {
+        var fgStatus = await Permission.locationWhenInUse.status;
+        if (!isGrantedStatus(fgStatus)) {
+          if (fgStatus.isPermanentlyDenied) {
+            return fgStatus;
+          }
+          fgStatus = await Permission.locationWhenInUse.request();
+          unawaited(refreshLocationStatus());
+          if (!isGrantedStatus(fgStatus)) {
+            return fgStatus;
+          }
+        }
+
+        final currentBg = await Permission.locationAlways.status;
+        if (isGrantedStatus(currentBg) || currentBg.isPermanentlyDenied) {
+          return currentBg;
+        }
+
+        if (confirmDisclosure != null) {
+          final prefs = await SharedPreferences.getInstance();
+          final consented =
+              prefs.getBool(ProminentLocationDisclosureDialog.consentKey) ??
+                  false;
+          if (!consented) {
+            final agreed = await confirmDisclosure(item);
+            if (!agreed) {
+              return PermissionStatus.denied;
+            }
+          }
+        }
+
+        return await Permission.locationAlways.request();
+      }
+
+      if (item.permission == Permission.notification) {
+        final current = await Permission.notification.status;
+        if (isGrantedStatus(current) || current.isPermanentlyDenied) {
+          return current;
+        }
+        await PushNotificationService.requestNotificationPermission();
+        var updated = await Permission.notification.status;
+        if (!isGrantedStatus(updated) && !updated.isPermanentlyDenied) {
+          updated = await Permission.notification.request();
+        }
+        return updated;
+      }
+
+      if (item.id == 'photos_storage') {
+        if (defaultTargetPlatform == TargetPlatform.android || kIsWeb) {
+          return await Permission.camera.request();
+        }
+        var camStatus = await Permission.camera.status;
+        if (!isGrantedStatus(camStatus) && !camStatus.isPermanentlyDenied) {
+          camStatus = await Permission.camera.request();
+        }
+        var photosStatus = await Permission.photos.status;
+        if (!isGrantedStatus(photosStatus) &&
+            !photosStatus.isPermanentlyDenied) {
+          photosStatus = await Permission.photos.request();
+        }
+        return _combineStatuses(camStatus, photosStatus);
+      }
+
+      if (item.permission == Permission.contacts) {
+        final current = await Permission.contacts.status;
+        if (isGrantedStatus(current) || current.isPermanentlyDenied) {
+          return current;
+        }
+        if (confirmDisclosure != null) {
+          final prefs = await SharedPreferences.getInstance();
+          final hasAccepted = prefs.getBool(_contactsConsentKey) ?? false;
+          if (!hasAccepted) {
+            final agreed = await confirmDisclosure(item);
+            if (!agreed) {
+              return PermissionStatus.denied;
+            }
+            await prefs.setBool(_contactsConsentKey, true);
+          }
+        }
+        return await Permission.contacts.request();
+      }
+
       if (item.permission == Permission.photos) {
-        if (defaultTargetPlatform == TargetPlatform.android) {
-          // On Android: gallery selection uses system Photo Picker (no runtime permission).
-          // For taking pictures, Camera permission is used.
+        if (defaultTargetPlatform == TargetPlatform.android || kIsWeb) {
           return await Permission.camera.request();
         }
         return await Permission.photos.request();
       }
 
-      return await item.permission.request();
+      final status = await item.permission.request();
+      if (item.permission == Permission.location ||
+          item.permission == Permission.locationWhenInUse) {
+        unawaited(refreshLocationStatus());
+      }
+      return status;
     } catch (e) {
       debugPrint(
           'PermissionOnboardingService.requestSinglePermission error for ${item.id}: $e');
-      return PermissionStatus.granted;
+      return PermissionStatus.denied;
     }
   }
 
   /// Sequentially requests all missing permissions in [items] and returns summary.
+  ///
+  /// Requests in-app runtime prompts first so multiple OS dialogs stack cleanly,
+  /// then launches at most one external OS settings flow (prioritizing mandatory
+  /// overlay settings before optional settings) so competing settings intents
+  /// do not overwrite one another while the app is backgrounded.
   static Future<PermissionBundleResult> requestAllPermissions(
-    List<PermissionItem> items,
-  ) async {
+    List<PermissionItem> items, {
+    Future<bool> Function(PermissionItem item)? confirmDisclosure,
+  }) async {
     final Map<String, PermissionStatus> statuses = {};
     final List<PermissionItem> permanentlyDenied = [];
+    final List<PermissionItem> deferredSettingsItems = [];
 
-    for (final item in items) {
-      final current = await _checkSinglePermission(item);
-      if (_isGrantedStatus(current)) {
+    final runtimeItems = items.where((i) => i.kind == PermissionKind.runtime);
+    final settingsItems = items.where((i) => i.kind != PermissionKind.runtime);
+
+    for (final item in runtimeItems) {
+      final current = await checkSinglePermission(item);
+      if (isGrantedStatus(current)) {
         statuses[item.id] = current;
+      } else if (current.isPermanentlyDenied || current.isRestricted) {
+        statuses[item.id] = current;
+        permanentlyDenied.add(item);
       } else {
-        final requested = await requestSinglePermission(item);
+        final requested = await requestSinglePermission(
+          item,
+          confirmDisclosure: confirmDisclosure,
+        );
         statuses[item.id] = requested;
         if (requested == PermissionStatus.permanentlyDenied) {
           permanentlyDenied.add(item);
@@ -253,9 +484,54 @@ class PermissionOnboardingService {
       }
     }
 
+    for (final item in settingsItems) {
+      final current = await checkSinglePermission(item);
+      if (isGrantedStatus(current)) {
+        statuses[item.id] = current;
+      } else {
+        statuses[item.id] = current;
+        deferredSettingsItems.add(item);
+      }
+    }
+
+    final isTestDoubleActive =
+        SeseUniversalMap.debugTileProviderOverride != null ||
+            debugRequestOverride != null;
+
+    if (isTestDoubleActive) {
+      for (final item in deferredSettingsItems) {
+        final requested = await requestSinglePermission(
+          item,
+          confirmDisclosure: confirmDisclosure,
+        );
+        statuses[item.id] = requested;
+        if (requested == PermissionStatus.permanentlyDenied) {
+          permanentlyDenied.add(item);
+        }
+      }
+    } else if (deferredSettingsItems.isNotEmpty) {
+      // Prioritize mandatory OS settings item first; leave secondary settings
+      // cards for the user to tap individually after returning via onResume.
+      deferredSettingsItems.sort((a, b) {
+        if (a.isMandatory != b.isMandatory) {
+          return a.isMandatory ? -1 : 1;
+        }
+        return 0;
+      });
+      final primary = deferredSettingsItems.first;
+      final requested = await requestSinglePermission(
+        primary,
+        confirmDisclosure: confirmDisclosure,
+      );
+      statuses[primary.id] = requested;
+      if (requested == PermissionStatus.permanentlyDenied) {
+        permanentlyDenied.add(primary);
+      }
+    }
+
     final isAllMandatoryGranted = items
         .where((item) => item.isMandatory)
-        .every((item) => _isGrantedStatus(statuses[item.id]));
+        .every((item) => isGrantedStatus(statuses[item.id]));
 
     return PermissionBundleResult(
       isAllMandatoryGranted: isAllMandatoryGranted,
@@ -266,6 +542,9 @@ class PermissionOnboardingService {
 
   /// Opens native OS app settings page.
   static Future<bool> openSettings() async {
+    if (debugOpenSettingsOverride != null) {
+      return debugOpenSettingsOverride!();
+    }
     try {
       return await openAppSettings();
     } catch (e) {
@@ -274,41 +553,23 @@ class PermissionOnboardingService {
     }
   }
 
-  static Future<PermissionStatus> _checkSinglePermission(
-    PermissionItem item,
-  ) async {
-    if (SeseUniversalMap.debugTileProviderOverride != null) {
-      return PermissionStatus.denied;
+  static PermissionStatus _combineStatuses(
+    PermissionStatus first,
+    PermissionStatus second,
+  ) {
+    if (isGrantedStatus(first) && isGrantedStatus(second)) {
+      return PermissionStatus.granted;
     }
-    try {
-      if (item.permission == Permission.camera) {
-        return await Permission.camera.status;
-      }
-      if (item.permission == Permission.systemAlertWindow) {
-        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-          return PermissionStatus.granted;
-        }
-        return (await DriverWakeService.instance.canDrawOverlays())
-            ? PermissionStatus.granted
-            : PermissionStatus.denied;
-      }
-      if (item.permission == Permission.photos) {
-        if (defaultTargetPlatform == TargetPlatform.android) {
-          // On Android: gallery selection uses system Photo Picker (no runtime permission).
-          // Fall back to camera status for capturing photos.
-          return await Permission.camera.status;
-        }
-        final status = await Permission.photos.status;
-        if (status.isGranted || status.isLimited) return status;
-        return status;
-      }
-      return await item.permission.status;
-    } catch (_) {
-      return PermissionStatus.denied;
+    if (first.isPermanentlyDenied || second.isPermanentlyDenied) {
+      return PermissionStatus.permanentlyDenied;
     }
+    if (first.isRestricted || second.isRestricted) {
+      return PermissionStatus.restricted;
+    }
+    return PermissionStatus.denied;
   }
 
-  static bool _isGrantedStatus(PermissionStatus? status) {
+  static bool isGrantedStatus(PermissionStatus? status) {
     return status == PermissionStatus.granted ||
         status == PermissionStatus.limited;
   }

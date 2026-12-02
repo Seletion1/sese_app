@@ -56,6 +56,7 @@ class _LocationPickerMapState extends State<LocationPickerMap>
   String _address = '';
   bool _isGeocoding = false;
   Timer? _debounceTimer;
+  int _geocodeSeq = 0;
 
   /// Whether the OS has granted Location permission.
   /// Reactive: updated by [PermissionOnboardingService.locationGrantedNotifier]
@@ -100,16 +101,31 @@ class _LocationPickerMapState extends State<LocationPickerMap>
   Future<void> _initializeUserLocation() async {
     if (!_hasLocationPermission) return;
     try {
+      final fastPos = LocationService.lastKnownPosition;
+      if (fastPos != null && mounted) {
+        _currentCenter = fastPos;
+        // ignore: discarded_futures
+        _mapController.move(fastPos, widget.initialZoom);
+        if (_address.isEmpty || LocationService.isRawCoordinateString(_address)) {
+          _reverseGeocode(fastPos);
+        }
+      }
       final userLatLng = await LocationService.getCurrentLatLng();
       if (userLatLng != null && mounted) {
+        final movedFar = fastPos == null ||
+            const Distance().as(LengthUnit.Meter, fastPos, userLatLng) > 20;
         _currentCenter = userLatLng;
         // ignore: discarded_futures
         _mapController.move(userLatLng, widget.initialZoom);
-        if (_address.isEmpty) {
+        if (_address.isEmpty ||
+            LocationService.isRawCoordinateString(_address) ||
+            movedFar) {
           _reverseGeocode(userLatLng);
+        } else {
+          widget.onLocationChanged?.call(userLatLng, _address);
         }
-        widget.onLocationChanged?.call(userLatLng, _address);
-      } else if (_address.isEmpty) {
+      } else if (_address.isEmpty ||
+          LocationService.isRawCoordinateString(_address)) {
         _reverseGeocode(_currentCenter);
       }
     } catch (e) {
@@ -152,20 +168,22 @@ class _LocationPickerMapState extends State<LocationPickerMap>
 
   Future<void> _reverseGeocode(LatLng target) async {
     if (!mounted) return;
+    final seq = ++_geocodeSeq;
     setState(() => _isGeocoding = true);
     try {
       final addr = await LocationService.reverseGeocode(
         target.latitude,
         target.longitude,
+        allowPublicFallback: SeseUniversalMap.debugTileProviderOverride == null,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _geocodeSeq) return;
       setState(() {
         _address = addr;
         _isGeocoding = false;
       });
       widget.onLocationChanged?.call(target, addr);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _geocodeSeq) return;
       setState(() => _isGeocoding = false);
     }
   }

@@ -1,5 +1,6 @@
 package com.sesetech.sese_ride
 
+import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -28,6 +30,24 @@ class MainActivity : FlutterActivity() {
         captureWakeIntent(intent)
         captureCallIntent(intent)
         super.onCreate(savedInstanceState)
+    }
+
+    private fun warmUpMapsRenderer() {
+        try {
+            val mapsInitClass = Class.forName("com.google.android.gms.maps.MapsInitializer")
+            try {
+                val rendererClass = Class.forName("com.google.android.gms.maps.MapsInitializer\$Renderer")
+                val callbackClass = Class.forName("com.google.android.gms.maps.OnMapsSdkInitializedCallback")
+                val latestEnum = rendererClass.enumConstants?.firstOrNull { it.toString() == "LATEST" }
+                if (latestEnum != null) {
+                    mapsInitClass.getMethod("initialize", Context::class.java, rendererClass, callbackClass)
+                        .invoke(null, applicationContext, latestEnum, null)
+                    return
+                }
+            } catch (_: Exception) {}
+            mapsInitClass.getMethod("initialize", Context::class.java)
+                .invoke(null, applicationContext)
+        } catch (_: Exception) {}
     }
 
     override fun onResume() {
@@ -111,6 +131,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        warmUpMapsRenderer()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GMS_CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "isAvailable") {
                 result.success(isGooglePlayServicesAvailable())
@@ -177,6 +198,9 @@ class MainActivity : FlutterActivity() {
                             val notifId = SeseFirebaseMessagingService.CALL_NOTIFICATION_ID_BASE +
                                 (callId.hashCode() and 0x0FFF)
                             mgr?.cancel(notifId)
+                            if (pendingCallAction?.get("callId") == callId) {
+                                pendingCallAction = null
+                            }
                         }
                         result.success(true)
                     }
@@ -201,6 +225,12 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) {
                             result.success(false)
                         }
+                    }
+                    "canDisplayBackgroundPopups" -> {
+                        result.success(canDisplayBackgroundPopups())
+                    }
+                    "openBackgroundPopupSettings" -> {
+                        result.success(openBackgroundPopupSettings())
                     }
                     "isIgnoringBatteryOptimizations" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -274,18 +304,6 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         }
                     }
-                    "setBubbleEnabled" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: true
-                        val prefs = getSharedPreferences(
-                            SeseLocationForegroundService.PREFS_NAME,
-                            Context.MODE_PRIVATE,
-                        )
-                        prefs.edit()
-                            .putBoolean(FloatingBubbleService.KEY_BUBBLE_ENABLED, enabled)
-                            .apply()
-                        FloatingBubbleService.syncFromPrefs(applicationContext)
-                        result.success(true)
-                    }
                     "showFloatingBubble" -> {
                         FloatingBubbleService.syncFromPrefs(applicationContext)
                         result.success(true)
@@ -325,6 +343,100 @@ class MainActivity : FlutterActivity() {
         wakeScreen()
         captureWakeIntent(intent)
         captureCallIntent(intent)
+    }
+
+    // Reports whether background pop-up launching and Android 14+ full-screen alerts are allowed.
+    private fun canDisplayBackgroundPopups(): Boolean {
+        if (isMiuiDevice() && !isMiuiBackgroundPopupAllowed()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (mgr != null && !mgr.canUseFullScreenIntent()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun isMiuiDevice(): Boolean {
+        return try {
+            val sysProps = Class.forName("android.os.SystemProperties")
+            val prop = sysProps.getMethod("get", String::class.java, String::class.java)
+                .invoke(null, "ro.miui.ui.version.name", "") as? String
+            if (!prop.isNullOrBlank()) {
+                return true
+            }
+            val permEditor = Intent("miui.intent.action.APP_PERM_EDITOR")
+            packageManager.resolveActivity(permEditor, 0) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isMiuiBackgroundPopupAllowed(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return true
+            val method = AppOpsManager::class.java.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            )
+            // 10021 = OP_BACKGROUND_START_ACTIVITY on Xiaomi MIUI / HyperOS
+            val mode = method.invoke(appOps, 10021, Process.myUid(), packageName) as Int
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun openBackgroundPopupSettings(): Boolean {
+        if (isMiuiDevice() && !isMiuiBackgroundPopupAllowed()) {
+            val explicitMiuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                )
+                putExtra("extra_pkgname", packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(explicitMiuiIntent)
+                return true
+            } catch (_: Exception) {
+                try {
+                    val genericMiuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                        putExtra("extra_pkgname", packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(genericMiuiIntent)
+                    return true
+                } catch (_: Exception) {}
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val fsiIntent = Intent(
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:$packageName"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                startActivity(fsiIntent)
+                return true
+            } catch (_: Exception) {}
+        }
+
+        return try {
+            val detailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            startActivity(detailsIntent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // Reports whether Google Play Services is installed and operational on this device.

@@ -1,5 +1,6 @@
 export 'utils/safe_json.dart';
 export 'utils/safe_collection.dart';
+export 'utils/document_expiry_helper.dart';
 export 'widgets/safe_stream_builder.dart';
 export 'financial/financial_config.dart';
 export 'financial/financial_config_service.dart';

@@ -96,6 +96,7 @@ export {
   verifyPayment,
   paystackWebhook,
   opayWebhook,
+  getPaymentGatewayConfigStatus,
 } from "./payments";
 
 // NOTE: `onSupportTicketReply` was removed. It was bound to
@@ -137,7 +138,16 @@ export {
   onDriverCreated,
   onUserUpdated,
   onDriverUpdated,
+  onHubStaffCreated,
+  onHubStaffUpdated,
 } from "./verification";
+
+export {
+  syncDriverDocumentCompliance,
+  sweepDriverDocumentCompliance,
+  submitDocumentRenewal,
+  setDriverDocumentOverride,
+} from "./documentCompliance";
 
 export { backfillSequentialIds, validateReferralCode, applyReferralCode } from "./sequentialIds";
 
@@ -161,6 +171,11 @@ export {
   registerUser,
   updateProfile,
   registerVehicle,
+  resubmitVehicle,
+  releaseIdentifier,
+  releaseVehicle,
+  submitDriverOnboarding,
+  submitCustomerKyc,
   resolveUnifiedAccount,
 } from "./uniqueIdentifiers";
 

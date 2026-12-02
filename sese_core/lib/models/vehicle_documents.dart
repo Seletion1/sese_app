@@ -23,11 +23,15 @@ class VehicleDocSlot {
   /// Short framing instruction shown in the sese_ride photo guide.
   final String guide;
 
+  /// True when the driver must enter a future expiration date for this slot.
+  final bool requiresExpiry;
+
   const VehicleDocSlot({
     required this.key,
     required this.label,
     required this.kind,
     this.guide = '',
+    this.requiresExpiry = false,
   });
 }
 
@@ -89,11 +93,13 @@ class VehicleDocumentRequirements {
               key: 'vehicle_license',
               label: 'Vehicle License',
               kind: VehicleDocKind.document,
+              requiresExpiry: true,
             ),
             VehicleDocSlot(
               key: 'insurance_roadworthiness',
               label: 'Insurance / Roadworthiness',
               kind: VehicleDocKind.document,
+              requiresExpiry: true,
             ),
             VehicleDocSlot(
               key: 'inspection_front_plate',
@@ -121,11 +127,13 @@ class VehicleDocumentRequirements {
               key: 'vehicle_license',
               label: 'Vehicle License',
               kind: VehicleDocKind.document,
+              requiresExpiry: true,
             ),
             VehicleDocSlot(
               key: 'insurance_certificate',
               label: 'Insurance Certificate',
               kind: VehicleDocKind.document,
+              requiresExpiry: true,
             ),
             VehicleDocSlot(
               key: 'inspection_front',

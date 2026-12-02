@@ -160,6 +160,29 @@ class DriverWakeService {
     } catch (_) {}
   }
 
+  /// Checks whether background pop-up / full-screen order alerts are permitted
+  /// (Android 14+ Full-Screen Intent and Xiaomi/MIUI/HyperOS background pop-ups).
+  Future<bool> canDisplayBackgroundPopups() async {
+    if (kIsWeb || !Platform.isAndroid) return true;
+    try {
+      return (await _channel.invokeMethod<bool>('canDisplayBackgroundPopups')) ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Opens the device's background pop-up / full-screen alert permission screen.
+  Future<bool> openBackgroundPopupSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('openBackgroundPopupSettings')) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> requestIgnoreBatteryOptimizations() async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
@@ -185,16 +208,6 @@ class DriverWakeService {
     } catch (_) {
       return false;
     }
-  }
-
-  /// Syncs the driver's floating bubble preference with native service state.
-  Future<void> setBubbleEnabled(bool enabled) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      await _channel.invokeMethod<bool>('setBubbleEnabled', {
-        'enabled': enabled,
-      });
-    } catch (_) {}
   }
 
   Future<void> showFloatingBubble() async {

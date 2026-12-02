@@ -16,38 +16,41 @@ service firebase.storage {
     // the 2MB ceiling is a defence-in-depth guard for PDFs and any unusual
     // client that bypasses compression. Raised from the old 10MB default.
     function isAllowedDoc() {
-      return (isImage() || isPdf()) && request.resource.size < 2 * 1024 * 1024;
+      return (isImage() || isPdf()) &&
+             request.resource.size > 0 &&
+             request.resource.size < 2 * 1024 * 1024;
     }
 
     // ── Staff checks ──────────────────────────────────────────────────────────
     // Storage rules cannot see Firestore `hub_staff` lookups cheaply, so staff
-    // access here keys off the same auth claims the Firestore rules use
-    // (adminAuth + role). Firestore remains the authoritative authorisation
-    // layer: a user can upload a picture regardless, but only a staff member
-    // who passed the Firestore `support_chats` read rule can see it in-app.
+    // access here keys off verified admin claims. Firestore remains the
+    // authoritative authorization layer.
     function isHubStaffClaim() {
-      return request.auth != null && (
-        request.auth.token.admin == true ||
-        request.auth.token.adminAuth == true ||
-        (request.auth.token.role != null &&
-         request.auth.token.role in [
-           'SUPER_ADMIN', 'OPERATIONS_ADMIN', 'AGENT', 'FINANCE_ADMIN',
-           'DISPATCH_OPERATIONS', 'ROLE_SUPER_ADMIN', 'ROLE_CUSTOMER_SUPPORT',
-           'ROLE_DRIVER_SUPPORT'
-         ])
-      );
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        (request.auth.token.admin == true || request.auth.token.adminAuth == true) &&
+        (
+          request.auth.token.admin == true ||
+          (request.auth.token.role != null &&
+           request.auth.token.role in [
+             'SUPER_ADMIN', 'OPERATIONS_ADMIN', 'AGENT', 'FINANCE_ADMIN',
+             'DISPATCH_OPERATIONS', 'ROLE_SUPER_ADMIN', 'ROLE_CUSTOMER_SUPPORT',
+             'ROLE_DRIVER_SUPPORT'
+           ])
+        );
     }
 
     // ── Verification documents (customers, pre-approval KYC uploads) ──────────
-    // Any authenticated user may upload to their own sub-path.
-    // Admins and authorized Hub staff may read any document.
+    // Any authenticated user may create new uploads under their own UID path.
+    // Overwrites/deletions are blocked to preserve KYC evidence integrity.
     match /verification_documents/{userId}/{allPaths=**} {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Admin / Agent applications ("Work With Us") ──────────────────────────
@@ -55,9 +58,10 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Driver onboarding documents (Step 2: ID, selfie, vehicle docs) ────────
@@ -65,9 +69,10 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Customer verification documents (legacy path) ─────────────────────────
@@ -75,9 +80,10 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Profile avatars ───────────────────────────────────────────────────────
@@ -85,31 +91,34 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isImage()
-                   && request.resource.size < 2 * 1024 * 1024;
+      allow create, update: if request.auth != null
+                    && request.auth.uid == userId
+                    && isImage()
+                    && request.resource.size > 0
+                    && request.resource.size < 2 * 1024 * 1024;
     }
 
     // ── Vehicle inspection photos and document uploads ──────────────────────
     // Used by DriverFleetService.uploadVehicleDocument
     // (`vehicle_documents/{driverId}/...`) and legacy `vehicles/{uid}/...`
-    // inspection paths. Authenticated drivers and Hub staff read; driver writes.
+    // inspection paths. Append-only per file to protect review evidence.
     match /vehicles/{userId}/{allPaths=**} {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
     match /vehicle_documents/{userId}/{allPaths=**} {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Live-camera verification snapshots ──────────────────────────────────
@@ -119,10 +128,12 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isImage()
-                   && request.resource.size < 2 * 1024 * 1024;
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isImage()
+                    && request.resource.size > 0
+                    && request.resource.size < 2 * 1024 * 1024;
+      allow update, delete: if false;
     }
 
     // ── Fallback for general driver document uploads ────────────────────────
@@ -130,9 +141,10 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isAllowedDoc();
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isAllowedDoc();
+      allow update, delete: if false;
     }
 
     // ── Driver avatars (DriverProfileService `driver_photos/{uid}/...`) ─────
@@ -140,10 +152,12 @@ service firebase.storage {
       allow read: if request.auth != null
                   && (request.auth.uid == userId
                       || isHubStaffClaim());
-      allow write: if request.auth != null
-                   && request.auth.uid == userId
-                   && isImage()
-                   && request.resource.size < 2 * 1024 * 1024;
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && isImage()
+                    && request.resource.size > 0
+                    && request.resource.size < 2 * 1024 * 1024;
+      allow update, delete: if false;
     }
 
     // ── Chat media (images only — voice notes are hard-disabled) ─────────
@@ -170,16 +184,19 @@ service firebase.storage {
     match /support_media/{userId}/{allPaths=**} {
       allow read: if isSupportMediaOwner(userId) || isSupportStaff();
       // Images (≤ 2MB) or Voice Notes / Audio (≤ 5MB) uploaded under user's own UID.
-      allow write: if isSupportMediaOwner(userId) &&
+      allow create: if isSupportMediaOwner(userId) &&
+                    request.resource.size > 0 &&
                     ((isImage() && request.resource.size < 2 * 1024 * 1024) ||
                      (isAudio() && request.resource.size < 5 * 1024 * 1024));
+      allow update, delete: if false;
     }
 
     // `trip_media/{tripId}/...`: the trip customer, the assigned driver, or
     // an admin/support staffer may read; only the customer/driver may
-    // write, images ≤ 2MB. Voice notes can never be stored (no audio MIME).
+    // create new images ≤ 2MB (append-only so neither party can overwrite the other's files).
     function isTripParty(tripId) {
       return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/trips/$(tripId)) &&
         (firestore.get(
           /databases/(default)/documents/trips/$(tripId)
         ).data.customerId == request.auth.uid ||
@@ -195,17 +212,23 @@ service firebase.storage {
     }
     match /trip_media/{tripId}/{allPaths=**} {
       allow read: if request.auth != null &&
-                   (isTripParty(tripId) ||
-                    request.auth.token.admin == true);
-      allow write: if isTripParty(tripId) &&
+                   (isTripParty(tripId) || isHubStaffClaim());
+      allow create: if isTripParty(tripId) &&
                     isImage() &&
+                    request.resource.size > 0 &&
                     request.resource.size < 2 * 1024 * 1024;
+      allow update, delete: if false;
     }
 
     // ── Public UI Assets (Vehicles, boxes, system icons) ───────────
     match /ui_assets/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null && request.auth.token.admin == true;
+      allow write: if request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.admin == true &&
+        (isImage() || isPdf()) &&
+        request.resource.size > 0 &&
+        request.resource.size < 5 * 1024 * 1024;
     }
 
     // ── Default: block all unlisted paths by default ───────────

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -7,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:google_maps_flutter_android/google_maps_flutter_android.dart'
-    show GoogleMapsFlutterAndroid;
+    show AndroidMapRenderer, GoogleMapsFlutterAndroid;
 import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart'
     show GoogleMapsFlutterPlatform;
 import 'package:latlong2/latlong.dart';
@@ -112,6 +113,54 @@ abstract final class MapProviderPolicy {
   }
 }
 
+/// Pre-warms the native Android Google Maps SDK renderer once per process.
+///
+/// Prevents a cold-start race where the very first [GoogleMap] AndroidViewSurface
+/// mounts before Play Services finishes loading the dynamic maps renderer,
+/// leaving the canvas cream/blank until an app restart.
+abstract final class GoogleMapsRendererWarmup {
+  static bool _ready = kIsWeb || defaultTargetPlatform != TargetPlatform.android;
+  static Future<void>? _inFlight;
+
+  /// Reactive readiness notifier so any mounted [_GoogleMapBranch] transitions
+  /// immediately from the loading placeholder to the live native map canvas
+  /// once the Play Services renderer initializes.
+  static final ValueNotifier<bool> readyNotifier = ValueNotifier<bool>(_ready);
+
+  /// Synchronous readiness flag; true once warmed or on non-Android/test hosts.
+  static bool get isRendererReady =>
+      _ready ||
+      SeseUniversalMap.debugTileProviderOverride != null ||
+      OsmMapView.debugTileProviderOverride != null;
+
+  static Future<void> ensureInitialized() {
+    if (isRendererReady) {
+      if (!readyNotifier.value) readyNotifier.value = true;
+      return Future<void>.value();
+    }
+    return _inFlight ??= _warm();
+  }
+
+  static Future<void> _warm() async {
+    try {
+      final mapsImplementation = GoogleMapsFlutterPlatform.instance;
+      if (mapsImplementation is GoogleMapsFlutterAndroid) {
+        mapsImplementation.useAndroidViewSurface = true;
+        await mapsImplementation
+            .initializeWithRenderer(AndroidMapRenderer.latest)
+            .timeout(const Duration(milliseconds: 1800));
+      }
+    } catch (e) {
+      // Throws PlatformException("Renderer already initialized") if already
+      // active; either way the native renderer is safe to mount.
+      debugPrint('GoogleMapsRendererWarmup info: $e');
+    } finally {
+      _ready = true;
+      readyNotifier.value = true;
+    }
+  }
+}
+
 /// Google Play Services presence probe (Android only).
 ///
 /// Backed by `MainActivity` (`GoogleApiAvailability` via reflection).
@@ -139,6 +188,15 @@ abstract final class GmsAvailability {
     final forced = debugOverride;
     if (forced != null) return Future.value(forced);
     return _cached ??= _check();
+  }
+
+  /// Re-probes Play Services if a prior check has not resolved `true`.
+  static Future<bool> recheckIfNeeded() {
+    if (_cachedValue == true || debugOverride != null) {
+      return isAvailable();
+    }
+    _cached = null;
+    return isAvailable();
   }
 
   static Future<bool> _check() async {
@@ -240,6 +298,10 @@ class MapFallbackBanner extends StatelessWidget {
 ///   fixed center blue-dot indicator with a bottom-right target button.
 /// - Full gesture controls: pinch-zoom, pan, 360° rotation on both renderers.
 class SeseUniversalMap extends StatefulWidget {
+  /// Host hook registered by `main.dart` to re-fetch & inject map credentials
+  /// after authentication or when retrying from an unconfigured map state.
+  static Future<void> Function({bool force})? onRefreshCredentials;
+
   /// Rendering context driving [MapProviderPolicy.resolve].
   final MapContext mapContext;
 
@@ -436,12 +498,14 @@ class SeseUniversalMap extends StatefulWidget {
     Color color = Colors.orangeAccent,
     int width = 4,
     String id = 'route',
+    bool isDashed = false,
   }) {
     return OsmMapView.route(
       points: points,
       color: color,
       width: width,
       id: id,
+      isDashed: isDashed,
     );
   }
 
@@ -452,7 +516,8 @@ class SeseUniversalMap extends StatefulWidget {
 /// Backwards-compatible alias for [SeseUniversalMap].
 typedef SeSeMapView = SeseUniversalMap;
 
-class _SeseUniversalMapState extends State<SeseUniversalMap> {
+class _SeseUniversalMapState extends State<SeseUniversalMap>
+    with WidgetsBindingObserver {
   bool _bannerDismissed = false;
 
   /// Cold-start snapshot: trip contexts freeze the engine config at creation
@@ -464,9 +529,14 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
   /// live Firestore usage counters once per session/engine switch.
   MapProvider? _lastRecordedProvider;
 
+  bool get _isInTestEnv =>
+      SeseUniversalMap.debugTileProviderOverride != null ||
+      OsmMapView.debugTileProviderOverride != null;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.interactionController != null) {
       widget.mapController.interactionController = widget.interactionController;
     }
@@ -479,6 +549,41 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
         if (mounted) setState(() {});
       });
     }
+    if (!MapConfigController.instance.currentConfig.hasAnyValidProvider &&
+        !_isInTestEnv) {
+      // ignore: discarded_futures
+      _triggerCredentialsRefresh(force: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !MapConfigController.instance.currentConfig.hasAnyValidProvider &&
+        !_isInTestEnv) {
+      // ignore: discarded_futures
+      _triggerCredentialsRefresh(force: true);
+    }
+  }
+
+  Future<void> _triggerCredentialsRefresh({bool force = true}) async {
+    if (_isInTestEnv) return;
+    if (GmsAvailability.isAvailableSync != true) {
+      await GmsAvailability.recheckIfNeeded();
+    }
+    final hostRefresh = SeseUniversalMap.onRefreshCredentials;
+    if (hostRefresh != null) {
+      await hostRefresh(force: force);
+    } else {
+      await MapConfigController.instance.refreshCredentials(force: force);
+    }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -488,7 +593,16 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
       widget.mapController.interactionController = widget.interactionController;
     }
     if (!oldWidget.showMyLocation && widget.showMyLocation) {
-      // Location permission was just granted: immediately recenter on live position.
+      // Location permission was just granted: ensure renderer & credentials are ready,
+      // then immediately recenter on live position without requiring restart.
+      if (!_isInTestEnv) {
+        // ignore: discarded_futures
+        GoogleMapsRendererWarmup.ensureInitialized();
+        if (!MapConfigController.instance.currentConfig.hasAnyValidProvider) {
+          // ignore: discarded_futures
+          _triggerCredentialsRefresh(force: true);
+        }
+      }
       // ignore: discarded_futures
       widget.mapController.recenterTo(
         widget.userLocation ?? widget.initialCenter,
@@ -556,9 +670,14 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
   @override
   Widget build(BuildContext context) {
     final gmsOk = GmsAvailability.isAvailableSync ?? (!Platform.isAndroid);
-    return ValueListenableBuilder<GlobalMapConfig>(
-      valueListenable: MapConfigController.instance.configNotifier,
-      builder: (context, liveConfig, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MapConfigController.instance.configNotifier,
+        MapConfigController.instance.isRefreshingCredentialsNotifier,
+        GoogleMapsRendererWarmup.readyNotifier,
+      ]),
+      builder: (context, _) {
+        final liveConfig = MapConfigController.instance.configNotifier.value;
         final isDark = widget.isDarkOverride ??
             Theme.of(context).brightness == Brightness.dark;
 
@@ -661,10 +780,19 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
             }).toList();
 
             if (targetProvider == MapProvider.unconfigured) {
-              mapCanvas = _MapUnconfiguredView(
-                isDark: isDark,
-                reason: unconfiguredReason,
-              );
+              if ((!ctrl.hasReceivedSnapshot ||
+                      ctrl.isRefreshingCredentialsNotifier.value) &&
+                  !_isInTestEnv) {
+                mapCanvas = _MapInitializingView(isDark: isDark);
+              } else {
+                mapCanvas = _MapUnconfiguredView(
+                  isDark: isDark,
+                  reason: unconfiguredReason,
+                  onRetry: _isInTestEnv
+                      ? null
+                      : () => _triggerCredentialsRefresh(force: true),
+                );
+              }
             } else if (OsmMapView.debugTileProviderOverride != null) {
               mapCanvas = Container(
                 color:
@@ -708,7 +836,10 @@ class _SeseUniversalMapState extends State<SeseUniversalMap> {
                   mapCanvas = _MapUnconfiguredView(
                     isDark: isDark,
                     reason:
-                        'Mapbox access token is not configured in SeseHub.',
+                        'Map service is initializing. Please check your connection.',
+                    onRetry: _isInTestEnv
+                        ? null
+                        : () => _triggerCredentialsRefresh(force: true),
                   );
                 } else {
                   // Single authoritative live blue-dot pin for raster engines
@@ -926,6 +1057,12 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
     super.initState();
     _currentCenter = widget.initialCenter;
     _ensureAndroidHybridComposition();
+    if (!GoogleMapsRendererWarmup.isRendererReady) {
+      // ignore: discarded_futures
+      GoogleMapsRendererWarmup.ensureInitialized().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
     _initNavArrowDescriptor();
   }
 
@@ -1044,6 +1181,8 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
   }
 
   void _logMapCreated(gmaps.GoogleMapController controller) {
+    final pendingTarget = widget.mapController.lastTarget;
+    final pendingZoom = widget.mapController.lastZoom;
     widget.mapController.attachGoogle(controller);
     debugPrint(
       'SeseUniversalMap: Google map created '
@@ -1054,8 +1193,20 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
     // Mark controller ready on post-frame once the native view layout has resolved,
     // avoiding premature method channel calls that could stall the native render thread.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.mapController.markReady();
+      if (!mounted) return;
+      widget.mapController.markReady();
+      // On Android Hybrid Composition, explicitly sync the camera target on the
+      // first layout frame so Play Services commits tile fetches immediately.
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final target = pendingTarget ?? widget.initialCenter;
+        final zoom = (pendingTarget != null
+                ? pendingZoom
+                : widget.initialZoom)
+            .clamp(3.0, 21.0);
+        // ignore: discarded_futures
+        controller
+            .moveCamera(gmaps.CameraUpdate.newLatLngZoom(_toG(target), zoom))
+            .catchError((_) {});
       }
     });
   }
@@ -1067,9 +1218,12 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
   Widget build(BuildContext context) {
     final isDark =
         widget.isDarkOverride ?? Theme.of(context).brightness == Brightness.dark;
+    if (!GoogleMapsRendererWarmup.isRendererReady) {
+      return _MapInitializingView(isDark: isDark);
+    }
     final providerKey = widget.providerKey ?? 'google_maps';
     return gmaps.GoogleMap(
-      key: ValueKey('google_maps_${providerKey}_${widget.showMyLocation}'),
+      key: ValueKey('google_maps_$providerKey'),
       mapType: gmaps.MapType.normal,
       initialCameraPosition: gmaps.CameraPosition(
         target: _toG(widget.initialCenter),
@@ -1111,8 +1265,16 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
             gmaps.Polyline(
               polylineId: gmaps.PolylineId(r.id),
               points: r.points.map(_toG).toList(),
-              color: r.color,
-              width: r.width < 5 ? 5 : r.width,
+              color: r.isDashed ? r.color.withValues(alpha: 0.7) : r.color,
+              width: r.isDashed
+                  ? (r.width < 3 ? 3 : r.width)
+                  : (r.width < 5 ? 5 : r.width),
+              patterns: r.isDashed
+                  ? <gmaps.PatternItem>[
+                      gmaps.PatternItem.dash(18),
+                      gmaps.PatternItem.gap(12),
+                    ]
+                  : const <gmaps.PatternItem>[],
               jointType: gmaps.JointType.round,
               startCap: gmaps.Cap.roundCap,
               endCap: gmaps.Cap.roundCap,
@@ -1190,15 +1352,39 @@ const String _darkMapStyle = '''
 ]
 ''';
 
+/// Soft neutral loading placeholder while map renderer / credentials finish
+/// initial hydration on cold boot, avoiding false "unavailable" flashes.
+class _MapInitializingView extends StatelessWidget {
+  final bool isDark;
+
+  const _MapInitializingView({required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('map_initializing_state'),
+      color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFECE9E2),
+      alignment: Alignment.center,
+      child: const SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2.4),
+      ),
+    );
+  }
+}
+
 /// Clean, crash-free placeholder rendered when no map provider has an active
 /// API key/token configured in SeseHub (or when the forced provider lacks a key).
 class _MapUnconfiguredView extends StatelessWidget {
   final bool isDark;
   final String reason;
+  final VoidCallback? onRetry;
 
   const _MapUnconfiguredView({
     required this.isDark,
     required this.reason,
+    this.onRetry,
   });
 
   @override
@@ -1235,6 +1421,15 @@ class _MapUnconfiguredView extends StatelessWidget {
                   color: isDark ? Colors.white54 : Colors.black54,
                 ),
           ),
+          if (onRetry != null) ...[
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              key: const Key('map_retry_button'),
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Retry'),
+            ),
+          ],
         ],
       ),
     );

@@ -51,8 +51,8 @@ void main() {
       });
       expect(res.available, false);
       expect(res.selfOwned, false);
-      expect(res.maskedValue, '+234••••••78');
-      expect(res.message, 'Please check your details and try again.');
+      expect(res.maskedValue, '');
+      expect(res.message, 'Check your documents and try again');
     });
   });
 }

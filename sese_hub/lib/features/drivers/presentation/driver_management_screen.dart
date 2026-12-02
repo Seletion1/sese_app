@@ -7,6 +7,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/hub_sequential_id_text.dart';
 
 /// Driver Management Console & Real-Time Tracking for Sese Hub.
 ///
@@ -208,7 +209,12 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
     String driverId,
     Map<String, dynamic> data,
   ) {
-    final fullName = (data['fullName'] ?? data['name'] ?? 'Driver $driverId').toString();
+    final fullName = (data['fullName'] ??
+            data['name'] ??
+            ((data['sequentialId'] ?? '').toString().isNotEmpty
+                ? 'Driver ${data['sequentialId']}'
+                : 'Driver (Pending ID)'))
+        .toString();
     final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
     final email = (data['email'] ?? 'N/A').toString();
     final nin = (data['nin'] ?? data['nationalId'] ?? 'N/A').toString();
@@ -272,12 +278,17 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          'Driver ID: $driverId',
+                        HubSequentialIdText(
+                          collection: 'drivers',
+                          docId: driverId,
+                          knownSequentialId: data['sequentialId']?.toString(),
+                          prefix: 'Driver ID: ',
                           style: TextStyle(
-                            fontSize: 11,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context).colorScheme.primary,
                           ),
+                          firestore: _db,
                         ),
                         const SizedBox(height: 6),
                         Wrap(
@@ -419,6 +430,16 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                     ],
                   ),
                 ),
+              ),
+              const SizedBox(height: 12),
+
+              // Document Expiry & Admin Override Section
+              _buildDocumentComplianceAdminCard(
+                context: context,
+                sheetContext: ctx,
+                driverId: driverId,
+                driverName: fullName,
+                driverData: data,
               ),
               const SizedBox(height: 16),
 
@@ -725,7 +746,12 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
         final doc = drivers[index];
         final data = doc.data();
         final driverId = doc.id;
-        final name = (data['fullName'] ?? data['name'] ?? 'Driver $driverId').toString();
+        final name = (data['fullName'] ??
+                data['name'] ??
+                ((data['sequentialId'] ?? '').toString().isNotEmpty
+                    ? 'Driver ${data['sequentialId']}'
+                    : 'Driver (Pending ID)'))
+            .toString();
         final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
         final photoUrl = (data['photoUrl'] ?? data['profileImageUrl'] ?? '').toString();
         final isOnline = data['isOnline'] == true;
@@ -913,6 +939,295 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
     final h = dt.hour.toString().padLeft(2, '0');
     final m = dt.minute.toString().padLeft(2, '0');
     return '${dt.day}/${dt.month} $h:$m';
+  }
+
+  Widget _buildDocumentComplianceAdminCard({
+    required BuildContext context,
+    required BuildContext sheetContext,
+    required String driverId,
+    required String driverName,
+    required Map<String, dynamic> driverData,
+  }) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _db.collection('drivers').doc(driverId).snapshots(),
+      builder: (context, driverSnap) {
+        final liveDriverData = driverSnap.data?.data() ?? driverData;
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: _db
+              .collection('drivers')
+              .doc(driverId)
+              .collection('vehicles')
+              .limit(20)
+              .snapshots(),
+          builder: (context, fleetSnap) {
+            final vehicles = (fleetSnap.data?.docs ?? const [])
+                .map((d) => VehicleModel.fromMap(d.data(), id: d.id))
+                .toList(growable: false);
+            final summary = DocumentComplianceSummary.evaluate(
+              driverData: liveDriverData,
+              vehicles: vehicles,
+            );
+
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          summary.isOrderReceivingPaused
+                              ? Icons.pause_circle_filled
+                              : summary.isAdminOverrideActive
+                                  ? Icons.verified_user
+                                  : Icons.fact_check_outlined,
+                          color: summary.isOrderReceivingPaused
+                              ? Colors.red.shade700
+                              : summary.isAdminOverrideActive
+                                  ? Colors.indigo.shade700
+                                  : Colors.green.shade700,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Document Expiries & Dispatch Override',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                        if (summary.isOrderReceivingPaused)
+                          Chip(
+                            label: const Text('ORDERS PAUSED',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white)),
+                            backgroundColor: Colors.red.shade700,
+                            visualDensity: VisualDensity.compact,
+                          )
+                        else if (summary.isAdminOverrideActive)
+                          Chip(
+                            label: const Text('OVERRIDE ACTIVE',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white)),
+                            backgroundColor: Colors.indigo.shade700,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (summary.items.isEmpty)
+                      const Text(
+                        'No expiring documents recorded yet.',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      )
+                    else
+                      for (final item in summary.items)
+                        Builder(builder: (_) {
+                          final expired = item.isExpiredAt(summary.evaluatedAt);
+                          final rem = item.remainingFrom(summary.evaluatedAt);
+                          final soon =
+                              !expired && rem <= const Duration(days: 7);
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  expired
+                                      ? Icons.error_outline
+                                      : soon
+                                          ? Icons.schedule
+                                          : Icons.check_circle_outline,
+                                  size: 16,
+                                  color: expired
+                                      ? Colors.red.shade700
+                                      : soon
+                                          ? Colors.orange.shade800
+                                          : Colors.green.shade700,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    item.label,
+                                    style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                                Text(
+                                  '${_formatDate(item.expiresAt)}${expired ? " (EXPIRED)" : ""}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: expired
+                                        ? Colors.red.shade700
+                                        : soon
+                                            ? Colors.orange.shade800
+                                            : Colors.grey.shade700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                    if (summary.isAdminOverrideActive &&
+                        (summary.adminOverrideReason ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Override Reason (${summary.adminOverrideBySeqId ?? "Staff"}): ${summary.adminOverrideReason}'
+                        '${summary.adminOverrideExpiresAt != null ? " • Until ${_formatTime(summary.adminOverrideExpiresAt!)}" : ""}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.indigo.shade800,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: OutlinedButton.icon(
+                        icon: Icon(summary.isAdminOverrideActive
+                            ? Icons.lock_reset
+                            : Icons.admin_panel_settings_outlined),
+                        label: Text(summary.isAdminOverrideActive
+                            ? 'Revoke Document Override'
+                            : 'Grant Document Override'),
+                        onPressed: () => _showDocumentOverrideDialog(
+                          context: sheetContext,
+                          driverId: driverId,
+                          driverName: driverName,
+                          currentlyEnabled: summary.isAdminOverrideActive,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _showDocumentOverrideDialog({
+    required BuildContext context,
+    required String driverId,
+    required String driverName,
+    required bool currentlyEnabled,
+  }) async {
+    final reasonCtrl = TextEditingController();
+    int? durationHours = currentlyEnabled ? null : 72;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(currentlyEnabled
+              ? 'Revoke Document Override'
+              : 'Grant Document Override'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                currentlyEnabled
+                    ? 'Revoking override for $driverName will pause receiving orders if any required document is expired.'
+                    : 'Allow $driverName to continue receiving orders despite an expired document. An audit log will be recorded.',
+                style: const TextStyle(fontSize: 13),
+              ),
+              if (!currentlyEnabled) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reasonCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Audit Reason *',
+                    hintText: 'e.g. Physical renewal receipt verified in Hub',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int?>(
+                  initialValue: durationHours,
+                  decoration: const InputDecoration(
+                    labelText: 'Override Duration',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 24, child: Text('24 Hours')),
+                    DropdownMenuItem(value: 72, child: Text('72 Hours (3 Days)')),
+                    DropdownMenuItem(value: 168, child: Text('7 Days')),
+                    DropdownMenuItem(value: null, child: Text('Until Revoked')),
+                  ],
+                  onChanged: (v) => setDialogState(() => durationHours = v),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (!currentlyEnabled && reasonCtrl.text.trim().length < 3) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                        content: Text('Enter an audit reason (min 3 chars).')),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              child: Text(currentlyEnabled ? 'Revoke' : 'Approve Override'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true || !context.mounted) {
+      reasonCtrl.dispose();
+      return;
+    }
+
+    try {
+      await FirebaseFunctions.instance
+          .httpsCallable('setDriverDocumentOverride')
+          .call({
+        'driverId': driverId,
+        'enabled': !currentlyEnabled,
+        'reason': reasonCtrl.text.trim(),
+        'durationHours': ?durationHours,
+      });
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(currentlyEnabled
+                ? 'Document override revoked for $driverName.'
+                : 'Document override enabled for $driverName.'),
+            backgroundColor: Colors.green.shade800,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update override: $e'),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+      }
+    } finally {
+      reasonCtrl.dispose();
+    }
   }
 }
 

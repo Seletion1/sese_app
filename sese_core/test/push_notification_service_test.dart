@@ -110,4 +110,77 @@ void main() {
       );
     });
   });
+
+  group('Incoming call notification deduplication & overlay routing', () {
+    setUp(() {
+      PushNotificationService.resetCallDeduplication();
+      PushNotificationService.onCancelNativeCallNotification = null;
+      PushNotificationService.isAppInForeground = false;
+    });
+
+    tearDown(() {
+      PushNotificationService.resetCallDeduplication();
+      PushNotificationService.onCancelNativeCallNotification = null;
+      PushNotificationService.isAppInForeground = true;
+    });
+
+    test('suppresses call notification when app is in foreground', () async {
+      PushNotificationService.isAppInForeground = true;
+
+      await PushNotificationService.showIncomingCallNotification(
+        callId: 'call_fg_1',
+        callerId: 'caller_1',
+        callerName: 'Ada',
+      );
+
+      expect(PushNotificationService.activeCallBannerIds, isEmpty);
+    });
+
+    test('wakes overlay cleanly instead of posting duplicate notification when overlay permission is granted',
+        () async {
+      var overlayWakes = 0;
+      PushNotificationService.isAppInForeground = false;
+      PushNotificationService.canShowCallOverlay = () async => true;
+      PushNotificationService.onWakeForIncomingCall = () async {
+        overlayWakes++;
+      };
+
+      await PushNotificationService.showFromMessage(
+        const RemoteMessage(
+          data: {
+            'type': 'incoming_call',
+            'callId': 'call_overlay_1',
+            'callerId': 'caller_1',
+            'callerName': 'Tunde',
+          },
+        ),
+      );
+
+      expect(overlayWakes, 1);
+      expect(PushNotificationService.activeCallBannerIds, isEmpty);
+    });
+
+    test('dismissed calls cannot re-trigger notifications and cancel invokes native hook',
+        () async {
+      final cancelledIds = <String?>[];
+      PushNotificationService.onCancelNativeCallNotification = (id) async {
+        cancelledIds.add(id);
+      };
+
+      PushNotificationService.markCallDismissed('call_done_1');
+      expect(PushNotificationService.isCallDismissed('call_done_1'), isTrue);
+
+      await PushNotificationService.showIncomingCallNotification(
+        callId: 'call_done_1',
+        callerId: 'caller_2',
+        callerName: 'Bola',
+      );
+      expect(PushNotificationService.activeCallBannerIds, isEmpty);
+
+      await PushNotificationService.cancelIncomingCallNotification(
+        callId: 'call_done_1',
+      );
+      expect(cancelledIds, contains('call_done_1'));
+    });
+  });
 }

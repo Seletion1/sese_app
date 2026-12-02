@@ -30,6 +30,7 @@ import 'driver_fleet_screen.dart';
 import 'driver_profile_screen.dart';
 import 'online_verification_shield_modal.dart';
 import 'widgets/driver_active_trip_card.dart';
+import 'widgets/document_compliance_countdown.dart';
 import 'widgets/incoming_offer_sheet.dart';
 import 'widgets/order_feed.dart';
 import 'widgets/order_pool_sheet.dart';
@@ -163,6 +164,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   bool get _isMapInteracting => _mapInteractionController.isImmersive;
   DateTime? _lastPanTime;
   List<LatLng> _activeRoutePoints = [];
+  bool _activeRouteIsFallback = false;
+  LatLng? _lastRoutedDest;
   double _currentSpeedKmh = 0.0;
   DateTime? _lastGpsFixTime;
   LatLng? _lastGpsPosition;
@@ -278,6 +281,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           (_currentActiveTrip!.tripId == tripId || tripId.isEmpty)) {
         _purgeStaleActiveTrip('Customer has cancelled this order.');
       }
+    } else if (type == 'AUTO_SCHEDULE_STATUS_CHANGE') {
+      final goOnline = data['isOnline'] == 'true';
+      if (!goOnline && _isOnline) {
+        _handleRemoteSessionTermination(overriddenOnOtherDevice: false);
+      }
     }
   }
 
@@ -290,21 +298,26 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     final destLng = isDropoffStage ? active.dropoffLng : active.pickupLng;
     if (destLat == 0.0 || destLng == 0.0) return;
 
+    final dest = LatLng(destLat, destLng);
     final now = DateTime.now();
-    if (_lastRouteFetchTime != null &&
+    final sameDest = _lastRoutedDest != null &&
+        _lastRoutedDest!.latitude == dest.latitude &&
+        _lastRoutedDest!.longitude == dest.longitude;
+    if (!_activeRouteIsFallback &&
+        sameDest &&
+        _lastRouteFetchTime != null &&
         now.difference(_lastRouteFetchTime!) < const Duration(seconds: 8) &&
         _activeRoutePoints.isNotEmpty) {
       return;
     }
     _lastRouteFetchTime = now;
+    _lastRoutedDest = dest;
 
     try {
-      final details = await LocationService.fetchRouteDetails(
-        _driverPosition,
-        LatLng(destLat, destLng),
-      );
-      if (mounted && details.points.isNotEmpty) {
-        _activeRoutePoints = details.points;
+      final road = await LocationService.fetchRoadRoute(_driverPosition, dest);
+      if (mounted && road.points.isNotEmpty) {
+        _activeRoutePoints = road.points;
+        _activeRouteIsFallback = road.isFallback;
         setState(() {});
       }
     } catch (_) {}
@@ -447,6 +460,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     );
   }
 
+  static bool _isAutoScheduledSession(String? sessionId) =>
+      sessionId != null && sessionId.startsWith('auto_schedule_');
+
   void _initSessionControl() {
     _statusSubscription =
         _status.driverStatusStream(widget.driverId).listen((snapshot) {
@@ -454,16 +470,31 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       if (!_hasReceivedInitialStatusSnapshot) {
         _hasReceivedInitialStatusSnapshot = true;
         unawaited(_restoreOnlineSession(snapshot));
+        return;
       }
-      // If we are currently online on this device, check if our session was revoked:
-      if (_isOnline) {
-        final sessionRevoked = (_currentSessionId != null &&
-                snapshot.activeSessionId != null &&
-                snapshot.activeSessionId != _currentSessionId) ||
-            (!snapshot.isOnline);
 
-        if (sessionRevoked) {
-          _handleRemoteSessionTermination();
+      if (!_isOnline) {
+        if (snapshot.isOnline &&
+            _isAutoScheduledSession(snapshot.activeSessionId)) {
+          _applyAutoScheduledOnline(snapshot.activeSessionId!);
+        }
+        return;
+      }
+
+      // Currently online on this device: handle remote/auto-schedule offline
+      // or session takeover on another device.
+      if (!snapshot.isOnline) {
+        _handleRemoteSessionTermination(overriddenOnOtherDevice: false);
+        return;
+      }
+
+      if (_currentSessionId != null &&
+          snapshot.activeSessionId != null &&
+          snapshot.activeSessionId != _currentSessionId) {
+        if (_isAutoScheduledSession(snapshot.activeSessionId)) {
+          _applyAutoScheduledOnline(snapshot.activeSessionId!);
+        } else {
+          _handleRemoteSessionTermination(overriddenOnOtherDevice: true);
         }
       }
     });
@@ -476,11 +507,57 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           (termSession == null ||
               termSession == _currentSessionId ||
               _currentSessionId == null)) {
-        _handleRemoteSessionTermination();
+        _handleRemoteSessionTermination(overriddenOnOtherDevice: true);
       }
     };
     PushNotificationService.driverSessionTerminatedEvents
         .addListener(_pushSessionListener!);
+  }
+
+  void _applyAutoScheduledOnline(String sessionId) {
+    if (!mounted) return;
+    setState(() {
+      _isOnline = true;
+      _currentSessionId = sessionId;
+      _streaks.activeSessionId = sessionId;
+      _sessionOverriddenOnOtherDevice = false;
+    });
+    _activateOnlinePresence(sessionId: sessionId, playChime: true);
+  }
+
+  void _activateOnlinePresence({
+    required String sessionId,
+    bool playChime = false,
+  }) {
+    final effectiveDriverId =
+        widget.driverId.isNotEmpty && widget.driverId != 'current_driver'
+            ? widget.driverId
+            : (widget.user?.uid ??
+                fb.FirebaseAuth.instance.currentUser?.uid ??
+                widget.driverId);
+    unawaited(_persistOnlineSession(sessionId));
+    DriverSessionCache.instance.saveSessionState(
+      isOnline: true,
+      driverUid: effectiveDriverId,
+      sessionId: sessionId,
+      activeTripId: _currentActiveTrip?.tripId ?? '',
+    );
+    if (playChime) {
+      // ignore: discarded_futures
+      AppSoundService.instance.playOnlineSound();
+    }
+    unawaited(MediaPermissionService.ensureBackgroundLocation());
+    unawaited(PushNotificationService.showOngoingOnlineAlert());
+    unawaited(DriverPresenceService.instance.onDriverOnline(
+      driverId: effectiveDriverId,
+    ));
+    unawaited(DriverWakeService.instance.syncForegroundServiceState(
+      isOnline: true,
+      hasActiveTrip: _currentActiveTrip != null,
+      driverUid: effectiveDriverId,
+      activeTripId: _currentActiveTrip?.tripId,
+    ));
+    unawaited(PushNotificationService.subscribe('driver_${widget.driverId}'));
   }
 
   Future<void> _restoreOnlineSession(DriverStatusSnapshot snapshot) async {
@@ -493,10 +570,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     }
     final savedSessionId = prefs.getString('driver_online_session');
 
-    if (!snapshot.isOnline) return;
+    if (!snapshot.isOnline) {
+      await DriverPresenceService.instance.onDriverOffline();
+      return;
+    }
 
     final activeSessionId = snapshot.activeSessionId;
-    if (activeSessionId == null || savedSessionId != activeSessionId) {
+    final matchesSaved =
+        activeSessionId != null && savedSessionId == activeSessionId;
+    final isAutoScheduled = _isAutoScheduledSession(activeSessionId);
+
+    if (activeSessionId == null || (!matchesSaved && !isAutoScheduled)) {
       if (savedSessionId != null) {
         await prefs.remove('driver_online_session');
       }
@@ -513,27 +597,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       _streaks.activeSessionId = activeSessionId;
       _sessionOverriddenOnOtherDevice = false;
     });
-    // Persist restored online session into DriverSessionCache so subsequent
-    // backgrounding/kills still see the driver as online.
-    DriverSessionCache.instance.saveSessionState(
-      isOnline: true,
-      driverUid: widget.driverId,
-      sessionId: activeSessionId,
-      activeTripId: _currentActiveTrip?.tripId ?? '',
-    );
-    // Re-establish the visible online signal after process recreation. The
-    // dashboard GPS stream is already started in initState and remains alive
-    // while the app process is up.
-    unawaited(PushNotificationService.showOngoingOnlineAlert());
-    unawaited(PushNotificationService.subscribe('driver_${widget.driverId}'));
-    unawaited(MediaPermissionService.ensureBackgroundLocation());
-    unawaited(DriverPresenceService.instance.onDriverOnline(driverId: widget.driverId));
-    unawaited(DriverWakeService.instance.syncForegroundServiceState(
-      isOnline: true,
-      hasActiveTrip: _currentActiveTrip != null,
-      driverUid: widget.driverId,
-      activeTripId: _currentActiveTrip?.tripId,
-    ));
+    _activateOnlinePresence(sessionId: activeSessionId);
   }
 
   Future<void> _persistOnlineSession(String? sessionId) async {
@@ -550,13 +614,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     }
   }
 
-  void _handleRemoteSessionTermination() {
+  void _handleRemoteSessionTermination({bool overriddenOnOtherDevice = true}) {
     if (!_isOnline && !_sessionOverriddenOnOtherDevice) return;
     setState(() {
       _isOnline = false;
       _currentSessionId = null;
       _streaks.activeSessionId = null;
-      _sessionOverriddenOnOtherDevice = true;
+      _sessionOverriddenOnOtherDevice = overriddenOnOtherDevice;
     });
 
     // Clear the driver session cache so the next cold-start knows the driver
@@ -660,12 +724,24 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     if (nowPaused == _appPaused) return;
     setState(() => _appPaused = nowPaused);
 
+    DriverPresenceService.instance.isOnline = _isOnline;
+    DriverPresenceService.instance.setActiveTrip(_currentActiveTrip != null);
+
     if (nowPaused) {
       unawaited(DriverPresenceService.instance.onAppBackgrounded());
     } else if (foreground) {
       unawaited(DriverPresenceService.instance.onAppForegrounded());
       unawaited(_resolvePosition());
       if (_isOnline) {
+        unawaited(DriverPresenceService.instance.onDriverOnline(
+          driverId: widget.driverId,
+        ));
+        unawaited(DriverWakeService.instance.syncForegroundServiceState(
+          isOnline: true,
+          hasActiveTrip: _currentActiveTrip != null,
+          driverUid: widget.driverId,
+          activeTripId: _currentActiveTrip?.tripId,
+        ));
         unawaited(_checkLiveLocationPermissionWhileOnline());
       }
     }
@@ -699,9 +775,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   /// standalone prompts are completely suppressed.
   Future<void> _resolvePosition() async {
     try {
-      final enabled = await Geolocator.isLocationServiceEnabled();
+      final checks = await Future.wait([
+        Geolocator.isLocationServiceEnabled(),
+        Geolocator.checkPermission(),
+      ]);
+      final enabled = checks[0] as bool;
+      final permission = checks[1] as LocationPermission;
       if (!enabled) return;
-      final permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         if (mounted && _hasLocationPermission) {
@@ -715,8 +795,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       // Fast-path: snap immediately to last known position while high-accuracy fix resolves.
       try {
         final lastKnown = await Geolocator.getLastKnownPosition();
-        if (lastKnown != null && mounted) {
+        if (lastKnown != null && !lastKnown.isMocked && mounted) {
           final fastPos = LatLng(lastKnown.latitude, lastKnown.longitude);
+          LocationService.recordKnownPosition(fastPos);
           setState(() => _driverPosition = fastPos);
           _mapController.recenterTo(fastPos, 16.0);
         }
@@ -728,8 +809,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           timeLimit: Duration(seconds: 8),
         ),
       );
-      if (!mounted) return;
+      if (!mounted || pos.isMocked) return;
       final newPos = LatLng(pos.latitude, pos.longitude);
+      LocationService.recordKnownPosition(newPos);
       setState(() {
         _driverPosition = newPos;
         _hasLocationPermission = true;
@@ -813,6 +895,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
         (pos) {
           if (!mounted) return;
           final newPos = LatLng(pos.latitude, pos.longitude);
+          if (!pos.isMocked) {
+            LocationService.recordKnownPosition(newPos);
+          }
           final now = DateTime.now();
           double speedKmh = 0.0;
           if (pos.speed > 0) {
@@ -1518,19 +1603,48 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
         builder: (ctx) => AlertDialog(
           title: const Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.red),
+              Icon(Icons.pause_circle_filled, color: Colors.red),
               SizedBox(width: 8),
-              Text('Document Expired'),
+              Expanded(child: Text('Orders Paused — Document Expired')),
             ],
           ),
           content: Text(
-            'Your $expiredDoc has expired. Update the expiry date in '
-            'Driver Profile → Document Expiry Dates to go online again.',
+            'Your $expiredDoc has expired, so receiving new orders is paused. '
+            'Upload a replacement document with a new expiry date to resume going online.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Dismiss'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.upload_file),
+              label: const Text('Upload Replacement'),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final docSnap = await FirebaseFirestore.instance
+                    .collection('drivers')
+                    .doc(widget.driverId)
+                    .get();
+                final fleetSnap = await FirebaseFirestore.instance
+                    .collection('drivers')
+                    .doc(widget.driverId)
+                    .collection('vehicles')
+                    .limit(20)
+                    .get();
+                if (!mounted) return;
+                final summary = DocumentComplianceSummary.evaluate(
+                  driverData: docSnap.data() ?? const <String, dynamic>{},
+                  vehicles: fleetSnap.docs
+                      .map((d) => VehicleModel.fromMap(d.data(), id: d.id))
+                      .toList(),
+                );
+                await showDocumentComplianceSheet(
+                  context,
+                  driverId: widget.driverId,
+                  summary: summary,
+                );
+              },
             ),
           ],
         ),
@@ -1597,35 +1711,28 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   /// provides the client-side UI signal only.
   Future<String?> _checkDocExpiry() async {
     try {
-      final doc = await FirebaseFirestore.instance
+      final docSnap = await FirebaseFirestore.instance
           .collection('drivers')
           .doc(widget.driverId)
           .get();
-      if (!doc.exists) return null;
-      final data = doc.data()!;
-      final today = DateTime.now();
-
-      DateTime? parseTs(dynamic v) {
-        if (v == null) return null;
-        try {
-          return (v as dynamic).toDate() as DateTime;
-        } catch (_) {
-          if (v is String) return DateTime.tryParse(v);
-          return null;
-        }
+      if (!docSnap.exists) return null;
+      final fleetSnap = await FirebaseFirestore.instance
+          .collection('drivers')
+          .doc(widget.driverId)
+          .collection('vehicles')
+          .limit(20)
+          .get();
+      final vehicles = fleetSnap.docs
+          .map((d) => VehicleModel.fromMap(d.data(), id: d.id))
+          .toList(growable: false);
+      final summary = DocumentComplianceSummary.evaluate(
+        driverData: docSnap.data() ?? const <String, dynamic>{},
+        vehicles: vehicles,
+      );
+      if (!summary.isOrderReceivingPaused || summary.expiredItems.isEmpty) {
+        return null;
       }
-
-      final license = parseTs(data['licenseExpiry']);
-      if (license != null && license.isBefore(today)) return "Driver's License";
-      final inspection = parseTs(data['inspectionExpiry']);
-      if (inspection != null && inspection.isBefore(today)) {
-        return 'Vehicle Inspection Certificate';
-      }
-      final insurance = parseTs(data['insuranceExpiry']);
-      if (insurance != null && insurance.isBefore(today)) {
-        return 'Vehicle Insurance Policy';
-      }
-      return null;
+      return summary.expiredItems.first.label;
     } catch (_) {
       // Offline or unavailable — allow through; server is authoritative.
       return null;
@@ -1866,8 +1973,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
         if (DriverPresenceService.instance.isAndroidOverlaySupported) {
           unawaited(() async {
             final shouldDisclose = await DriverOverlayDisclosureDialog.shouldShowDisclosure();
-            final enabled = await DriverPresenceService.instance.isBubbleSettingEnabled();
-            if (shouldDisclose && enabled && mounted) {
+            if (shouldDisclose && mounted) {
               final granted = await DriverPresenceService.instance.hasOverlayPermission();
               if (!granted && mounted) {
                 await DriverPresenceService.instance.requestOverlayPermissionWithDisclosure(context);
@@ -2298,34 +2404,52 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                               child: _buildOnlineHeader(),
                             ),
                             const SizedBox(height: 6),
-                            // Notification bell: positioned directly beneath the GO ONLINE / status banner.
-                            Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 16),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
+                            // Live document compliance HUD: circular 3-day countdown + bell + banners
+                            DocumentComplianceLiveBuilder(
+                              driverId: widget.driverId,
+                              builder: (ctx, summary) => Column(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Material(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .surface
-                                        .withValues(alpha: 0.9),
-                                    shape: const CircleBorder(),
-                                    elevation: 2,
-                                    child: NotificationBellButton(
-                                        uid: widget.driverId),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 16),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        if (summary.shouldShowCountdownBadge) ...[
+                                          DocumentComplianceCountdownBadge(
+                                            driverId: widget.driverId,
+                                            summary: summary,
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        Material(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .surface
+                                              .withValues(alpha: 0.9),
+                                          shape: const CircleBorder(),
+                                          elevation: 2,
+                                          child: NotificationBellButton(
+                                              uid: widget.driverId),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12),
+                                    child: VerificationBanner(
+                                        driverId: widget.driverId),
+                                  ),
+                                  DocumentCompliancePauseBanner(
+                                    driverId: widget.driverId,
+                                    summary: summary,
                                   ),
                                 ],
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
-                              child:
-                                  VerificationBanner(driverId: widget.driverId),
-                            ),
-                            _DocExpiryBanner(driverId: widget.driverId),
                           ],
                         ],
                       ),
@@ -2625,6 +2749,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           );
 
           // Road-snapped turn-by-turn route polyline path
+          final isFallback =
+              _activeRoutePoints.isEmpty || _activeRouteIsFallback;
           final routePoints = _activeRoutePoints.isNotEmpty
               ? _activeRoutePoints
               : [_driverPosition, destPoint];
@@ -2633,6 +2759,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
               points: routePoints,
               color: AppColors.seseGold,
               width: 6,
+              isDashed: isFallback,
             ),
           );
         }
@@ -3161,20 +3288,28 @@ class _PingListener extends StatefulWidget {
 class _PingListenerState extends State<_PingListener>
     with WidgetsBindingObserver {
   String? _sheetForTrip;
+  String? _fetchingTripId;
   bool _sheetOpen = false;
+  ModalRoute<void>? _activeOfferRoute;
   StreamSubscription? _pushOfferSub;
   StreamSubscription<String>? _nativeWakeSub;
   VoidCallback? _offerNotifierListener;
 
+  void _closeActiveOfferSheetIfAny() {
+    final route = _activeOfferRoute;
+    _activeOfferRoute = null;
+    _sheetOpen = false;
+    _sheetForTrip = null;
+    if (route != null && route.isActive && mounted) {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
   @override
   void didUpdateWidget(_PingListener oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.isOnline() && _sheetOpen) {
-      _sheetOpen = false;
-      _sheetForTrip = null;
-      if (mounted && Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+    if (!widget.isOnline() && (_sheetOpen || _activeOfferRoute != null)) {
+      _closeActiveOfferSheetIfAny();
     }
   }
 
@@ -3197,12 +3332,8 @@ class _PingListenerState extends State<_PingListener>
       final type = data['type'] ?? '';
       final tripId = data['tripId'] ?? '';
       if (type == 'offer_cancelled' || type == 'trip_cancelled') {
-        if (_sheetOpen && _sheetForTrip == tripId) {
-          _sheetOpen = false;
-          _sheetForTrip = null;
-          if (mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
+        if ((_sheetOpen || _activeOfferRoute != null) && _sheetForTrip == tripId) {
+          _closeActiveOfferSheetIfAny();
         }
       } else if (const {
         'incoming_order',
@@ -3285,6 +3416,8 @@ class _PingListenerState extends State<_PingListener>
     if (_offerNotifierListener != null) {
       PushNotificationService.incomingOfferNotifier.removeListener(_offerNotifierListener!);
     }
+    AppSoundService.instance.stopIncomingOrderAlert();
+    _activeOfferRoute = null;
     super.dispose();
   }
 
@@ -3322,7 +3455,8 @@ class _PingListenerState extends State<_PingListener>
     bool autoAccept = false,
   }) async {
     if (!widget.isOnline() || tripId.isEmpty || _sheetOpen || !mounted || widget.isOnBreak()) return;
-    if (_sheetForTrip == tripId) return;
+    if (_sheetForTrip == tripId || _fetchingTripId == tripId) return;
+    _fetchingTripId = tripId;
 
     try {
       // Attempt cache-first to avoid blocking on network during cold-start
@@ -3361,6 +3495,10 @@ class _PingListenerState extends State<_PingListener>
       }
     } catch (e) {
       debugPrint('_fetchAndShowOffer failed for trip $tripId: $e');
+    } finally {
+      if (_fetchingTripId == tripId) {
+        _fetchingTripId = null;
+      }
     }
   }
 
@@ -3371,26 +3509,28 @@ class _PingListenerState extends State<_PingListener>
       builder: (context, pingSnap) {
         final ping = pingSnap.data;
         if (ping == null) {
-          if (_sheetOpen && mounted) {
+          if (_sheetOpen || _activeOfferRoute != null) {
             // Ping resolved elsewhere (accepted/expired/cancelled).
+            final route = _activeOfferRoute;
+            _activeOfferRoute = null;
             _sheetOpen = false;
             _sheetForTrip = null;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && Navigator.of(context).canPop()) {
-                Navigator.of(context).pop();
+              if (mounted && route != null && route.isActive) {
+                Navigator.of(context).removeRoute(route);
               }
             });
           } else {
             _sheetForTrip = null;
           }
-        } else if (_sheetForTrip != ping.tripId && !_sheetOpen) {
+        } else if (_sheetForTrip != ping.tripId && !_sheetOpen && _activeOfferRoute == null) {
           // Gate: suppress exclusive ping popups while driver is on break.
           // The pool badge (Tier 3 marketplace) remains accessible.
           if (widget.isOnBreak()) {
             // Driver is resting — don't auto-popup the offer sheet.
           } else {
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && !_sheetOpen) _showPing(ping);
+              if (mounted && !_sheetOpen && _activeOfferRoute == null) _showPing(ping);
             });
           }
         }
@@ -3400,7 +3540,7 @@ class _PingListenerState extends State<_PingListener>
   }
 
   Future<void> _showPing(ActiveTrip ping) async {
-    if (_sheetOpen || !mounted) return;
+    if (_sheetOpen || _activeOfferRoute != null || !mounted) return;
     _sheetForTrip = ping.tripId;
     _sheetOpen = true;
     setState(() => _sheetOpen = true);
@@ -3413,23 +3553,30 @@ class _PingListenerState extends State<_PingListener>
             : 20,
       ),
     );
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => IncomingOfferSheet(
-          trip: ping,
-          currencySymbol: widget.currencySymbol,
-          driverPosition: widget.driverPosition,
-          streakService: widget.service,
-          driverId: widget.driverId,
-          user: widget.user,
-        ),
+    final route = MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => IncomingOfferSheet(
+        trip: ping,
+        currencySymbol: widget.currencySymbol,
+        driverPosition: widget.driverPosition,
+        streakService: widget.service,
+        driverId: widget.driverId,
+        user: widget.user,
       ),
     );
-    // Sheet dismissed (accepted / skipped / timed out) — stop alert.
+    _activeOfferRoute = route;
+    await Navigator.of(context).push<void>(route);
+    // Sheet dismissed (accepted / skipped / timed out) — stop alert and clear route.
     // ignore: discarded_futures
     AppSoundService.instance.stopIncomingOrderAlert();
-    if (mounted) setState(() => _sheetOpen = false);
+    if (identical(_activeOfferRoute, route)) {
+      _activeOfferRoute = null;
+    }
+    if (mounted) {
+      setState(() => _sheetOpen = false);
+    } else {
+      _sheetOpen = false;
+    }
   }
 }
 
@@ -3437,120 +3584,8 @@ class _PingListenerState extends State<_PingListener>
 // Document Expiry Warning Banner
 // ---------------------------------------------------------------------------
 
-/// Streams `drivers/{driverId}` and shows a collapsible amber/red banner when
-/// any mandatory document (license, inspection, insurance) is expired or
-/// expiring within 7 days. Renders nothing when all dates are in-date or
-/// not yet entered.
-class _DocExpiryBanner extends StatelessWidget {
-  final String driverId;
-
-  const _DocExpiryBanner({required this.driverId});
-
-  /// Null when Firebase isn't initialized (widget tests, offline cold start)
-  /// — the builder then renders nothing instead of throwing `[core/no-app]`.
-  Stream<DocumentSnapshot<Map<String, dynamic>>>? _driverDocStream() {
-    if (driverId.isEmpty) return null;
-    try {
-      return FirebaseFirestore.instance
-          .collection('drivers')
-          .doc(driverId)
-          .snapshots();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: _driverDocStream(),
-      builder: (context, snap) {
-        if (!snap.hasData || snap.data?.data() == null) {
-          return const SizedBox.shrink();
-        }
-        final data = snap.data!.data()!;
-        final today = DateTime.now();
-        final warnCutoff = today.add(const Duration(days: 7));
-
-        DateTime? parseTs(dynamic v) {
-          if (v == null) return null;
-          try {
-            return (v as dynamic).toDate() as DateTime;
-          } catch (_) {
-            if (v is String) return DateTime.tryParse(v);
-            return null;
-          }
-        }
-
-        final expiries = {
-          "Driver's License": parseTs(data['licenseExpiry']),
-          'Vehicle Inspection': parseTs(data['inspectionExpiry']),
-          'Vehicle Insurance': parseTs(data['insuranceExpiry']),
-        };
-
-        // Find the most critical issue first: expired → expiring soon.
-        String? message;
-        Color bannerColor = Colors.orange;
-
-        for (final entry in expiries.entries) {
-          final d = entry.value;
-          if (d == null) continue;
-          if (d.isBefore(today)) {
-            message =
-                '${entry.key} expired. Update in Profile → Document Expiry to go online.';
-            bannerColor = Colors.red.shade700;
-            break; // expired is the most severe — stop scanning
-          }
-        }
-
-        if (message == null) {
-          for (final entry in expiries.entries) {
-            final d = entry.value;
-            if (d == null) continue;
-            if (d.isBefore(warnCutoff)) {
-              final days = d.difference(today).inDays;
-              message =
-                  '${entry.key} expires in $days day${days == 1 ? '' : 's'}. '
-                  'Update soon to avoid account suspension.';
-              bannerColor = Colors.orange.shade700;
-              break;
-            }
-          }
-        }
-
-        if (message == null) return const SizedBox.shrink();
-
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-          child: Material(
-            color: bannerColor,
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
-                children: [
-                  const Icon(Icons.warning_amber_rounded,
-                      color: Colors.white, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      message,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
+// Document compliance banners & 3-day countdown badge live in
+// `widgets/document_compliance_countdown.dart`.
 
 // ============================================================================
 // _SessionVehiclePickerSheet — proper StatefulWidget so plateController is

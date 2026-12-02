@@ -60,13 +60,27 @@ Future<void> driverBackgroundHandler(RemoteMessage message) async {
           'driverBackgroundHandler: payload persist failed (non-fatal): $e');
     }
 
-    // 2. Smart Presentation: Check overlay permission.
-    // If overlay permission is granted, the overlay/wake window displays the order card.
-    // Suppress the duplicate heads-up notification banner to avoid stacking alerts.
-    final canOverlay = await DriverWakeService.instance.canDrawOverlays();
+    // 2. Smart Presentation: If Android SeseFirebaseMessagingService already handled
+    //    this exact order natively (foreground suppression, overlay wake, or single
+    //    fallback notification), or if overlay permission is granted, suppress any
+    //    duplicate Dart heads-up notification banner.
+    var alreadyHandledNatively = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final nativeId = (prefs.getString('native_handled_order_id') ?? '').trim();
+      final nativeTs = prefs.getInt('native_handled_order_ts') ?? 0;
+      final overlayPref = prefs.getBool('native_overlay_granted') ?? false;
+      final tripId = (message.data['tripId'] ?? message.data['orderId'] ?? '').toString().trim();
+      final isRecent = DateTime.now().millisecondsSinceEpoch - nativeTs < 15000;
+      alreadyHandledNatively =
+          (tripId.isNotEmpty && nativeId == tripId && isRecent) || overlayPref;
+    } catch (_) {}
+
+    final canOverlay = alreadyHandledNatively ||
+        await DriverWakeService.instance.canDrawOverlays();
     if (canOverlay) {
       debugPrint(
-          'driverBackgroundHandler: overlay permission granted. Displaying overlay directly; suppressed duplicate notification banner.');
+          'driverBackgroundHandler: order already handled natively/overlay. Suppressed duplicate notification banner.');
       return;
     }
 

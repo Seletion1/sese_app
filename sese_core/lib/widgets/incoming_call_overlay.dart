@@ -94,7 +94,8 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
       if (!mounted) return;
       if (session != null && session.state == CallState.incoming) {
         // 1. Guard against showing calls that the user already accepted or declined
-        if (_handledCallIds.contains(session.callId)) {
+        if (_handledCallIds.contains(session.callId) ||
+            _callManager.isCallTerminalOrActive(session.callId)) {
           return;
         }
         // 2. Guard against showing banner when user is actively in a call
@@ -114,7 +115,11 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
           setState(() => _incomingSession = session);
           _startRingtone();
           _startExpiryTimer(session);
-          if (!_isAppForeground) {
+          if (_isAppForeground) {
+            unawaited(PushNotificationService.cancelIncomingCallNotification(
+              callId: session.callId,
+            ));
+          } else {
             unawaited(PushNotificationService.showIncomingCallNotification(
               callId: session.callId,
               callerId: session.callerId,
@@ -122,6 +127,10 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
               callerAvatar: session.callerAvatar,
             ));
           }
+        } else {
+          // Keep the exact same single banner open and refresh caller metadata
+          // smoothly (e.g. native wake hint -> authoritative Firestore doc).
+          setState(() => _incomingSession = session);
         }
       } else {
         if (_incomingSession != null) {
@@ -141,21 +150,25 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final wasForeground = _isAppForeground;
     _isAppForeground = state == AppLifecycleState.resumed;
-    if (!wasForeground && _isAppForeground && _incomingSession != null) {
-      // User returned to foreground while call is ringing: dismiss redundant
-      // OS notification so the in-app banner handles Accept/Reject cleanly.
+    if (!wasForeground && _isAppForeground) {
+      // User returned to foreground: always dismiss redundant OS call
+      // notifications so the single in-app banner handles Accept/Reject cleanly.
       unawaited(PushNotificationService.cancelIncomingCallNotification(
-        callId: _incomingSession!.callId,
+        callId: _incomingSession?.callId ?? _callManager.currentSession?.callId,
       ));
     } else if (wasForeground && !_isAppForeground && _incomingSession != null) {
-      // App moved to background while call is ringing: post notification banner.
+      // App moved to background while call is ringing: let notification helper
+      // either wake overlay or post a single fallback notification banner.
       final session = _incomingSession!;
-      unawaited(PushNotificationService.showIncomingCallNotification(
-        callId: session.callId,
-        callerId: session.callerId,
-        callerName: session.callerName,
-        callerAvatar: session.callerAvatar,
-      ));
+      if (!_handledCallIds.contains(session.callId) &&
+          !_callManager.isCallTerminalOrActive(session.callId)) {
+        unawaited(PushNotificationService.showIncomingCallNotification(
+          callId: session.callId,
+          callerId: session.callerId,
+          callerName: session.callerName,
+          callerAvatar: session.callerAvatar,
+        ));
+      }
     }
   }
 
@@ -196,6 +209,7 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
     final session = _incomingSession;
     if (session == null) return;
     _handledCallIds.add(session.callId);
+    PushNotificationService.markCallDismissed(session.callId);
     _stopRingtone();
     _expiryTimer?.cancel();
     unawaited(PushNotificationService.cancelIncomingCallNotification(
@@ -235,6 +249,7 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
     final session = _incomingSession;
     if (session == null) return;
     _handledCallIds.add(session.callId);
+    PushNotificationService.markCallDismissed(session.callId);
     _stopRingtone();
     _expiryTimer?.cancel();
     unawaited(PushNotificationService.cancelIncomingCallNotification(
@@ -326,11 +341,18 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.maybePaddingOf(context)?.top ?? 0.0;
+    final showIncomingBanner = _incomingSession != null &&
+        !_callManager.isCallUiExpanded.value &&
+        !_handledCallIds.contains(_incomingSession!.callId) &&
+        _callState != CallState.outgoing &&
+        _callState != CallState.connecting &&
+        _callState != CallState.connected &&
+        _callState != CallState.reconnecting;
 
     return Stack(
       children: [
         widget.child,
-        if (_incomingSession != null)
+        if (showIncomingBanner)
           Positioned(
             top: topPadding + 8,
             left: 12,

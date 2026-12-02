@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../../core/services/call_service.dart';
+import '../../../core/services/user_session_state_service.dart';
 import '../../../widgets/map_provider.dart';
 import '../../customer/services/location_service.dart';
 import '../models/trip_models.dart';
@@ -1038,8 +1039,9 @@ class _LiveTripBody extends StatefulWidget {
 class _LiveTripBodyState extends State<_LiveTripBody> {
   final SeSeMapController _mapController = SeSeMapController();
 
-  /// Road-network route (OSRM / Google Directions).
+  /// Road-network route (Google Directions / Mapbox / OSRM).
   List<LatLng> _routePoints = [];
+  bool _routeIsFallback = false;
 
   /// Real-time assigned driver position fix from `driver_status/{driverId}` stream.
   LatLng? _assignedDriverFix;
@@ -1158,6 +1160,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   @override
   void initState() {
     super.initState();
+    _saveActiveTripRouteState();
     _initAssignedDriverListener();
     _fitRoute();
     _loadRoadRoute();
@@ -1225,8 +1228,29 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
     }
   }
 
+  void _saveActiveTripRouteState() {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (uid.isNotEmpty) {
+        unawaited(
+          UserSessionStateService.instance.saveRoute(
+            uid,
+            'live_trip',
+            tripId: widget.trip.tripId,
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (uid.isNotEmpty) {
+        unawaited(UserSessionStateService.instance.clearRoute(uid));
+      }
+    } catch (_) {}
     _mapInteractionController.dispose();
     _cameraLoopInitTimer?.cancel();
     _stopCameraLoop();
@@ -1274,16 +1298,29 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
 
   /// Fetches the drivable road geometry based on the active trip stage.
   Future<void> _loadRoadRoute() async {
-    if (SeSeMapView.debugTileProviderOverride != null) return;
+    if (SeSeMapView.debugTileProviderOverride != null &&
+        LocationService.customRouteProvider == null) {
+      return;
+    }
     final origin = _currentRouteOrigin;
     final dest = _currentRouteDest;
 
     _lastRoutedOrigin = origin;
     _lastTripStatus = widget.trip.status;
 
-    final points = await LocationService.fetchRoutePolyline(origin, dest);
-    if (!mounted || points.isEmpty) return;
-    setState(() => _routePoints = points);
+    final road = await LocationService.fetchRoadRoute(origin, dest);
+    if (!mounted || road.points.isEmpty) return;
+    setState(() {
+      _routePoints = road.points;
+      _routeIsFallback = road.isFallback;
+    });
+    if (!road.isFallback &&
+        !_isSearching &&
+        !_mapInteractionController.isInteracting) {
+      // Refit nicely to include road curves once real geometry arrives.
+      // ignore: discarded_futures
+      _mapController.fitPolyline(road.points, padding: 80);
+    }
   }
 
   bool get _showBids =>
@@ -1499,6 +1536,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
     final polylines = [
       SeSeMapView.route(
         points: _routePoints.isNotEmpty ? _routePoints : fallbackPolylinePoints,
+        isDashed: _routePoints.isEmpty || _routeIsFallback,
       ),
     ];
 

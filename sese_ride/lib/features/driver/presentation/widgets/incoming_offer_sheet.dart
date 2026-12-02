@@ -48,9 +48,12 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
     with SingleTickerProviderStateMixin {
   final SeSeMapController _mapController = SeSeMapController();
   List<LatLng> _routePoints = [];
+  bool _routeIsFallback = false;
   List<LatLng> _driverLegPoints = [];
+  bool _driverLegIsFallback = false;
   bool _busy = false;
   bool _accepting = false;
+  VoidCallback? _mapConfigListener;
 
   /// Guards local expiry so the countdown callback can't race a manual
   /// Accept/Skip (which sets [_busy] and manages the route itself).
@@ -59,6 +62,9 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
   LatLng get _pickup => LatLng(widget.trip.pickupLat, widget.trip.pickupLng);
   LatLng get _dropoff =>
       LatLng(widget.trip.dropoffLat, widget.trip.dropoffLng);
+  bool get _hasValidDriverPos =>
+      widget.driverPosition.latitude != 0.0 ||
+      widget.driverPosition.longitude != 0.0;
 
   /// Dynamic offer countdown window from Hub configuration (defaults to 20 seconds).
   Duration get _offerWindow => Duration(
@@ -80,6 +86,12 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
       ..addStatusListener(_handleCountdownStatus)
       ..forward();
     _loadRoutes();
+    _mapConfigListener = () {
+      if (mounted && _routeIsFallback) {
+        _loadRoutes();
+      }
+    };
+    MapConfigController.instance.configNotifier.addListener(_mapConfigListener!);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _mapController.fitPoints(_pickup, _dropoff, padding: 72);
     });
@@ -134,6 +146,10 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
 
   @override
   void dispose() {
+    if (_mapConfigListener != null) {
+      MapConfigController.instance.configNotifier
+          .removeListener(_mapConfigListener!);
+    }
     // Ensure loop stops if sheet is dismissed via back gesture / timeout.
     // ignore: discarded_futures
     AppSoundService.instance.stopIncomingOrderAlert();
@@ -142,16 +158,40 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
   }
 
   Future<void> _loadRoutes() async {
-    final main = await LocationService.fetchRoutePolyline(_pickup, _dropoff);
-    final leg = await LocationService.fetchRoutePolyline(
-        widget.driverPosition, _pickup);
+    final mainFuture = LocationService.fetchRoadRoute(_pickup, _dropoff);
+    final shouldFetchLeg = _hasValidDriverPos &&
+        const Distance().as(
+              LengthUnit.Meter,
+              widget.driverPosition,
+              _pickup,
+            ) >
+            30;
+    final legFuture = shouldFetchLeg
+        ? LocationService.fetchRoadRoute(widget.driverPosition, _pickup)
+        : Future.value((
+            points: <LatLng>[],
+            distanceM: 0,
+            durationS: 0,
+            isFallback: false,
+          ));
+
+    final results = await Future.wait([mainFuture, legFuture]);
     if (!mounted) return;
+    final main = results[0];
+    final leg = results[1];
     setState(() {
-      _routePoints = main.isNotEmpty ? main : [_pickup, _dropoff];
-      _driverLegPoints =
-          leg.isNotEmpty ? leg : [widget.driverPosition, _pickup];
+      _routePoints = main.points;
+      _routeIsFallback = main.isFallback;
+      _driverLegPoints = leg.points;
+      _driverLegIsFallback = leg.isFallback;
     });
-    _mapController.fitPoints(_pickup, _dropoff, padding: 72);
+    final fitAll = <LatLng>[
+      _pickup,
+      _dropoff,
+      ..._routePoints,
+      if (_driverLegPoints.isNotEmpty) ..._driverLegPoints,
+    ];
+    _mapController.fitPolyline(fitAll, padding: 64);
   }
 
   String _fareLabel(ActiveTrip trip) {
@@ -360,8 +400,9 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                               point: _pickup, color: Colors.blue, label: 'A'),
                           SeSeMapView.pin(
                               point: _dropoff, color: Colors.green, label: 'B'),
-                          SeSeMapView.pin(
-                              point: widget.driverPosition, color: Colors.amber),
+                          if (_hasValidDriverPos)
+                            SeSeMapView.pin(
+                                point: widget.driverPosition, color: Colors.amber),
                         ],
                         polylines: [
                           if (_routePoints.isNotEmpty)
@@ -370,6 +411,7 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                               color: Colors.green.shade700,
                               width: 5,
                               id: 'offer-route',
+                              isDashed: _routeIsFallback,
                             ),
                           if (_driverLegPoints.isNotEmpty)
                             SeSeMapView.route(
@@ -377,6 +419,7 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                               color: Colors.blue,
                               width: 4,
                               id: 'driver-leg',
+                              isDashed: _driverLegIsFallback,
                             ),
                         ],
                       ),

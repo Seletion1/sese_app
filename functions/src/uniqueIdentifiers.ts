@@ -29,6 +29,7 @@ import * as crypto from "crypto";
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
 import { requireAccountActive, guardedOnCall } from "./accountGuard";
+import { assertHubStaffOrAdmin } from "./verification";
 
 const db = () => admin.firestore();
 
@@ -39,7 +40,35 @@ export type IdentifierType =
   | "bvn"
   | "passport"
   | "plate_number"
-  | "drivers_license";
+  | "drivers_license"
+  | "voters_card"
+  | "government_id";
+
+/** Maps user-selected ID document types cleanly into canonical identifier types. */
+export function mapIdTypeToIdentifier(
+  idType: string | undefined | null,
+  idNumber: string | undefined | null
+): IdentifierEntry | null {
+  const num = String(idNumber ?? "").trim();
+  if (!num) return null;
+  const t = String(idType ?? "").trim().toLowerCase();
+  if (t.includes("nin") || t.includes("national")) {
+    return { type: "nin", value: num };
+  }
+  if (t.includes("bvn")) {
+    return { type: "bvn", value: num };
+  }
+  if (t.includes("passport")) {
+    return { type: "passport", value: num };
+  }
+  if (t.includes("license") || t.includes("licence")) {
+    return { type: "drivers_license", value: num };
+  }
+  if (t.includes("voter")) {
+    return { type: "voters_card", value: num };
+  }
+  return { type: "government_id", value: num };
+}
 
 export interface UniqueIdentifierDoc {
   identifierHash: string;
@@ -116,6 +145,8 @@ export function normalizeIdentifier(type: IdentifierType, raw: string): string {
     case "passport":
     case "plate_number":
     case "drivers_license":
+    case "voters_card":
+    case "government_id":
       return trimmed.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
     default:
@@ -173,7 +204,9 @@ export function maskIdentifier(type: IdentifierType, value: string): string {
     }
 
     case "passport":
-    case "drivers_license": {
+    case "drivers_license":
+    case "voters_card":
+    case "government_id": {
       if (norm.length > 4) {
         return norm.slice(0, 2) + "••••" + norm.slice(-2);
       }
@@ -186,13 +219,14 @@ export function maskIdentifier(type: IdentifierType, value: string): string {
 }
 
 /**
- * Formats a secure, generic feedback message for uniqueness conflicts without leaking rules or PII.
+ * Formats a secure, generic feedback message for uniqueness conflicts without
+ * leaking which field collided, account existence, or any masked PII.
  */
 export function getConflictErrorMessage(
   _type?: IdentifierType,
   _masked?: string
 ): string {
-  return "Please check your details and try again.";
+  return "Check your documents and try again";
 }
 
 /**
@@ -418,11 +452,11 @@ export const checkIdentifierAvailability = guardedOnCall<CheckAvailabilityData>(
       return { available: true, selfOwned: true, maskedValue: masked };
     }
 
+    // Never leak maskedValue, account existence, or colliding field name
     return {
       available: false,
       selfOwned: false,
-      maskedValue: masked,
-      message: getConflictErrorMessage(type, masked),
+      message: getConflictErrorMessage(),
     };
   }
 );
@@ -434,6 +468,7 @@ export interface RegisterUserData {
   phoneNumber: string;
   email?: string;
   role?: "customer" | "driver" | "both";
+  reserveOnly?: boolean;
   address?: string;
   ninNumber?: string;
   bvn?: string;
@@ -461,21 +496,23 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
   const rawPhone = String(data.phoneNumber ?? "").trim();
   const rawEmail = data.email ? String(data.email).trim() : "";
   const role = data.role === "driver" || data.role === "both" ? data.role : "customer";
+  const reserveOnly = data.reserveOnly === true;
 
-  if (!fullName) {
+  if (!reserveOnly && !fullName) {
     throw new HttpsError("invalid-argument", "Full name is required.");
   }
-  if (!rawPhone) {
-    throw new HttpsError("invalid-argument", "Phone number is required.");
+  if (!rawPhone && !rawEmail) {
+    throw new HttpsError("invalid-argument", "Phone number or email is required.");
   }
 
-  const normPhone = normalizeIdentifier("phone", rawPhone);
+  const normPhone = rawPhone ? normalizeIdentifier("phone", rawPhone) : "";
   const normEmail = rawEmail ? normalizeIdentifier("email", rawEmail) : "";
 
   // Build list of unique identifiers to check and reserve
-  const identifiers: IdentifierEntry[] = [
-    { type: "phone", value: normPhone },
-  ];
+  const identifiers: IdentifierEntry[] = [];
+  if (normPhone) {
+    identifiers.push({ type: "phone", value: normPhone });
+  }
   if (normEmail) {
     identifiers.push({ type: "email", value: normEmail });
   }
@@ -488,52 +525,56 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
   if (data.passportNumber) {
     identifiers.push({ type: "passport", value: data.passportNumber });
   }
-  // Generic government ID from KYC form
-  if (data.idNumber && data.idType) {
-    const idTypeLower = data.idType.toLowerCase();
-    if (idTypeLower.includes("nin")) {
-      identifiers.push({ type: "nin", value: data.idNumber });
-    } else if (idTypeLower.includes("passport")) {
-      identifiers.push({ type: "passport", value: data.idNumber });
-    } else if (idTypeLower.includes("license")) {
-      identifiers.push({ type: "drivers_license", value: data.idNumber });
-    }
+  const mappedId = mapIdTypeToIdentifier(data.idType, data.idNumber);
+  if (mappedId) {
+    identifiers.push(mappedId);
   }
+
+  const ownerCollection = role === "driver" ? "drivers" : "users";
 
   await db().runTransaction(async (tx) => {
     const userRef = db().collection("users").doc(uid);
-    const userSnap = await tx.get(userRef);
+    const driverRef = db().collection("drivers").doc(uid);
+    const targetRef = ownerCollection === "drivers" ? driverRef : userRef;
+    const targetSnap = await tx.get(targetRef);
 
-    // Extract previous identifiers if user doc already existed
+    // Extract previous identifiers if target doc already existed
     const oldIdentifiers: IdentifierEntry[] = [];
-    if (userSnap.exists) {
-      const old = userSnap.data() ?? {};
-      if (old.phoneNumber) oldIdentifiers.push({ type: "phone", value: old.phoneNumber });
-      if (old.email) oldIdentifiers.push({ type: "email", value: old.email });
-      if (old.ninNumber) oldIdentifiers.push({ type: "nin", value: old.ninNumber });
-      if (old.bvn) oldIdentifiers.push({ type: "bvn", value: old.bvn });
-      if (old.passportNumber) oldIdentifiers.push({ type: "passport", value: old.passportNumber });
+    if (targetSnap.exists) {
+      const old = targetSnap.data() ?? {};
+      const oldPhone = String(old.phoneNumber ?? old.phone ?? "").trim();
+      if (oldPhone) oldIdentifiers.push({ type: "phone", value: oldPhone });
+      const oldEmail = String(old.email ?? "").trim();
+      if (oldEmail) oldIdentifiers.push({ type: "email", value: oldEmail });
+      if (old.ninNumber) oldIdentifiers.push({ type: "nin", value: String(old.ninNumber) });
+      if (old.bvn) oldIdentifiers.push({ type: "bvn", value: String(old.bvn) });
+      if (old.passportNumber) oldIdentifiers.push({ type: "passport", value: String(old.passportNumber) });
+      const oldMapped = mapIdTypeToIdentifier(old.idType as string, old.idNumber as string);
+      if (oldMapped) oldIdentifiers.push(oldMapped);
     }
 
     // Uniqueness reservation (reads uniqueness records, verifies, queues writes)
     await assertAndReserveIdentifiersTx({
       tx,
       ownerUid: uid,
-      ownerCollection: "users",
+      ownerCollection,
       identifiers,
       oldIdentifiers,
     });
 
+    if (reserveOnly) {
+      return;
+    }
+
     const now = admin.firestore.FieldValue.serverTimestamp();
-    const isNew = !userSnap.exists;
+    const isNew = !targetSnap.exists;
 
     tx.set(
       userRef,
       {
         uid,
         fullName,
-        phoneNumber: normPhone,
-        phoneNumberE164: normPhone,
+        ...(normPhone ? { phoneNumber: normPhone, phoneNumberE164: normPhone } : {}),
         ...(normEmail ? { email: normEmail } : {}),
         role,
         address: data.address ?? "",
@@ -551,14 +592,13 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
     );
 
     if (role === "driver" || role === "both") {
-      const driverRef = db().collection("drivers").doc(uid);
       tx.set(
         driverRef,
         {
           driverId: uid,
           fullName,
-          phone: normPhone,
-          ...(normEmail ? { email: normEmail } : {}),
+          ...(normPhone ? { phone: normPhone, phoneNumber: normPhone, phoneNumberE164: normPhone } : {}),
+          ...(normEmail ? { email: normEmail, normalizedEmail: normEmail } : {}),
           updatedAt: now,
           ...(isNew ? { createdAt: now, verificationStatus: "pending_verification", isProfileVerified: false } : {}),
         },
@@ -615,8 +655,52 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     }
     const current = userSnap.data() ?? {};
 
-    const targetPhone = data.phoneNumber ? normalizeIdentifier("phone", data.phoneNumber) : (current.phoneNumber ?? "");
-    const targetEmail = data.email !== undefined ? normalizeIdentifier("email", data.email) : (current.email ?? "");
+    const isVerifiedAccount =
+      current.isVerifiedCustomer === true ||
+      current.isProfileVerified === true ||
+      current.customerVerificationStatus === "verified" ||
+      current.verificationStatus === "approved";
+
+    const modifyingLockedIdentity =
+      data.ninNumber !== undefined ||
+      data.bvn !== undefined ||
+      data.passportNumber !== undefined ||
+      data.idNumber !== undefined ||
+      data.idType !== undefined;
+
+    if (isVerifiedAccount && modifyingLockedIdentity) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Verified identity documents are locked. Contact support or release the document before replacing it."
+      );
+    }
+
+    const tokenEmailRaw = String(request.auth?.token.email ?? "").trim();
+    const normTokenEmail = tokenEmailRaw
+      ? normalizeIdentifier("email", tokenEmailRaw)
+      : "";
+
+    const targetPhone =
+      data.phoneNumber !== undefined
+        ? normalizeIdentifier("phone", data.phoneNumber)
+        : (current.phoneNumber ?? "");
+    const targetEmail =
+      data.email !== undefined
+        ? normalizeIdentifier("email", data.email)
+        : (current.email ?? "");
+    if (
+      data.email !== undefined &&
+      targetEmail &&
+      normTokenEmail &&
+      targetEmail !== normTokenEmail &&
+      request.auth?.token.email_verified !== true
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "Verify your account email before linking or changing your email address."
+      );
+    }
+
     const targetNin = data.ninNumber !== undefined ? normalizeIdentifier("nin", data.ninNumber) : (current.ninNumber ?? "");
     const targetBvn = data.bvn !== undefined ? normalizeIdentifier("bvn", data.bvn) : (current.bvn ?? "");
     const targetPassport = data.passportNumber !== undefined ? normalizeIdentifier("passport", data.passportNumber) : (current.passportNumber ?? "");
@@ -640,16 +724,22 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     if (targetPassport) newIdentifiers.push({ type: "passport", value: targetPassport });
     if (current.passportNumber) oldIdentifiers.push({ type: "passport", value: current.passportNumber });
 
+    // Track old KYC ID if previously recorded
+    const prevMappedId = mapIdTypeToIdentifier(
+      (current.idType ?? current.kycData?.idType) as string | undefined,
+      (current.idNumber ?? current.kycData?.idNumber) as string | undefined
+    );
+    if (prevMappedId) {
+      oldIdentifiers.push(prevMappedId);
+    }
+
     // Handle KYC doc number update if present
-    if (data.idNumber && data.idType) {
-      const typeLower = data.idType.toLowerCase();
-      if (typeLower.includes("nin")) {
-        newIdentifiers.push({ type: "nin", value: data.idNumber });
-      } else if (typeLower.includes("passport")) {
-        newIdentifiers.push({ type: "passport", value: data.idNumber });
-      } else if (typeLower.includes("license")) {
-        newIdentifiers.push({ type: "drivers_license", value: data.idNumber });
-      }
+    const nextMappedId = mapIdTypeToIdentifier(
+      data.idType ?? (current.idType as string | undefined),
+      data.idNumber ?? (current.idNumber as string | undefined)
+    );
+    if (nextMappedId) {
+      newIdentifiers.push(nextMappedId);
     }
 
     // Perform atomic verification & reservation
@@ -714,6 +804,7 @@ export interface RegisterVehicleData {
   licensePlate: string;
   color: string;
   documents?: Record<string, string>;
+  documentExpiries?: Record<string, string>;
   tier?: string;
 }
 
@@ -730,12 +821,9 @@ export const registerVehicle = guardedOnCall<RegisterVehicleData>(async (request
   const data = request.data ?? {};
   const driverId = String(data.driverId ?? "").trim() || callerUid;
 
-  // Authorization: Driver registering their own vehicle, or Hub Admin staff
+  // Authorization: Driver registering their own vehicle, or verified Hub Admin staff
   if (driverId !== callerUid) {
-    const staffDoc = await db().collection("hub_staff").doc(request.auth.token.email || callerUid).get();
-    if (!staffDoc.exists) {
-      throw new HttpsError("permission-denied", "You can only register vehicles under your own driver account.");
-    }
+    await assertHubStaffOrAdmin(request.auth);
   }
 
   await requireAccountActive(driverId, "driver");
@@ -790,6 +878,7 @@ export const registerVehicle = guardedOnCall<RegisterVehicleData>(async (request
       lifecycleStatus: "ACTIVE",
       isActiveSelected: false,
       documents: data.documents ?? {},
+      documentExpiries: data.documentExpiries ?? {},
       createdAt: now,
       updatedAt: now,
     });
@@ -814,6 +903,621 @@ export const registerVehicle = guardedOnCall<RegisterVehicleData>(async (request
     message: "Vehicle registered successfully and submitted for hub verification.",
   };
 });
+
+export interface ResubmitVehicleData extends RegisterVehicleData {
+  vehicleId: string;
+}
+
+/**
+ * Callable: resubmitVehicle
+ * Atomically enforces plate-number uniqueness (releasing the vehicle's old
+ * plate if edited) and moves a rejected/edited vehicle back to PENDING status.
+ */
+export const resubmitVehicle = guardedOnCall<ResubmitVehicleData>(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication required to resubmit vehicle.");
+  }
+
+  const callerUid = request.auth.uid;
+  const data = request.data ?? ({} as ResubmitVehicleData);
+  const driverId = String(data.driverId ?? "").trim() || callerUid;
+  const vehicleId = String(data.vehicleId ?? "").trim();
+
+  if (!vehicleId) {
+    throw new HttpsError("invalid-argument", "vehicleId is required.");
+  }
+
+  if (driverId !== callerUid) {
+    await assertHubStaffOrAdmin(request.auth);
+  }
+
+  await requireAccountActive(driverId, "driver");
+
+  const category = String(data.category ?? "car").toLowerCase();
+  const rawPlate = String(data.licensePlate ?? "").trim();
+  const normPlate = normalizeIdentifier("plate_number", rawPlate);
+
+  if (category !== "bicycle" && !normPlate) {
+    throw new HttpsError("invalid-argument", "License plate number is required for motorized vehicles.");
+  }
+
+  const driverRef = db().collection("drivers").doc(driverId);
+  const vRef = driverRef.collection("vehicles").doc(vehicleId);
+
+  await db().runTransaction(async (tx) => {
+    const vSnap = await tx.get(vRef);
+    if (!vSnap.exists) {
+      throw new HttpsError("not-found", "Vehicle not found.");
+    }
+    const oldData = vSnap.data() ?? {};
+    const oldPlate = normalizeIdentifier(
+      "plate_number",
+      String(oldData.licensePlate ?? oldData.plateNumber ?? "")
+    );
+
+    const identifiers: IdentifierEntry[] = [];
+    const oldIdentifiers: IdentifierEntry[] = [];
+    if (normPlate) {
+      identifiers.push({ type: "plate_number", value: normPlate, entityId: vehicleId });
+    }
+    if (oldPlate) {
+      oldIdentifiers.push({ type: "plate_number", value: oldPlate, entityId: vehicleId });
+    }
+
+    await assertAndReserveIdentifiersTx({
+      tx,
+      ownerUid: driverId,
+      ownerCollection: "vehicles",
+      entityId: vehicleId,
+      identifiers,
+      oldIdentifiers,
+    });
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    tx.set(
+      vRef,
+      {
+        id: vehicleId,
+        driverId,
+        category,
+        make: data.make ?? oldData.make ?? "",
+        model: data.model ?? oldData.model ?? "",
+        year: data.year ?? oldData.year ?? new Date().getFullYear(),
+        licensePlate: normPlate,
+        color: data.color ?? oldData.color ?? "",
+        tier: data.tier ?? oldData.tier ?? null,
+        verificationStatus: "PENDING",
+        isVerified: false,
+        status: "pending",
+        rejectionReason: admin.firestore.FieldValue.delete(),
+        documents: data.documents ?? oldData.documents ?? {},
+        documentExpiries: data.documentExpiries ?? oldData.documentExpiries ?? {},
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    tx.set(
+      driverRef,
+      {
+        vehicleStatus: "pending_verification",
+        isPendingReview: true,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  });
+
+  return {
+    success: true,
+    driverId,
+    vehicleId,
+    licensePlate: normPlate,
+    message: "Vehicle resubmitted successfully for verification.",
+  };
+});
+
+const ACTIVE_TRIP_STATUSES_FOR_RELEASE = [
+  "SEARCHING_DRIVER",
+  "WAITING_FOR_ACCEPTANCE",
+  "MARKETPLACE_OPEN",
+  "MARKETPLACE_LIST",
+  "DRIVER_ACCEPTED",
+  "DRIVER_ARRIVING",
+  "DRIVER_ARRIVED",
+  "IN_PROGRESS",
+];
+
+/**
+ * Callable: releaseIdentifier
+ * Allows ONLY the verified, recently-authenticated current owner to explicitly
+ * release/unlink an identifier (phone, email, government ID, or vehicle plate)
+ * so another account may subsequently register it.
+ */
+export const releaseIdentifier = guardedOnCall<{
+  type: IdentifierType;
+  value: string;
+}>(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = request.auth.uid;
+  await requireAccountActive(uid);
+
+  const authTimeSec = Number(request.auth.token.auth_time ?? 0);
+  const ageSec = Date.now() / 1000 - authTimeSec;
+  if (!Number.isFinite(ageSec) || ageSec < 0 || ageSec > 15 * 60) {
+    throw new HttpsError(
+      "unauthenticated",
+      "Please sign in again recently before releasing a verified identifier."
+    );
+  }
+
+  const rawType = String(request.data?.type ?? "").trim() as IdentifierType;
+  const rawValue = String(request.data?.value ?? "").trim();
+  const validTypes: IdentifierType[] = [
+    "phone",
+    "email",
+    "nin",
+    "bvn",
+    "passport",
+    "plate_number",
+    "drivers_license",
+    "voters_card",
+    "government_id",
+  ];
+  if (!validTypes.includes(rawType) || !rawValue) {
+    throw new HttpsError("invalid-argument", "Valid identifier type and value are required.");
+  }
+
+  const normalized = normalizeIdentifier(rawType, rawValue);
+  if (!normalized) {
+    throw new HttpsError("invalid-argument", "Valid identifier value is required.");
+  }
+
+  // Prevent releasing the email/phone still pinned on the caller's active Firebase Auth token.
+  if (rawType === "email") {
+    const authEmail = String(request.auth.token.email ?? "").trim();
+    if (authEmail && normalizeIdentifier("email", authEmail) === normalized) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Unlink or change your primary sign-in email before releasing it."
+      );
+    }
+  } else if (rawType === "phone") {
+    const authPhone = String(request.auth.token.phone_number ?? "").trim();
+    if (authPhone && normalizeIdentifier("phone", authPhone) === normalized) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Unlink or change your primary sign-in phone number before releasing it."
+      );
+    }
+  } else if (rawType === "plate_number") {
+    const activeTrips = await db()
+      .collection("trips")
+      .where("driver.driverId", "==", uid)
+      .where("status", "in", ACTIVE_TRIP_STATUSES_FOR_RELEASE)
+      .limit(1)
+      .get();
+    if (!activeTrips.empty) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Cannot release a vehicle plate while you have an active trip in progress."
+      );
+    }
+  }
+
+  const hash = hashIdentifier(rawType, normalized);
+  const idRef = db().collection("unique_identifiers").doc(hash);
+
+  await db().runTransaction(async (tx) => {
+    const idSnap = await tx.get(idRef);
+    if (!idSnap.exists) {
+      throw new HttpsError("not-found", "Identifier binding was not found.");
+    }
+    const idData = idSnap.data() ?? {};
+    if (String(idData.ownerUid ?? "") !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the current owner can release or unlink this identifier."
+      );
+    }
+
+    const entityId = String(idData.entityId ?? "").trim();
+    const userRef = db().collection("users").doc(uid);
+    const driverRef = db().collection("drivers").doc(uid);
+    const [userSnap, driverSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(driverRef),
+    ]);
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    if (rawType === "plate_number" && entityId) {
+      const vehicleRef = driverRef.collection("vehicles").doc(entityId);
+      const vehicleSnap = await tx.get(vehicleRef);
+      if (vehicleSnap.exists) {
+        const vData = vehicleSnap.data() ?? {};
+        if (vData.isActiveSelected === true && driverSnap.data()?.isOnline === true) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Go offline or switch your active vehicle before releasing its plate."
+          );
+        }
+        tx.delete(vehicleRef);
+      }
+    }
+
+    const fieldClear: Record<string, unknown> = { updatedAt: now };
+    if (rawType === "phone") {
+      fieldClear.phoneNumber = admin.firestore.FieldValue.delete();
+      fieldClear.phoneNumberE164 = admin.firestore.FieldValue.delete();
+      fieldClear.phone = admin.firestore.FieldValue.delete();
+    } else if (rawType === "email") {
+      fieldClear.email = admin.firestore.FieldValue.delete();
+      fieldClear.normalizedEmail = admin.firestore.FieldValue.delete();
+    } else if (rawType === "nin") {
+      fieldClear.ninNumber = admin.firestore.FieldValue.delete();
+      fieldClear.idNumber = admin.firestore.FieldValue.delete();
+    } else if (rawType === "bvn") {
+      fieldClear.bvn = admin.firestore.FieldValue.delete();
+    } else if (rawType === "passport") {
+      fieldClear.passportNumber = admin.firestore.FieldValue.delete();
+      fieldClear.idNumber = admin.firestore.FieldValue.delete();
+    } else if (
+      rawType === "drivers_license" ||
+      rawType === "voters_card" ||
+      rawType === "government_id"
+    ) {
+      fieldClear.idNumber = admin.firestore.FieldValue.delete();
+      fieldClear.idType = admin.firestore.FieldValue.delete();
+    }
+
+    if (userSnap.exists) {
+      tx.update(userRef, fieldClear);
+    }
+    if (driverSnap.exists) {
+      tx.update(driverRef, fieldClear);
+    }
+
+    tx.delete(idRef);
+  });
+
+  return {
+    success: true,
+    type: rawType,
+    message: "Identifier unlinked and released successfully.",
+  };
+});
+
+/**
+ * Callable: releaseVehicle
+ * Allows a driver (when offline with no active trips) to remove an unused vehicle
+ * and release its license plate reservation in `unique_identifiers`.
+ */
+export const releaseVehicle = guardedOnCall<{ vehicleId: string }>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const uid = request.auth.uid;
+    await requireAccountActive(uid, "driver");
+
+    const vehicleId = String(request.data?.vehicleId ?? "").trim();
+    if (!vehicleId) {
+      throw new HttpsError("invalid-argument", "vehicleId is required.");
+    }
+
+    const activeTrips = await db()
+      .collection("trips")
+      .where("driver.driverId", "==", uid)
+      .where("status", "in", ACTIVE_TRIP_STATUSES_FOR_RELEASE)
+      .limit(1)
+      .get();
+    if (!activeTrips.empty) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Complete or cancel your active trip before removing a vehicle."
+      );
+    }
+
+    const driverRef = db().collection("drivers").doc(uid);
+    const vehicleRef = driverRef.collection("vehicles").doc(vehicleId);
+
+    await db().runTransaction(async (tx) => {
+      const [driverSnap, vehicleSnap] = await Promise.all([
+        tx.get(driverRef),
+        tx.get(vehicleRef),
+      ]);
+      if (!vehicleSnap.exists) {
+        throw new HttpsError("not-found", "Vehicle was not found.");
+      }
+      const vData = vehicleSnap.data() ?? {};
+      if (String(vData.driverId ?? uid) !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "You can only remove vehicles owned by your account."
+        );
+      }
+      if (vData.isActiveSelected === true && driverSnap.data()?.isOnline === true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Go offline before removing your currently active vehicle."
+        );
+      }
+
+      const rawPlate = String(vData.licensePlate ?? "").trim();
+      if (rawPlate) {
+        const normPlate = normalizeIdentifier("plate_number", rawPlate);
+        if (normPlate) {
+          const plateRef = db()
+            .collection("unique_identifiers")
+            .doc(hashIdentifier("plate_number", normPlate));
+          const plateSnap = await tx.get(plateRef);
+          if (plateSnap.exists && String(plateSnap.data()?.ownerUid ?? "") === uid) {
+            tx.delete(plateRef);
+          }
+        }
+      }
+
+      tx.delete(vehicleRef);
+      if (driverSnap.exists && driverSnap.data()?.activeVehicleId === vehicleId) {
+        tx.update(driverRef, {
+          activeVehicleId: admin.firestore.FieldValue.delete(),
+          activePlateNumber: admin.firestore.FieldValue.delete(),
+          activeVehicleCategory: admin.firestore.FieldValue.delete(),
+          activeVehicleTier: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    return {
+      success: true,
+      vehicleId,
+      message: "Vehicle removed and license plate released.",
+    };
+  }
+);
+
+export interface SubmitDriverOnboardingData {
+  driverId?: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  dateOfBirth: string;
+  gender: string;
+  country: string;
+  stateOrRegion?: string | null;
+  homeAddress: string;
+  latitude: number;
+  longitude: number;
+  idType: string;
+  idNumber: string;
+  idExpiryDate?: string | null;
+  idFrontUrl: string;
+  idBackUrl: string;
+  selfieUrl: string;
+  kinName: string;
+  kinRelationship: string;
+  kinPhone: string;
+  kinAddress?: string;
+}
+
+/**
+ * Callable: submitDriverOnboarding
+ * Atomically enforces uniqueness on phone + government ID (NIN, BVN, Passport,
+ * Driver's License, Voter's Card) before saving driver onboarding KYC.
+ */
+export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const uid = request.auth.uid;
+    const data = request.data ?? ({} as SubmitDriverOnboardingData);
+    const driverId = String(data.driverId ?? "").trim() || uid;
+    if (driverId !== uid) {
+      throw new HttpsError("permission-denied", "Cannot submit onboarding for another driver.");
+    }
+    await requireAccountActive(driverId, "driver");
+
+    const normPhone = normalizeIdentifier("phone", String(data.phone ?? ""));
+    const idEntry = mapIdTypeToIdentifier(data.idType, data.idNumber);
+    if (!normPhone) {
+      throw new HttpsError("invalid-argument", "Phone number is required.");
+    }
+    if (!idEntry) {
+      throw new HttpsError("invalid-argument", "Government ID type and number are required.");
+    }
+
+    const identifiers: IdentifierEntry[] = [
+      { type: "phone", value: normPhone },
+      idEntry,
+    ];
+
+    const driverRef = db().collection("drivers").doc(driverId);
+
+    await db().runTransaction(async (tx) => {
+      const driverSnap = await tx.get(driverRef);
+      const old = driverSnap.exists ? driverSnap.data() ?? {} : {};
+      const oldIdentifiers: IdentifierEntry[] = [];
+      const oldPhone = String(old.phoneNumber ?? old.phone ?? "").trim();
+      if (oldPhone) oldIdentifiers.push({ type: "phone", value: oldPhone });
+      const oldId = mapIdTypeToIdentifier(old.idType as string, old.idNumber as string);
+      if (oldId) oldIdentifiers.push(oldId);
+
+      await assertAndReserveIdentifiersTx({
+        tx,
+        ownerUid: driverId,
+        ownerCollection: "drivers",
+        identifiers,
+        oldIdentifiers,
+      });
+
+      const firstName = String(data.firstName ?? "").trim();
+      const lastName = String(data.lastName ?? "").trim();
+      const fullName = `${firstName} ${lastName}`.trim();
+      const nowIso = new Date().toISOString();
+      const idTypeStr = String(data.idType ?? "").trim();
+      const isLicense = idTypeStr.toLowerCase().includes("license");
+
+      tx.set(
+        driverRef,
+        {
+          driverId,
+          fullName,
+          firstName,
+          lastName,
+          phoneNumber: normPhone,
+          phoneNumberE164: normPhone,
+          dateOfBirth: data.dateOfBirth,
+          gender: data.gender,
+          country: data.country,
+          stateOrRegion: data.stateOrRegion ?? null,
+          homeAddress: data.homeAddress,
+          address: data.homeAddress,
+          latitude: data.latitude,
+          longitude: data.longitude,
+          idType: idTypeStr,
+          idNumber: String(data.idNumber ?? "").trim(),
+          ...(data.idExpiryDate
+            ? {
+                idExpiryDate: data.idExpiryDate,
+                ...(isLicense ? { licenseExpiry: data.idExpiryDate } : {}),
+              }
+            : {}),
+          idFrontUrl: data.idFrontUrl,
+          idBackUrl: data.idBackUrl,
+          selfieUrl: data.selfieUrl,
+          emergencyContact: {
+            name: data.kinName,
+            relationship: data.kinRelationship,
+            phone: normalizeIdentifier("phone", data.kinPhone),
+            address: data.kinAddress ?? "",
+          },
+          profileStatus: "pending_verification",
+          verificationStatus: "pending",
+          isPendingReview: true,
+          isProfileVerified: false,
+          isVehicleVerified: false,
+          canGoOnline: false,
+          isActive: false,
+          onboardingStep2CompletedAt: nowIso,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    });
+
+    return { success: true };
+  }
+);
+
+export interface SubmitCustomerKycData {
+  userId?: string;
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  gender: string;
+  address: string;
+  proofOfAddressUrl?: string;
+  occupation: string;
+  orgName: string;
+  orgAddress: string;
+  idType: string;
+  idNumber: string;
+  idFrontUrl?: string;
+  idBackUrl?: string;
+  selfieUrl: string;
+}
+
+/**
+ * Callable: submitCustomerKyc
+ * Atomically verifies government ID uniqueness across accounts and persists
+ * customer KYC to `users/{uid}` in `pending_review` state.
+ */
+export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const uid = request.auth.uid;
+    const data = request.data ?? ({} as SubmitCustomerKycData);
+    const userId = String(data.userId ?? "").trim() || uid;
+    if (userId !== uid) {
+      throw new HttpsError("permission-denied", "Cannot submit KYC for another user.");
+    }
+    await requireAccountActive(userId, "customer");
+
+    const idEntry = mapIdTypeToIdentifier(data.idType, data.idNumber);
+    if (!idEntry) {
+      throw new HttpsError("invalid-argument", "Government ID type and number are required.");
+    }
+
+    const userRef = db().collection("users").doc(userId);
+
+    await db().runTransaction(async (tx) => {
+      const userSnap = await tx.get(userRef);
+      const old = userSnap.exists ? userSnap.data() ?? {} : {};
+      const oldKyc = (old.kycData && typeof old.kycData === "object"
+        ? old.kycData
+        : {}) as Record<string, unknown>;
+      const oldIdentifiers: IdentifierEntry[] = [];
+      const oldId = mapIdTypeToIdentifier(
+        (oldKyc.idType ?? old.idType) as string,
+        (oldKyc.idNumber ?? old.idNumber) as string
+      );
+      if (oldId) oldIdentifiers.push(oldId);
+
+      await assertAndReserveIdentifiersTx({
+        tx,
+        ownerUid: userId,
+        ownerCollection: "users",
+        identifiers: [idEntry],
+        oldIdentifiers,
+      });
+
+      const firstName = String(data.firstName ?? "").trim();
+      const lastName = String(data.lastName ?? "").trim();
+      const fullName = `${firstName} ${lastName}`.trim();
+
+      tx.set(
+        userRef,
+        {
+          firstName,
+          lastName,
+          fullName,
+          verificationStatus: "pending_review",
+          customerVerificationStatus: "pending_review",
+          isVerifiedCustomer: false,
+          kycRejectionReason: "",
+          kycData: {
+            firstName,
+            lastName,
+            fullName,
+            dateOfBirth: data.dateOfBirth,
+            gender: data.gender,
+            residentialAddress: data.address,
+            proofOfAddressUrl: data.proofOfAddressUrl ?? "",
+            occupation: data.occupation,
+            orgName: data.orgName,
+            orgAddress: data.orgAddress,
+            idType: data.idType,
+            idNumber: String(data.idNumber ?? "").trim(),
+            idFrontUrl: data.idFrontUrl ?? "",
+            idBackUrl: data.idBackUrl ?? "",
+            selfieUrl: data.selfieUrl,
+          },
+          submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+          kycSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    });
+
+    return { success: true };
+  }
+);
 
 // ── 7. Callable: resolveUnifiedAccount ──────────────────────────────────────
 

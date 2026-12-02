@@ -5,6 +5,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/hub_sequential_id_text.dart';
 
 /// Customer Directory & Emergency Lookup Console for Sese Hub.
 ///
@@ -115,7 +116,12 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
     String customerId,
     Map<String, dynamic> data,
   ) {
-    final fullName = (data['fullName'] ?? data['name'] ?? 'Customer $customerId').toString();
+    final fullName = (data['fullName'] ??
+            data['name'] ??
+            ((data['sequentialId'] ?? '').toString().isNotEmpty
+                ? 'Customer ${data['sequentialId']}'
+                : 'Customer (Pending ID)'))
+        .toString();
     final phone = (data['phoneNumber'] ?? data['phoneNumberE164'] ?? data['phone'] ?? 'N/A').toString();
     final email = (data['email'] ?? 'N/A').toString();
     final photoUrl = (data['photoUrl'] ?? data['photoURL'] ?? '').toString();
@@ -193,24 +199,39 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                         const SizedBox(height: 4),
                         Row(
                           children: [
-                            Text(
-                              'UID: ${customerId.length > 10 ? customerId.substring(0, 10) : customerId}...',
+                            HubSequentialIdText(
+                              collection: 'users',
+                              docId: customerId,
+                              knownSequentialId: data['sequentialId']?.toString(),
+                              prefix: 'Customer ID: ',
                               style: TextStyle(
-                                fontSize: 11,
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).colorScheme.primary,
                               ),
+                              firestore: _db,
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.copy, size: 14),
-                              visualDensity: VisualDensity.compact,
-                              tooltip: 'Copy UID',
-                              onPressed: () {
-                                Clipboard.setData(ClipboardData(text: customerId));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Customer UID copied to clipboard')),
-                                );
-                              },
-                            ),
+                            if ((data['sequentialId'] ?? '')
+                                .toString()
+                                .trim()
+                                .isNotEmpty)
+                              IconButton(
+                                icon: const Icon(Icons.copy, size: 14),
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Copy Customer ID',
+                                onPressed: () {
+                                  final seqId =
+                                      data['sequentialId'].toString().trim();
+                                  Clipboard.setData(ClipboardData(text: seqId));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Customer ID ($seqId) copied to clipboard',
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -729,7 +750,12 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                     final doc = filtered[index];
                     final data = doc.data();
                     final customerId = doc.id;
-                    final name = (data['fullName'] ?? data['name'] ?? 'Customer $customerId').toString();
+                    final name = (data['fullName'] ??
+                            data['name'] ??
+                            ((data['sequentialId'] ?? '').toString().isNotEmpty
+                                ? 'Customer ${data['sequentialId']}'
+                                : 'Customer (Pending ID)'))
+                        .toString();
                     final phone = (data['phoneNumber'] ?? data['phoneNumberE164'] ?? 'N/A').toString();
                     final email = (data['email'] ?? 'N/A').toString();
                     final photoUrl = (data['photoUrl'] ?? data['photoURL'] ?? '').toString();

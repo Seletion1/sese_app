@@ -3,6 +3,7 @@ import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { guardedOnCall } from "./accountGuard";
 import { isPlatformOwnerEmail } from "./hubBootstrap";
 import { _assignSequentialId } from "./sequentialIds";
+import { isDriverCompliancePaused } from "./documentCompliance";
 
 const db = () => admin.firestore();
 
@@ -106,6 +107,16 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
       } catch (seqErr) {
         console.warn(`[goOnline] On-demand sequential ID assignment warning for driver ${uid}:`, seqErr);
       }
+    }
+
+    // Expired-document pause gate (automatically clears when renewed or Hub override active)
+    const compliance = await isDriverCompliancePaused(uid, profile as Record<string, unknown>);
+    if (compliance.paused) {
+      throw new HttpsError(
+        "failed-precondition",
+        compliance.reason ||
+          "New orders are paused because one or more required documents expired. Upload replacements to resume."
+      );
     }
   } catch (e) {
     if (e instanceof HttpsError) throw e;

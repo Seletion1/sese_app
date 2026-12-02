@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sese_core/sese_core.dart';
 
+import '../../core/services/user_session_state_service.dart';
+
 /// Secure Account Deletion Dialog with Active Trip & Security Guardrails.
 ///
 /// Guardrails checked in Firestore:
@@ -157,7 +159,10 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
         password: _isGoogleUser ? null : _passwordController.text.trim(),
       );
 
-      // 3. Wipe local cached preferences
+      // 3. Wipe all user-scoped session caches and local preferences.
+      await UserSessionStateService.instance.clearAllOnSignOut(
+        userId: widget.user.uid,
+      );
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.clear();

@@ -125,7 +125,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized. Please restart the app.',
+        message: 'App services are still initializing. Please try again in a moment.',
       );
     }
     final trimmedEmail = email.trim();
@@ -484,7 +484,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized. Please restart the app.',
+        message: 'App services are still initializing. Please try again in a moment.',
       );
     }
     final userCredential = await auth.signInWithEmailAndPassword(
@@ -679,7 +679,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null || firestore == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized. Please restart the app.',
+        message: 'App services are still initializing. Please try again in a moment.',
       );
     }
 
@@ -712,9 +712,8 @@ class FirebaseAuthRepository implements AuthRepository {
           if (signInErr.code == 'wrong-password' ||
               signInErr.code == 'invalid-credential') {
             throw fb.FirebaseAuthException(
-              code: 'email-already-in-use',
-              message:
-                  'An account with this email already exists. Please sign in with your password or continue with Google.',
+              code: 'already-exists',
+              message: IdentifierAvailabilityResult.genericConflictMessage,
             );
           }
           rethrow;
@@ -768,6 +767,49 @@ class FirebaseAuthRepository implements AuthRepository {
 
     final now = DateTime.now();
     final isDriver = role == UserRole.driver;
+
+    // Atomically enforce normalized email + phone uniqueness on the server
+    // before committing any profile document. Roll back newly created Auth user
+    // if a duplicate identifier conflict occurs.
+    if (fullName.trim().isNotEmpty &&
+        (phoneNumber.trim().isNotEmpty || trimmedEmail.isNotEmpty)) {
+      try {
+        await FirebaseFunctions.instance
+            .httpsCallable('registerUser')
+            .call<Map<String, dynamic>>({
+          'fullName': fullName.trim(),
+          'phoneNumber': phoneNumber.trim(),
+          'email': trimmedEmail,
+          'role': isDriver ? 'driver' : 'customer',
+          'reserveOnly': true,
+        });
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'already-exists') {
+          if (!recoveredExistingAuth) {
+            try {
+              await firebaseUser.delete();
+            } catch (_) {}
+            try {
+              await auth.signOut();
+            } catch (_) {}
+          }
+          throw fb.FirebaseAuthException(
+            code: 'already-exists',
+            message: IdentifierAvailabilityResult.genericConflictMessage,
+          );
+        }
+        // Only surface availability conflict or invalid args cleanly; other
+        // transient channel issues shouldn't leak backend details.
+        if (e.code == 'invalid-argument') {
+          throw fb.FirebaseAuthException(
+            code: 'invalid-argument',
+            message: e.message ?? 'Invalid registration details.',
+          );
+        }
+      } catch (e) {
+        if (e is fb.FirebaseAuthException) rethrow;
+      }
+    }
 
     final appUser = AppUser(
       uid: firebaseUser.uid,
@@ -873,7 +915,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized. Please restart the app.',
+        message: 'App services are still initializing. Please try again in a moment.',
       );
     }
     // Non-nullable local: inferred from the checked value, so every use
@@ -993,7 +1035,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized.',
+        message: 'App services are unavailable right now. Please try again.',
       );
     }
     await auth.verifyPhoneNumber(
@@ -1027,7 +1069,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized.',
+        message: 'App services are unavailable right now. Please try again.',
       );
     }
     final credential = fb.PhoneAuthProvider.credential(
@@ -1050,7 +1092,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (auth == null) {
       throw fb.FirebaseAuthException(
         code: 'firebase-uninitialized',
-        message: 'Firebase is not initialized. Please restart the app.',
+        message: 'App services are still initializing. Please try again in a moment.',
       );
     }
     final trimmedEmail = email.trim();

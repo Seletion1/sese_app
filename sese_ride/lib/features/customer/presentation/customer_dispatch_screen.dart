@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sese_core/sese_core.dart';
 
+import '../../../core/services/user_session_state_service.dart';
 import '../../../widgets/map_provider.dart';
 import '../models/fare_models.dart';
 import '../services/fare_service.dart';
@@ -216,8 +217,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   // via one Details call and persist here on selection.
   final RecentLocationsRepository _recents = RecentLocationsRepository();
 
-  // Route preview — points + distance/duration from Google Directions or OSRM.
+  // Route preview — points + distance/duration from Google Directions / Mapbox / OSRM.
   List<LatLng> _routePoints = [];
+  bool _routeIsFallback = false;
   bool _fetchingRoute = false;
   int _routeDistanceM = 0;
   int _routeDurationS = 0;
@@ -233,6 +235,13 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   String? _gpsPickupAddress;
   LatLng? _gpsDropoffFix;
   String? _gpsDropoffAddress;
+
+  // Monotonic request-sequence counters guard against out-of-order async
+  // reverse-geocode responses overwriting a newer coordinate or user edit.
+  int _pickupGeocodeSeq = 0;
+  int _dropoffGeocodeSeq = 0;
+  VoidCallback? _mapConfigListener;
+  StreamSubscription<void>? _networkReconnectSub;
 
   // ── Sticky preview pair (no map teardown on toggle) ─────────────────────
   // Last pair with both ends known. The route preview stays mounted on this
@@ -512,6 +521,18 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     // pumpAndSettle from settling.
     assert(!kReleaseMode || SeseUniversalMap.debugTileProviderOverride == null, 'FATAL: debugTileProviderOverride active in release build');
     if (SeseUniversalMap.debugTileProviderOverride == null) {
+      _mapConfigListener = () {
+        if (!mounted) return;
+        _retryRawSlotGeocodesIfNeeded();
+      };
+      MapConfigController.instance.configNotifier.addListener(_mapConfigListener!);
+      _networkReconnectSub =
+          NetworkStatusService.instance.onReconnected.listen((_) {
+        if (mounted) {
+          _retryRawSlotGeocodesIfNeeded();
+        }
+      });
+
       // ignore: discarded_futures
       RemoteKeysService().fetchRemoteKeys().then((cfg) {
         if (mounted) {
@@ -536,6 +557,14 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     // When either address is pre-seeded, focus the mode-appropriate field
     // once the first frame is laid out (pickup for Receive, drop-off
     // otherwise). GPS flows focus via their own delayed call below.
+    if (widget.user != null && widget.user!.uid.isNotEmpty) {
+      unawaited(
+        UserSessionStateService.instance.saveRoute(
+          widget.user!.uid,
+          'dispatch',
+        ),
+      );
+    }
     if (widget.initialPickupAddress != null ||
         widget.initialDropoffAddress != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -562,7 +591,15 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
 
   @override
   void dispose() {
+    if (widget.user != null && widget.user!.uid.isNotEmpty) {
+      unawaited(UserSessionStateService.instance.clearRoute(widget.user!.uid));
+    }
     _seseCreditsSub?.cancel();
+    if (_mapConfigListener != null) {
+      MapConfigController.instance.configNotifier
+          .removeListener(_mapConfigListener!);
+    }
+    _networkReconnectSub?.cancel();
     _pickupController.dispose();
     _dropoffController.dispose();
     _pickupFocusNode.dispose();
@@ -583,67 +620,164 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   // `_dropoffLatLng`). They are never written to persistent local storage
   // unencrypted (no SharedPreferences / Hive / file caching of LatLng).
 
-  /// Immediate GPS detection on launch for Send Item / Ride: checks service
-  /// + runtime permission (via [LocationService], backed by geolocator),
-  /// fetches a high-accuracy single fix, reverse-geocodes into the Pickup
-  /// field, and pans the map view to the user position. Gracefully
-  /// falls back to a manual-entry hint when service is off or permission is
-  /// denied. Receive Item never calls this — GPS fills Drop-off instead
-  /// (see [_initDropoffLocation]).
-  Future<void> _initPickupLocation() async {
-    setState(() => _pickupGeocoding = true);
+  void _retryRawSlotGeocodesIfNeeded() {
+    if (_pickupLatLng != null &&
+        !_pickupGeocoding &&
+        LocationService.isRawCoordinateString(_pickupController.text) &&
+        !_pickupFocusNode.hasFocus) {
+      unawaited(_reverseGeocodeSlot(
+        isPickup: true,
+        latLng: _pickupLatLng!,
+        seq: ++_pickupGeocodeSeq,
+        autoFocusAfter: false,
+      ));
+    }
+    if (_dropoffLatLng != null &&
+        !_dropoffGeocoding &&
+        LocationService.isRawCoordinateString(_dropoffController.text) &&
+        !_dropoffFocusNode.hasFocus) {
+      unawaited(_reverseGeocodeSlot(
+        isPickup: false,
+        latLng: _dropoffLatLng!,
+        seq: ++_dropoffGeocodeSeq,
+        autoFocusAfter: false,
+      ));
+    }
+  }
+
+  /// Immediate GPS detection on launch (or recenter tap) for Send Item / Ride.
+  Future<void> _initPickupLocation({bool forceRefresh = false}) =>
+      _initSlotLocation(isPickup: true, forceRefresh: forceRefresh);
+
+  /// Immediate GPS detection on launch for Receive Item (fills Drop-off).
+  Future<void> _initDropoffLocation({bool forceRefresh = false}) =>
+      _initSlotLocation(isPickup: false, forceRefresh: forceRefresh);
+
+  Future<void> _initSlotLocation({
+    required bool isPickup,
+    bool forceRefresh = false,
+  }) async {
+    final seq = isPickup ? ++_pickupGeocodeSeq : ++_dropoffGeocodeSeq;
+    final inTest = SeseUniversalMap.debugTileProviderOverride != null;
+    if (forceRefresh &&
+        LocationService.isRawCoordinateString(
+          isPickup ? _pickupController.text : _dropoffController.text,
+        )) {
+      LocationService.clearReverseGeocodeCache();
+    }
+
+    setState(() {
+      if (isPickup) {
+        _pickupGeocoding = true;
+      } else {
+        _dropoffGeocoding = true;
+      }
+    });
+
     try {
-      // When opening booking without a fixed pre-selected initialPickupAddress,
-      // resolve default pickup location using actual live GPS coordinates.
-      LatLng? latLng;
-      if (widget.initialPickupAddress == null) {
-        latLng = await LocationService.getCurrentLatLng() ??
-            LocationService.lastKnownPosition ??
-            widget.initialPickupLatLng;
+      LatLng? fastSeed;
+      if (isPickup) {
+        fastSeed = widget.initialPickupAddress == null
+            ? (widget.initialPickupLatLng ?? LocationService.lastKnownPosition)
+            : widget.initialPickupLatLng;
       } else {
-        latLng = widget.initialPickupLatLng ??
-            await LocationService.getCurrentLatLng();
+        fastSeed = widget.initialDropoffLatLng ??
+            (widget.initialPickupAddress == null
+                ? widget.initialPickupLatLng
+                : null) ??
+            LocationService.lastKnownPosition;
       }
 
-      if (latLng != null && latLng.latitude == 6.5244 && latLng.longitude == 3.3792) {
+      // Discard unrefined Lagos Island static fallback seed once a real fix exists.
+      if (fastSeed != null &&
+          fastSeed.latitude == 6.5244 &&
+          fastSeed.longitude == 3.3792) {
         final live = await LocationService.getCurrentLatLng();
-        if (live != null) latLng = live;
+        if (!mounted || seq != (isPickup ? _pickupGeocodeSeq : _dropoffGeocodeSeq)) {
+          return;
+        }
+        if (live != null) fastSeed = live;
       }
 
-      if (!mounted) return;
-
-      if (latLng != null) {
-        _pickupLatLng = latLng;
-        final address = await LocationService.reverseGeocode(
-          latLng.latitude,
-          latLng.longitude,
-        );
-        if (!mounted) return;
-        // Cache the raw device fix for the tab-switch fast path (always the
-        // device position even if the user edits the field afterwards).
-        _gpsPickupFix = latLng;
-        _gpsPickupAddress = address;
-        // Lock BEFORE setting text — the pickup controller listener fires
-        // synchronously on assignment and must see the address as already
-        // resolved, or it would clear _pickupLatLng and start an autocomplete
-        // fetch for the GPS-derived string.
-        _resolvedPickupQuery = address;
-        _pickupController.text = address;
-        // Pan / fit the map immediately on the auto-detected position.
+      if (fastSeed != null && !forceRefresh) {
+        if (isPickup) {
+          _pickupLatLng = fastSeed;
+        } else {
+          _dropoffLatLng = fastSeed;
+        }
         _updateMapBoundsAndRoute();
+
+        // Populate synchronously if LocationService pre-warming already cached it.
+        final cachedAddr = LocationService.peekCachedAddress(
+          fastSeed.latitude,
+          fastSeed.longitude,
+        );
+        if (cachedAddr != null) {
+          _applySlotResolvedAddress(
+            isPickup: isPickup,
+            latLng: fastSeed,
+            address: cachedAddr,
+          );
+          if (!inTest) {
+            // Silently refine GPS position in background in case user moved >20m.
+            unawaited(_refineLiveSlotPosition(
+              isPickup: isPickup,
+              previousSeed: fastSeed,
+              seq: seq,
+            ));
+          }
+          return;
+        }
+
+        // Fast non-blocking reverse-geocode on the seeded fix while optionally
+        // refining the GPS fix in parallel.
+        if (!inTest) {
+          unawaited(_refineLiveSlotPosition(
+            isPickup: isPickup,
+            previousSeed: fastSeed,
+            seq: seq,
+          ));
+        }
+        await _reverseGeocodeSlot(
+          isPickup: isPickup,
+          latLng: fastSeed,
+          seq: seq,
+          autoFocusAfter: true,
+        );
+        return;
+      }
+
+      // No synchronous seed or user tapped target button: acquire fresh GPS fix.
+      final latLng = await LocationService.getCurrentLatLng() ?? fastSeed;
+      if (!mounted || seq != (isPickup ? _pickupGeocodeSeq : _dropoffGeocodeSeq)) {
+        return;
+      }
+      if (latLng != null) {
+        await _reverseGeocodeSlot(
+          isPickup: isPickup,
+          latLng: latLng,
+          seq: seq,
+          autoFocusAfter: true,
+        );
       } else {
-        // Suppress autocomplete for the placeholder text — it is not a real
-        // query. The guard is cleared the moment the user edits the field.
-        _resolvedPickupQuery = 'Location unavailable — tap to enter';
-        _pickupController.text = 'Location unavailable — tap to enter';
+        if (isPickup) {
+          _resolvedPickupQuery = 'Location unavailable — tap to enter';
+          _pickupController.text = 'Location unavailable — tap to enter';
+        } else {
+          _resolvedDropoffQuery = 'Location unavailable — tap to enter';
+          _dropoffController.text = 'Location unavailable — tap to enter';
+        }
       }
     } finally {
-      if (mounted) {
-        setState(() => _pickupGeocoding = false);
-        // Auto-focus the mode-appropriate field after pickup resolves:
-        // pickup for Receive Item, drop-off otherwise.
-        // Uses addPostFrameCallback (not Future.delayed) so the focus
-        // lands in the same pump cycle and pumpAndSettle can settle cleanly.
+      if (mounted &&
+          seq == (isPickup ? _pickupGeocodeSeq : _dropoffGeocodeSeq)) {
+        setState(() {
+          if (isPickup) {
+            _pickupGeocoding = false;
+          } else {
+            _dropoffGeocoding = false;
+          }
+        });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _focusInitialField();
         });
@@ -651,58 +785,100 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     }
   }
 
-  /// Immediate GPS detection on launch for Receive Item: the user is the
-  /// parcel recipient, so their current fix is the DELIVERY destination and
-  /// goes into the Drop-off field. Pickup stays empty for manual entry and
-  /// receives initial focus so the keyboard is ready to type.
-  ///
-  /// Coordinate source order: explicit `initialDropoffLatLng`, then the
-  /// unclaimed `initialPickupLatLng` position fix passed by the home map
-  /// (same user position — avoids a redundant GPS round-trip), then a live
-  /// platform fix.
-  Future<void> _initDropoffLocation() async {
-    setState(() => _dropoffGeocoding = true);
-    try {
-      final latLng =
-          widget.initialDropoffLatLng ??
-          (widget.initialPickupAddress == null
-              ? widget.initialPickupLatLng
-              : null) ??
-          await LocationService.getCurrentLatLng();
-      if (!mounted) return;
+  Future<void> _refineLiveSlotPosition({
+    required bool isPickup,
+    required LatLng previousSeed,
+    required int seq,
+  }) async {
+    final live = await LocationService.getCurrentLatLng();
+    if (!mounted || live == null) return;
+    final activeSeq = isPickup ? _pickupGeocodeSeq : _dropoffGeocodeSeq;
+    if (seq != activeSeq) return;
+    final focusNode = isPickup ? _pickupFocusNode : _dropoffFocusNode;
+    if (focusNode.hasFocus) return;
 
-      if (latLng != null) {
-        _dropoffLatLng = latLng;
-        final address = await LocationService.reverseGeocode(
-          latLng.latitude,
-          latLng.longitude,
-        );
-        if (!mounted) return;
-        // Cache the raw device fix for the tab-switch fast path (see pickup).
-        _gpsDropoffFix = latLng;
-        _gpsDropoffAddress = address;
-        // Lock the resolved query BEFORE setting text: the controller
-        // listener fires synchronously on set and must see the address as
-        // already resolved, or it would wipe these coordinates.
-        _resolvedDropoffQuery = address;
-        _dropoffController.text = address;
-        // Pan / fit the map immediately on the auto-detected position.
-        _updateMapBoundsAndRoute();
-      } else {
-        // Mirror the pickup pattern: suppress suggestions for placeholder text.
-        _resolvedDropoffQuery = 'Location unavailable — tap to enter';
-        _dropoffController.text = 'Location unavailable — tap to enter';
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _dropoffGeocoding = false);
-        // Pickup is the unknown field in Receive mode — focus it so the
-        // keyboard pops up ready for the pickup address.
-        // Uses addPostFrameCallback (not Future.delayed) so pumpAndSettle settles.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _focusInitialField();
-        });
-      }
+    final movedM = const Distance().as(LengthUnit.Meter, previousSeed, live);
+    if (movedM <= 20.0) return;
+
+    await _reverseGeocodeSlot(
+      isPickup: isPickup,
+      latLng: live,
+      seq: seq,
+      autoFocusAfter: false,
+    );
+  }
+
+  Future<void> _reverseGeocodeSlot({
+    required bool isPickup,
+    required LatLng latLng,
+    required int seq,
+    required bool autoFocusAfter,
+  }) async {
+    if (isPickup) {
+      _pickupLatLng = latLng;
+    } else {
+      _dropoffLatLng = latLng;
+    }
+    final address = await LocationService.reverseGeocode(
+      latLng.latitude,
+      latLng.longitude,
+      allowPublicFallback: SeseUniversalMap.debugTileProviderOverride == null,
+    );
+    if (!mounted) return;
+    final activeSeq = isPickup ? _pickupGeocodeSeq : _dropoffGeocodeSeq;
+    if (seq != activeSeq) return;
+
+    // Do not clobber active manual typing unless field still holds blank/raw/auto text.
+    final currentText =
+        (isPickup ? _pickupController.text : _dropoffController.text).trim();
+    final previousAuto =
+        (isPickup ? _resolvedPickupQuery : _resolvedDropoffQuery)?.trim() ?? '';
+    final userEdited = currentText.isNotEmpty &&
+        currentText != previousAuto &&
+        !LocationService.isRawCoordinateString(currentText);
+    if (userEdited) return;
+
+    _applySlotResolvedAddress(
+      isPickup: isPickup,
+      latLng: latLng,
+      address: address,
+    );
+    if (autoFocusAfter) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusInitialField();
+      });
+    }
+  }
+
+  void _applySlotResolvedAddress({
+    required bool isPickup,
+    required LatLng latLng,
+    required String address,
+  }) {
+    if (isPickup) {
+      _pickupLatLng = latLng;
+      _gpsPickupFix = latLng;
+      _gpsPickupAddress = address;
+      _resolvedPickupQuery = address;
+      _pickupController.text = address;
+      _pickupGeocoding = false;
+    } else {
+      _dropoffLatLng = latLng;
+      _gpsDropoffFix = latLng;
+      _gpsDropoffAddress = address;
+      _resolvedDropoffQuery = address;
+      _dropoffController.text = address;
+      _dropoffGeocoding = false;
+    }
+    if (mounted) {
+      setState(() {});
+    }
+    _updateMapBoundsAndRoute();
+    if (SeseUniversalMap.debugTileProviderOverride == null &&
+        LocationService.isRawCoordinateString(address)) {
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) _retryRawSlotGeocodesIfNeeded();
+      });
     }
   }
 
@@ -1014,10 +1190,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
 
   /// Explicit user selection: populate text & lock lat/lng.
   void _applyResolvedSuggestion(String address, LatLng latLng) {
+    _dropoffGeocodeSeq++;
     _isSelectingSuggestion = true;
     _dropoffController.text = address;
     _dropoffLatLng = latLng;
     _resolvedDropoffQuery = address;
+    _dropoffGeocoding = false;
 
     setState(() {
       _suggestions = [];
@@ -1100,10 +1278,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// Populates the pickup field with a resolved address and coordinates,
   /// then updates the route preview.
   void _applyResolvedPickupSuggestion(String address, LatLng latLng) {
+    _pickupGeocodeSeq++;
     _isSelectingPickupSuggestion = true;
     _resolvedPickupQuery = address; // lock before setText to silence listener
     _pickupController.text = address;
     _pickupLatLng = latLng;
+    _pickupGeocoding = false;
 
     setState(() {
       _suggestions = [];
@@ -1212,24 +1392,23 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     // no Directions call); the preview re-shows the cached polyline.
     if (pickup == _routedPickup &&
         dropoff == _routedDropoff &&
-        _routePoints.isNotEmpty) {
+        _routePoints.isNotEmpty &&
+        !_routeIsFallback) {
       return;
     }
     setState(() => _fetchingRoute = true);
-    // Route geometry: Google Directions primary → OSRM free fallback.
-    // Straight-line [pickup, dropoff] is only used when both sources fail
-    // (no connection at all); `_routeDistanceM`/`_routeDurationS` stay 0
-    // in that case so the distance badge is hidden.
-    final result = await LocationService.fetchRoute(pickup, dropoff);
+    // Route geometry: configured provider (Google/Mapbox) -> OSRM road fallback.
+    // Straight-line [pickup, dropoff] is only shown as a subtle dashed line
+    // if every routing service fails after retry.
+    final result = await LocationService.fetchRoadRoute(pickup, dropoff);
     if (!mounted) return;
     // Superseded: the user toggled tabs or edited a field while this fetch
     // was in flight. Drop the stale result — the newer pair's own fetch
     // owns the route state now.
     if (_pickupLatLng != pickup || _dropoffLatLng != dropoff) return;
     setState(() {
-      _routePoints = result.points.isNotEmpty
-          ? result.points
-          : [pickup, dropoff];
+      _routePoints = result.points;
+      _routeIsFallback = result.isFallback;
       _routeDistanceM = result.distanceM;
       _routeDurationS = result.durationS;
       _routedPickup = pickup;
@@ -1756,7 +1935,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Payment initiation error: $e'),
+              content: const Text(
+                'Could not start payment checkout. Please check your connection and try again.',
+              ),
               backgroundColor: Colors.red.shade700,
             ),
           );
@@ -2174,6 +2355,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
               routePoints: _previewMatchesLive
                   ? _routePoints
                   : const <LatLng>[],
+              isDashedRoute: _previewMatchesLive && _routeIsFallback,
               isLoadingRoute: _fetchingRoute && _previewMatchesLive,
               distanceM: _previewMatchesLive ? _routeDistanceM : 0,
               durationS: _previewMatchesLive ? _routeDurationS : 0,
@@ -2343,6 +2525,8 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
 
   /// Swaps pickup and drop-off addresses, coordinates, and resolved queries.
   void _swapPickupAndDropoff() {
+    _pickupGeocodeSeq++;
+    _dropoffGeocodeSeq++;
     _isSelectingSuggestion = true;
     _isSelectingPickupSuggestion = true;
 
@@ -2446,11 +2630,28 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : (_pickupLatLng != null
-                              ? const Icon(
-                                  Icons.check_circle,
-                                  color: Colors.green,
-                                  size: 16,
-                                )
+                              ? (!LocationService.isRawCoordinateString(
+                                      _pickupController.text)
+                                  ? const Icon(
+                                      Icons.check_circle,
+                                      color: Colors.green,
+                                      size: 16,
+                                    )
+                                  : IconButton(
+                                      icon: const Icon(
+                                        Icons.refresh_rounded,
+                                        color: Colors.amber,
+                                        size: 18,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 24,
+                                        minHeight: 24,
+                                      ),
+                                      tooltip: 'Retry address lookup',
+                                      onPressed: () =>
+                                          _initPickupLocation(forceRefresh: true),
+                                    ))
                               : null),
                       suffixIconConstraints: const BoxConstraints(
                         minWidth: 20,
@@ -2489,11 +2690,28 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : (_dropoffLatLng != null
-                              ? const Icon(
-                                  Icons.check_circle,
-                                  color: Colors.green,
-                                  size: 16,
-                                )
+                              ? (!LocationService.isRawCoordinateString(
+                                      _dropoffController.text)
+                                  ? const Icon(
+                                      Icons.check_circle,
+                                      color: Colors.green,
+                                      size: 16,
+                                    )
+                                  : IconButton(
+                                      icon: const Icon(
+                                        Icons.refresh_rounded,
+                                        color: Colors.amber,
+                                        size: 18,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 24,
+                                        minHeight: 24,
+                                      ),
+                                      tooltip: 'Retry address lookup',
+                                      onPressed: () =>
+                                          _initDropoffLocation(forceRefresh: true),
+                                    ))
                               : null),
                       suffixIconConstraints: const BoxConstraints(
                         minWidth: 20,
@@ -2515,7 +2733,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                 icon: const Icon(Icons.my_location, size: 18),
                 tooltip: 'Re-detect my location',
                 visualDensity: VisualDensity.compact,
-                onPressed: _initPickupLocation,
+                onPressed: () => _initPickupLocation(forceRefresh: true),
               ),
               IconButton(
                 icon: const Icon(Icons.swap_vert_rounded, size: 20),
@@ -3105,7 +3323,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     final address = _gpsPickupFix != null
         ? _gpsPickupAddress
         : _gpsDropoffAddress;
-    if (fix == null || address == null || address.isEmpty) return false;
+    if (fix == null ||
+        address == null ||
+        address.isEmpty ||
+        LocationService.isRawCoordinateString(address)) {
+      return false;
+    }
     if (isPickup) {
       _resolvedPickupQuery = address;
       _pickupController.text = address;
@@ -4019,6 +4242,9 @@ class _RouteMapPreview extends StatefulWidget {
   /// Camera padding when framing bounds.
   final double padding;
 
+  /// True only when routing failed and a straight dashed connector is drawn.
+  final bool isDashedRoute;
+
   const _RouteMapPreview({
     required this.pickup,
     this.dropoff,
@@ -4027,6 +4253,7 @@ class _RouteMapPreview extends StatefulWidget {
     this.distanceM = 0,
     this.durationS = 0,
     this.padding = 88.0,
+    this.isDashedRoute = false,
   });
 
   @override
@@ -4092,11 +4319,16 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
         return;
       }
       // ignore: discarded_futures
-      _mapController.fitPoints(
-        widget.pickup,
-        widget.dropoff!,
-        padding: widget.padding,
-      );
+      widget.routePoints.length >= 2
+          ? _mapController.fitPolyline(
+              widget.routePoints,
+              padding: widget.padding,
+            )
+          : _mapController.fitPoints(
+              widget.pickup,
+              widget.dropoff!,
+              padding: widget.padding,
+            );
       // Skip the retry timer in widget tests (tile override = test env):
       // Timer.periodic / Timer callbacks keep pumpAndSettle alive indefinitely.
       final inTest = SeseUniversalMap.debugTileProviderOverride != null;
@@ -4136,7 +4368,10 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
 
     final polylines = [
       if (widget.routePoints.isNotEmpty)
-        SeSeMapView.route(points: widget.routePoints),
+        SeSeMapView.route(
+          points: widget.routePoints,
+          isDashed: widget.isDashedRoute,
+        ),
     ];
 
     return Container(

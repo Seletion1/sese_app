@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -881,6 +882,54 @@ class CustomerKycService {
       idBackUrl = await _upload(idBack, '$base/id_back_$stamp.jpg');
     }
     final selfieUrl = await _upload(selfie, '$base/selfie_$stamp.jpg');
+
+    if (firestore == null && uploadOverride == null) {
+      try {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'submitCustomerKyc',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+            )
+            .call<Map<String, dynamic>>({
+          'userId': userId,
+          'firstName': firstName,
+          'lastName': lastName,
+          'dateOfBirth': dateOfBirth,
+          'gender': gender,
+          'address': address,
+          'proofOfAddressUrl': proofUrl,
+          'occupation': occupation,
+          'orgName': orgName,
+          'orgAddress': orgAddress,
+          'idType': idType,
+          'idNumber': idNumber,
+          'idFrontUrl': idFrontUrl,
+          'idBackUrl': idBackUrl,
+          'selfieUrl': selfieUrl,
+        });
+        return;
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'already-exists') {
+          throw const CustomerKycException(
+            'already-exists',
+            'Check your documents and try again',
+          );
+        }
+        throw CustomerKycException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not submit verification. Please try again.',
+        );
+      } on CustomerKycException {
+        rethrow;
+      } catch (_) {
+        throw const CustomerKycException(
+          'submit-failed',
+          'Unable to reach verification server. Please try again.',
+        );
+      }
+    }
 
     await _db.collection('users').doc(userId).set(
       {

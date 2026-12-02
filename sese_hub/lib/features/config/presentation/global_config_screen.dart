@@ -229,6 +229,9 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   bool _paystackSecretConfigured = false;
   String _paystackSecretMasked = '';
   String _opaySecretMasked = '';
+  String _paystackSecretSource = 'none';
+  String _opaySecretSource = 'none';
+  String _paystackMode = 'unknown';
   bool _obscurePaystackPublic = true;
   bool _obscurePaystackSecret = true;
   bool _obscureOpayPublic = true;
@@ -356,6 +359,16 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     if (!mounted) return;
     final apiKeys = await const ApiKeysService().fetchApiKeys();
     if (!mounted) return;
+    Map<String, dynamic>? backendGatewayStatus;
+    try {
+      final callable = FirebaseFunctions.instance
+          .httpsCallable('getPaymentGatewayConfigStatus');
+      final res = await callable.call();
+      if (res.data is Map) {
+        backendGatewayStatus = Map<String, dynamic>.from(res.data as Map);
+      }
+    } catch (_) {}
+    if (!mounted) return;
     String? googleCapText;
     String? mapboxCapText;
     try {
@@ -381,15 +394,52 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     setState(() {
       _allConfigs = configs;
       if (!silent) {
-        _paystackPublicKeyCtrl.text = remoteKeys.paystackPublicKey;
-        _opayMerchantIdCtrl.text = remoteKeys.opayMerchantId;
-        _opayPublicKeyCtrl.text = remoteKeys.opayPublicKey;
+        final gw = backendGatewayStatus ?? const <String, dynamic>{};
+        final backendPaystackPub =
+            (gw['paystackPublicKey']?.toString() ?? '').trim();
+        final backendPaystackSecretCfg = gw['paystackSecretConfigured'] == true;
+        final backendPaystackPreview =
+            (gw['paystackSecretPreview']?.toString() ?? '').trim();
+        final backendPaystackSource =
+            (gw['paystackSecretSource']?.toString() ?? 'none').trim();
+        final backendPaystackMode =
+            (gw['paystackMode']?.toString() ?? 'unknown').trim();
+
+        final backendOpayMerchant =
+            (gw['opayMerchantId']?.toString() ?? '').trim();
+        final backendOpayPub = (gw['opayPublicKey']?.toString() ?? '').trim();
+        final backendOpaySecretCfg = gw['opaySecretConfigured'] == true;
+        final backendOpayPreview =
+            (gw['opaySecretPreview']?.toString() ?? '').trim();
+        final backendOpaySource =
+            (gw['opaySecretSource']?.toString() ?? 'none').trim();
+
+        _paystackPublicKeyCtrl.text = remoteKeys.paystackPublicKey.isNotEmpty
+            ? remoteKeys.paystackPublicKey
+            : backendPaystackPub;
+        _opayMerchantIdCtrl.text = remoteKeys.opayMerchantId.isNotEmpty
+            ? remoteKeys.opayMerchantId
+            : backendOpayMerchant;
+        _opayPublicKeyCtrl.text = remoteKeys.opayPublicKey.isNotEmpty
+            ? remoteKeys.opayPublicKey
+            : backendOpayPub;
         _enablePaystack = remoteKeys.enablePaystack;
         _enableOpay = remoteKeys.enableOpay;
-        _opaySecretConfigured = remoteKeys.opaySecretConfigured;
-        _paystackSecretConfigured = remoteKeys.paystackSecretConfigured;
-        _paystackSecretMasked = remoteKeys.paystackSecretMasked;
-        _opaySecretMasked = remoteKeys.opaySecretMasked;
+
+        _paystackSecretConfigured =
+            remoteKeys.paystackSecretConfigured || backendPaystackSecretCfg;
+        _paystackSecretMasked = remoteKeys.paystackSecretMasked.isNotEmpty
+            ? remoteKeys.paystackSecretMasked
+            : backendPaystackPreview;
+        _paystackSecretSource = backendPaystackSource;
+        _paystackMode = backendPaystackMode;
+
+        _opaySecretConfigured =
+            remoteKeys.opaySecretConfigured || backendOpaySecretCfg;
+        _opaySecretMasked = remoteKeys.opaySecretMasked.isNotEmpty
+            ? remoteKeys.opaySecretMasked
+            : backendOpayPreview;
+        _opaySecretSource = backendOpaySource;
 
         if (_paystackSecretConfigured) {
           _paystackSecretKeyCtrl.text = _paystackSecretMasked.isNotEmpty
@@ -801,6 +851,10 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           setState(() {
             _paystackSecretConfigured = true;
             _paystackSecretMasked = paystackMaskedToSave;
+            _paystackSecretSource = 'firestore';
+            _paystackMode = enteredPaystackSecret.startsWith('sk_live_')
+                ? 'live'
+                : 'test';
           });
         } catch (e) {
           debugPrint('GlobalConfigScreen: paystack secret key save warning: $e');
@@ -1197,8 +1251,25 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _paystackPublicKeyCtrl.text.trim(),
+                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty ||
+                                _paystackSecretConfigured,
+                            keyText: _paystackPublicKeyCtrl.text.trim().isNotEmpty
+                                ? _paystackPublicKeyCtrl.text.trim()
+                                : (_paystackSecretConfigured
+                                    ? (_paystackMode == 'live'
+                                        ? 'pk_live_hosted'
+                                        : _paystackMode == 'test'
+                                            ? 'pk_test_hosted'
+                                            : '')
+                                    : ''),
+                            customLabel: _paystackPublicKeyCtrl.text.trim().isEmpty &&
+                                    _paystackSecretConfigured
+                                ? (_paystackMode == 'live'
+                                    ? 'Hosted (Live)'
+                                    : _paystackMode == 'test'
+                                        ? 'Hosted (Test)'
+                                        : 'Hosted Ready')
+                                : null,
                           ),
                         ],
                       ),
@@ -1206,8 +1277,14 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       TextFormField(
                         controller: _paystackPublicKeyCtrl,
                         obscureText: _obscurePaystackPublic,
+                        onChanged: (_) => setState(() {}),
                         decoration: InputDecoration(
                           hintText: 'pk_live_... or pk_test_...',
+                          helperText: _paystackPublicKeyCtrl.text.trim().isEmpty &&
+                                  _paystackSecretConfigured
+                              ? 'Server-hosted Paystack checkout is active using your configured Secret Key. Add pk_ only for inline widgets.'
+                              : null,
+                          helperMaxLines: 2,
                           border: const OutlineInputBorder(),
                           suffixIcon: IconButton(
                             icon: Icon(
@@ -1239,8 +1316,18 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _paystackSecretConfigured,
+                            isConfigured: _paystackSecretConfigured ||
+                                _paystackSecretKeyCtrl.text.trim().isNotEmpty,
                             keyText: _paystackSecretKeyCtrl.text.trim(),
+                            customLabel: _paystackSecretSource == 'env' &&
+                                    _paystackSecretKeyCtrl.text.trim() ==
+                                        _paystackSecretMasked
+                                ? (_paystackMode == 'live'
+                                    ? 'Active (Live • Env)'
+                                    : _paystackMode == 'test'
+                                        ? 'Active (Test • Env)'
+                                        : 'Active (Env)')
+                                : null,
                           ),
                         ],
                       ),
@@ -1248,10 +1335,13 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       TextFormField(
                         controller: _paystackSecretKeyCtrl,
                         obscureText: _obscurePaystackSecret,
+                        onChanged: (_) => setState(() {}),
                         decoration: InputDecoration(
                           hintText: 'sk_live_... or sk_test_...',
                           helperText: _paystackSecretConfigured
-                              ? '✓ Active secret preview. Edit to update, or leave unchanged.'
+                              ? (_paystackSecretSource == 'env'
+                                  ? '✓ Active from Cloud Functions environment. Enter sk_... and save to override in Hub.'
+                                  : '✓ Active secret preview. Edit to update, or leave unchanged.')
                               : 'Enter secret key starting with sk_test_... or sk_live_...',
                           helperMaxLines: 2,
                           border: const OutlineInputBorder(),
@@ -1293,6 +1383,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       const SizedBox(height: 6),
                       TextFormField(
                         controller: _opayMerchantIdCtrl,
+                        onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
                           hintText: '2566...',
                           helperText: 'Merchant ID assigned by OPay',
@@ -1324,6 +1415,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       TextFormField(
                         controller: _opayPublicKeyCtrl,
                         obscureText: _obscureOpayPublic,
+                        onChanged: (_) => setState(() {}),
                         decoration: InputDecoration(
                           hintText: 'OPAYPUB...',
                           helperText: 'OPAYPUB... credential from OPay dashboard',
@@ -1358,7 +1450,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _opaySecretConfigured,
+                            isConfigured: _opaySecretConfigured ||
+                                _opaySecretKeyCtrl.text.trim().isNotEmpty,
                             keyText: _opaySecretKeyCtrl.text.trim(),
                           ),
                         ],
@@ -1367,10 +1460,13 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                       TextFormField(
                         controller: _opaySecretKeyCtrl,
                         obscureText: _obscureOpaySecret,
+                        onChanged: (_) => setState(() {}),
                         decoration: InputDecoration(
                           hintText: 'OPAYPRV...',
                           helperText: _opaySecretConfigured
-                              ? '✓ Active secret preview. Edit to update, or leave unchanged.'
+                              ? (_opaySecretSource == 'env'
+                                  ? '✓ Active from Cloud Functions environment. Enter OPAYPRV... to override in Hub.'
+                                  : '✓ Active secret preview. Edit to update, or leave unchanged.')
                               : 'Enter secret key starting with OPAYPRV...',
                           helperMaxLines: 2,
                           border: const OutlineInputBorder(),

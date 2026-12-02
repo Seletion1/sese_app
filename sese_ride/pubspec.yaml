@@ -2,7 +2,7 @@ name: sese_ride
 description: "SeSe Ride Customer & Driver Application."
 publish_to: 'none'
 
-version: 1.0.25+27
+version: 1.0.32+33
 
 environment:
   sdk: ^3.13.2

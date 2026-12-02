@@ -58,6 +58,7 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
         uid,
         customClaims: userClaimsMap.get(uid) || {},
       }),
+      updateUser: async () => ({}),
       setCustomUserClaims: async (uid: string, claims: Record<string, unknown>) => {
         userClaimsMap.set(uid, claims);
       },
@@ -91,7 +92,10 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
 
   test("rejects non-platform owner email", async () => {
     const req = {
-      auth: { uid: "user_unauthorized", token: { email: "unauthorized@example.com" } },
+      auth: {
+        uid: "user_unauthorized",
+        token: { email: "unauthorized@example.com", email_verified: true },
+      },
     } as unknown as CallableRequest;
 
     await assert.rejects(
@@ -99,7 +103,25 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
       (err: unknown) => {
         assert.ok(err instanceof HttpsError);
         assert.strictEqual(err.code, "permission-denied");
-        assert.match(err.message, /Only the primary platform owner/);
+        assert.match(err.message, /Only the verified primary platform owner/);
+        return true;
+      }
+    );
+  });
+
+  test("rejects unverified owner email", async () => {
+    const req = {
+      auth: {
+        uid: "owner_unverified",
+        token: { email: "bamiduromichael2@gmail.com", email_verified: false },
+      },
+    } as unknown as CallableRequest;
+
+    await assert.rejects(
+      async () => await bootstrapHubOwner.run(req),
+      (err: unknown) => {
+        assert.ok(err instanceof HttpsError);
+        assert.strictEqual(err.code, "permission-denied");
         return true;
       }
     );
@@ -107,7 +129,10 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
 
   test("successfully bootstraps primary platform owner", async () => {
     const req = {
-      auth: { uid: "owner_uid_1", token: { email: "bamiduromichael2@gmail.com" } },
+      auth: {
+        uid: "owner_uid_1",
+        token: { email: "bamiduromichael2@gmail.com", email_verified: true },
+      },
     } as unknown as CallableRequest;
 
     const res = await bootstrapHubOwner.run(req);
@@ -126,6 +151,28 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
     assert.strictEqual(staffDoc.active, true);
   });
 
+  test("successfully bootstraps primary platform owner via Google Sign-In provider", async () => {
+    const req = {
+      auth: {
+        uid: "owner_uid_google",
+        token: {
+          email: "bamiduromichael2@gmail.com",
+          email_verified: false,
+          firebase: { sign_in_provider: "google.com" },
+        },
+      },
+    } as unknown as CallableRequest;
+
+    const res = await bootstrapHubOwner.run(req);
+    assert.strictEqual(res.success, true);
+    assert.strictEqual(res.role, "Super");
+
+    // Verify Auth claims created
+    const claims = userClaimsMap.get("owner_uid_google");
+    assert.strictEqual(claims?.role, "SUPER_ADMIN");
+    assert.strictEqual(claims?.admin, true);
+  });
+
   test("locks re-triggering when already bootstrapped", async () => {
     const ownerEmail = "bamiduromichael1@gmail.com";
     store.set(`hub_staff/${ownerEmail}`, {
@@ -136,7 +183,10 @@ describe("bootstrapHubOwner — Platform Owner Bootstrapping & Security Guards",
     userClaimsMap.set("owner_uid_2", { role: "SUPER_ADMIN", admin: true });
 
     const req = {
-      auth: { uid: "owner_uid_2", token: { email: ownerEmail } },
+      auth: {
+        uid: "owner_uid_2",
+        token: { email: ownerEmail, email_verified: true },
+      },
     } as unknown as CallableRequest;
 
     await assert.rejects(

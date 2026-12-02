@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Light-mode native splash: plain white fill.
-     The branded SeSe logo + animation lives in the Flutter SeSeSplashScreen,
-     so the native window just needs a matching solid background to avoid
-     the black flash during engine boot. -->
+<!-- Light-mode native splash: immediate branded SeSe mark + tagline on white. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/launch_background_color" />
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/sese_splash_branded" />
+    </item>
 </layer-list>

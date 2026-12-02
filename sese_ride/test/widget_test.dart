@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:sese_ride/main.dart';
+import 'package:sese_ride/widgets/osm_map_view.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Signed-out session so the auth gate renders the login screen
 /// immediately (no Firebase in widget tests).
@@ -47,6 +49,14 @@ Future<void> _pumpLogin(WidgetTester tester, AuthRepository auth) async {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    OsmMapView.debugTileProviderOverride = const BlankTileProvider();
+  });
+  tearDown(() {
+    OsmMapView.debugTileProviderOverride = null;
+  });
+
   testWidgets('Welcome role selection shows logo, headlines, role cards, sign-in & legal disclaimer',
       (WidgetTester tester) async {
     await _pumpLogin(tester, const _SignedOutAuth());

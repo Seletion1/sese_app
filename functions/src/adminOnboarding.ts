@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
 import { guardedOnCall } from "./accountGuard";
@@ -26,9 +27,12 @@ async function assertStaffWithManageUsersScope(
 
   const token = auth.token ?? {};
   const email = String(token.email ?? "").trim().toLowerCase();
+  const firebaseInfo = (token.firebase ?? {}) as Record<string, any>;
+  const isGoogleProvider = firebaseInfo.sign_in_provider === "google.com";
+  const emailVerified = token.email_verified === true || isGoogleProvider;
 
-  // Fast path 1: Primary owner email
-  if (isPlatformOwnerEmail(email)) return;
+  // Fast path 1: Verified primary owner email
+  if (emailVerified && isPlatformOwnerEmail(email)) return;
 
   // Fast path 2: Custom claims indicating Super Admin / Admin
   const claimRole = String(token.role ?? token.adminRole ?? "").toUpperCase();
@@ -43,12 +47,18 @@ async function assertStaffWithManageUsersScope(
   if (isSuperOrAdminClaim) return;
 
   // Database lookup in hub_staff/{email}
-  if (email) {
+  if (email && emailVerified) {
     try {
       const snap = await db().collection("hub_staff").doc(email).get();
       if (snap.exists) {
         const data = snap.data();
-        if (data?.active !== false) {
+        const staffStatus = String(data?.status ?? "active").toLowerCase().trim();
+        if (
+          data?.active === true &&
+          staffStatus !== "revoked" &&
+          staffStatus !== "suspended" &&
+          staffStatus !== "inactive"
+        ) {
           const staffRole = String(data?.role ?? "").toUpperCase();
           if (staffRole === "SUPER" || staffRole === "ADMIN" || staffRole === "SUPER_ADMIN") {
             return;
@@ -318,11 +328,26 @@ export const verifyOnboardingOtp = guardedOnCall<VerifyOtpData>(async (request) 
   }
 
   const data = snap.data()!;
-  if (data.expiresAt < Date.now()) {
+  const now = Date.now();
+  if (typeof data.lockedUntilMs === "number" && data.lockedUntilMs > now) {
+    throw new HttpsError(
+      "resource-exhausted",
+      "Too many wrong OTP attempts. Request a new code later."
+    );
+  }
+  if (data.expiresAt < now) {
     throw new HttpsError("deadline-exceeded", "OTP has expired. Please request a new code.");
   }
 
-  if (String(data.otp) !== otp) {
+  const storedOtp = String(data.otp ?? "");
+  const isMatch =
+    storedOtp.length === otp.length &&
+    crypto.timingSafeEqual(Buffer.from(storedOtp, "utf8"), Buffer.from(otp, "utf8"));
+
+  if (!isMatch) {
+    const fails = Number(data.failCount ?? 0) + 1;
+    const lockedUntilMs = fails >= 5 ? now + 15 * 60 * 1000 : 0;
+    await docRef.set({ failCount: fails, lockedUntilMs }, { merge: true });
     throw new HttpsError("invalid-argument", "Incorrect OTP code.");
   }
 

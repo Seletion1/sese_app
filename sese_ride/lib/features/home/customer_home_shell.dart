@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sese_core/sese_core.dart';
 
+import '../../core/services/user_session_state_service.dart';
+import '../customer/presentation/customer_dispatch_screen.dart';
 import '../customer/presentation/customer_verification_screen.dart';
 import '../customer/services/driver_to_customer_sync.dart';
 import '../trips/presentation/customer_trips_screen.dart';
@@ -42,7 +44,8 @@ class CustomerHomeShell extends StatefulWidget {
   State<CustomerHomeShell> createState() => _CustomerHomeShellState();
 }
 
-class _CustomerHomeShellState extends State<CustomerHomeShell> {
+class _CustomerHomeShellState extends State<CustomerHomeShell>
+    with WidgetsBindingObserver {
   /// Default tab: Home (center item, active map view).
   int _selectedNavIndex = 1;
 
@@ -61,6 +64,19 @@ class _CustomerHomeShellState extends State<CustomerHomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _selectedNavIndex = UserSessionStateService.instance.getSavedTabSync(
+      widget.user.uid,
+      UserRole.customer,
+      defaultIndex: _homeIndex,
+      maxIndex: 2,
+    );
+    _tabHistory
+      ..clear()
+      ..add(_homeIndex);
+    if (_selectedNavIndex != _homeIndex) {
+      _tabHistory.add(_selectedNavIndex);
+    }
     // Customer-topic push (trip updates, bids, arrivals, announcements).
     // ignore: discarded_futures
     PushNotificationService.subscribe('user_${widget.user.uid}');
@@ -89,7 +105,23 @@ class _CustomerHomeShellState extends State<CustomerHomeShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      unawaited(
+        UserSessionStateService.instance.saveTab(
+          widget.user.uid,
+          UserRole.customer,
+          _selectedNavIndex,
+        ),
+      );
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // ignore: discarded_futures
     PushNotificationService.unsubscribe('user_${widget.user.uid}');
     super.dispose();
@@ -108,7 +140,31 @@ class _CustomerHomeShellState extends State<CustomerHomeShell> {
               builder: (_) => CustomerVerificationScreen(user: widget.user),
             ),
           );
+          return;
         }
+      }
+      final pending = UserSessionStateService.instance
+          .getPendingRestoreRouteSync(widget.user.uid);
+      if (pending == null || !mounted) return;
+      if (pending.route == 'live_trip' && pending.tripId != null) {
+        await UserSessionStateService.instance.clearRoute(widget.user.uid);
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => LiveTripScreen(
+              tripId: pending.tripId!,
+              repository: widget.tripRepository ?? FirestoreTripRepository(),
+            ),
+          ),
+        );
+      } else if (pending.route == 'dispatch') {
+        await UserSessionStateService.instance.clearRoute(widget.user.uid);
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => CustomerDispatchScreen(user: widget.user),
+          ),
+        );
       }
     } catch (_) {}
   }
@@ -125,6 +181,13 @@ class _CustomerHomeShellState extends State<CustomerHomeShell> {
         _tabHistory.add(index);
       }
     });
+    unawaited(
+      UserSessionStateService.instance.saveTab(
+        widget.user.uid,
+        UserRole.customer,
+        index,
+      ),
+    );
   }
 
   void _handlePopInvoked(bool didPop) {

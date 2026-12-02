@@ -72,5 +72,33 @@ void main() {
         ),
       );
     });
+
+    test('driverBackgroundHandler persists offer payload even when native overlay/notification already handled banner',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'driver_online_session': 'session_test_native',
+        'native_handled_order_id': 'trip_native_1',
+        'native_handled_order_ts': DateTime.now().millisecondsSinceEpoch,
+        'native_overlay_granted': true,
+      });
+      const message = RemoteMessage(
+        data: {
+          'type': 'new_trip_offer',
+          'tripId': 'trip_native_1',
+          'pickupAddress': 'Allen Avenue',
+          'dropoffAddress': 'Victoria Island',
+          'fare': '4500',
+          'currency': 'NGN',
+          'expiresAtMs': '9999999999999',
+        },
+      );
+
+      await driverBackgroundHandler(message);
+
+      final prefs = await SharedPreferences.getInstance();
+      final pending = prefs.getString('pending_offer_payload');
+      expect(pending, isNotNull);
+      expect(pending, contains('tripId=trip_native_1'));
+    });
   });
 }

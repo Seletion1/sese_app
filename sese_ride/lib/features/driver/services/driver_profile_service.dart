@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
@@ -339,7 +340,8 @@ class DriverProfileService {
     return normalized;
   }
 
-  /// Saves the driver's phone number (both E.164 fields the rules require).
+  /// Saves the driver's phone number via server-side `updateProfile` when
+  /// connected so uniqueness is atomically enforced against `unique_identifiers`.
   Future<void> savePhoneNumber(String uid, String rawPhone) async {
     final e164 = toE164(rawPhone);
     if (e164 == null) {
@@ -354,6 +356,38 @@ class DriverProfileService {
         'unavailable',
         'Profile service unavailable. Try again.',
       );
+    }
+    if (_firestore == null) {
+      try {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'updateProfile',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+            )
+            .call<Map<String, dynamic>>({
+          'phoneNumber': e164,
+        });
+        return;
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'already-exists') {
+          throw const DriverProfileException(
+            'already-exists',
+            'Check your documents and try again',
+          );
+        }
+        throw DriverProfileException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not save the phone number. Check your connection.',
+        );
+      } catch (e) {
+        debugPrint('DriverProfileService.savePhoneNumber callable error: $e');
+        throw const DriverProfileException(
+          'save-failed',
+          'Could not save the phone number. Check your connection.',
+        );
+      }
     }
     try {
       await db.collection('drivers').doc(uid).update({
@@ -492,7 +526,7 @@ class DriverProfileService {
         if (profile.isPendingPhotoReview) {
           throw const DriverProfileException(
             'pending-review',
-            'Your profile photo update is currently under review by SeseHub.',
+            'Your profile photo update is currently under review by SeSe Support.',
           );
         }
         if (profile.isProfileVerified && !profile.isPhotoUpdateEligible) {

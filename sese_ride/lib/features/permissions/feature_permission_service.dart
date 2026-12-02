@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sese_core/sese_core.dart';
@@ -22,6 +23,11 @@ abstract final class FeaturePermissionService {
     String confirmLabel = 'Enable Permission',
   }) async {
     try {
+      if (permission == Permission.photos &&
+          (kIsWeb || defaultTargetPlatform == TargetPlatform.android)) {
+        return true;
+      }
+
       final currentStatus = await permission.status;
       if (currentStatus.isGranted || currentStatus.isLimited) {
         if (permission == Permission.locationWhenInUse) {
@@ -44,6 +50,7 @@ abstract final class FeaturePermissionService {
         context,
         user: resolvedUser,
         role: role,
+        focusPermission: permission,
       );
 
       final updated = await permission.status;
@@ -77,6 +84,25 @@ abstract final class FeaturePermissionService {
     );
   }
 
+  static Future<bool> ensureBackgroundLocation({
+    required BuildContext context,
+    required String featureName,
+    required String rationale,
+    AppUser? user,
+    UserRole role = UserRole.driver,
+  }) {
+    return ensurePermission(
+      context: context,
+      permission: Permission.locationAlways,
+      featureName: featureName,
+      rationale: rationale,
+      user: user,
+      role: role,
+      icon: Icons.my_location_rounded,
+      confirmLabel: 'Allow Background Location',
+    );
+  }
+
   static Future<bool> ensureCamera({
     required BuildContext context,
     required String featureName,
@@ -93,6 +119,44 @@ abstract final class FeaturePermissionService {
       role: role,
       icon: Icons.camera_alt_rounded,
       confirmLabel: 'Allow Camera',
+    );
+  }
+
+  static Future<bool> ensureMicrophone({
+    required BuildContext context,
+    required String featureName,
+    required String rationale,
+    AppUser? user,
+    UserRole role = UserRole.customer,
+  }) {
+    return ensurePermission(
+      context: context,
+      permission: Permission.microphone,
+      featureName: featureName,
+      rationale: rationale,
+      user: user,
+      role: role,
+      icon: Icons.mic_rounded,
+      confirmLabel: 'Allow Microphone',
+    );
+  }
+
+  static Future<bool> ensureContacts({
+    required BuildContext context,
+    required String featureName,
+    required String rationale,
+    AppUser? user,
+    UserRole role = UserRole.customer,
+  }) {
+    return ensurePermission(
+      context: context,
+      permission: Permission.contacts,
+      featureName: featureName,
+      rationale: rationale,
+      user: user,
+      role: role,
+      icon: Icons.contacts_rounded,
+      confirmLabel: 'Allow Contacts',
     );
   }
 

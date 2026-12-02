@@ -626,6 +626,8 @@ void main() {
       Future<String> fakeUpload(
               {required String docType, required String localPath}) async =>
           'https://example.com/$docType.jpg';
+      Future<DateTime?> fakeExpiry(VehicleDocSlot _) async =>
+          DateTime.now().add(const Duration(days: 365));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -634,6 +636,7 @@ void main() {
             driverId: 'test_driver',
             pickImage: fakePick,
             uploadDocument: fakeUpload,
+            pickExpiryDate: fakeExpiry,
           ),
         ),
       );
@@ -696,6 +699,17 @@ void main() {
         await tester.tap(find.text('Take Photo (Camera)'));
         await tester.pumpAndSettle();
         expect(find.text('$label (Attached)'), findsOneWidget);
+      }
+
+      // Provide required expiry dates for Vehicle License and Insurance Certificate.
+      for (final label in ['Vehicle License', 'Insurance Certificate']) {
+        final expChip = find.widgetWithText(
+          ActionChip,
+          'Expiry Date * ($label)',
+        );
+        await tester.ensureVisible(expChip);
+        await tester.tap(expChip);
+        await tester.pumpAndSettle();
       }
 
       // CTA enables; registering shows the Strict Verification Guard.

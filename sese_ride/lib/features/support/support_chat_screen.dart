@@ -135,7 +135,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-              'Connecting you to an available support agent in Sese Hub…'),
+              'Connecting you to an available SeSe support agent…'),
         ),
       );
     } on SupportChatException catch (e) {

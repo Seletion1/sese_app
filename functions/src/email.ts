@@ -134,19 +134,26 @@ export const sendTransactionalEmail = guardedOnCall<TransactionalEmailData>(asyn
   }
 
   const callerEmail = (request.auth.token.email ?? "").trim().toLowerCase();
+  const callerEmailVerified = request.auth.token.email_verified === true;
   const isAdminOrStaff =
     request.auth.token.admin === true ||
     request.auth.token.adminAuth === true ||
     request.auth.token.role === "SUPER_ADMIN" ||
     request.auth.token.role === "OPERATIONS_ADMIN" ||
     request.auth.token.role === "AGENT" ||
-    isPlatformOwnerEmail(callerEmail) ||
-    (process.env.OWNER_EMAIL && callerEmail === process.env.OWNER_EMAIL.trim().toLowerCase());
+    (callerEmailVerified &&
+      (isPlatformOwnerEmail(callerEmail) ||
+        (process.env.OWNER_EMAIL &&
+          callerEmail === process.env.OWNER_EMAIL.trim().toLowerCase())));
 
-  // If not staff/admin, users can ONLY send receipts/notifications to their OWN registered email address
+  // If not staff/admin, users can ONLY send receipts/notifications to their OWN verified email address
   if (!isAdminOrStaff) {
     const recipients = Array.isArray(to) ? to.map((e) => e.trim().toLowerCase()) : [to.trim().toLowerCase()];
-    const isSendingToSelf = recipients.length === 1 && recipients[0] === callerEmail && callerEmail.length > 0;
+    const isSendingToSelf =
+      callerEmailVerified &&
+      recipients.length === 1 &&
+      recipients[0] === callerEmail &&
+      callerEmail.length > 0;
     if (!isSendingToSelf) {
       throw new HttpsError(
         "permission-denied",

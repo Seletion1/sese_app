@@ -714,4 +714,28 @@ class FormDraftManager {
       debugPrint('FormDraftManager: clearPendingRestoreRoute failed: $e');
     }
   }
+
+  /// Clears all persisted drafts, pending picker targets, and restore routes
+  /// belonging to [userId] (or all pending picker state when [userId] is null).
+  Future<void> clearAllForUser(String? userId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (userId != null && userId.isNotEmpty) {
+        await prefs.remove('$_prefCustomerDraftPrefix$userId');
+        await prefs.remove('$_prefDriverDraftPrefix$userId');
+        await prefs.remove('$_prefRestoreRoutePrefix$userId');
+        if (prefs.getString(_prefPendingUserId) == userId) {
+          await prefs.remove(_prefPendingScreen);
+          await prefs.remove(_prefPendingField);
+          await prefs.remove(_prefPendingUserId);
+        }
+      } else {
+        await prefs.remove(_prefPendingScreen);
+        await prefs.remove(_prefPendingField);
+        await prefs.remove(_prefPendingUserId);
+      }
+    } catch (e) {
+      debugPrint('FormDraftManager: clearAllForUser failed: $e');
+    }
+  }
 }

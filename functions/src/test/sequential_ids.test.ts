@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { test, describe } from "node:test";
 import {
   formatSequentialId,
+  parseSequentialNumber,
   extractRegistrationTimestamp,
   COUNTER_DOCS,
 } from "../sequentialIds";
@@ -149,6 +150,14 @@ describe("Sequential User ID & Verification-Gated Referral System", () => {
         Boolean(existingUser.sequentialId) &&
         existingUser.sequentialId.startsWith(expectedPrefix);
       assert.strictEqual(shouldRetain, true);
+    });
+
+    test("parseSequentialNumber extracts integer suffix safely across SC/SD/SH", () => {
+      assert.strictEqual(parseSequentialNumber("SC0001", "SC"), 1);
+      assert.strictEqual(parseSequentialNumber("sd0042", "SD"), 42);
+      assert.strictEqual(parseSequentialNumber("SH10005", "SH"), 10005);
+      assert.strictEqual(parseSequentialNumber("4Zmd6vmdAKYOaUaqBoTiWCL7quY2", "SD"), null);
+      assert.strictEqual(parseSequentialNumber("SC0001", "SD"), null);
     });
   });
 });

@@ -8,23 +8,38 @@ import 'permission_onboarding_service.dart';
 
 /// Pre-flight Permission Onboarding Screen (`PermissionOnboardingScreen`).
 ///
-/// Presented immediately after role selection / auth, and before entering
-/// the main home shell. Renders role-specific permission cards with
-/// friendly explanations, status badges, and an interactive request flow.
+/// Presented immediately after role selection / auth, before entering the main
+/// home shell, or modally via [showAsModal] / [FeaturePermissionService].
+/// Renders role-specific interactive permission cards with friendly explanations,
+/// live status badges, individual tap-to-grant / tap-to-open-settings actions,
+/// and a bulk `Grant Permissions` action.
 class PermissionOnboardingScreen extends StatefulWidget {
   final AppUser user;
   final UserRole role;
   final AuthRepository? auth;
   final VoidCallback onCompleted;
 
+  /// Optional permission that triggered this modal via [FeaturePermissionService].
+  /// When set, the screen will not auto-dismiss merely because mandatory
+  /// permissions are already granted while [focusPermission] remains missing.
+  final Permission? focusPermission;
+
+  /// Whether the screen should automatically invoke [onCompleted] as soon as
+  /// mandatory (or [focusPermission]) permissions are granted. Set to `false`
+  /// when opened from Settings ("App Permissions") so users can review and
+  /// grant optional permissions without the screen closing automatically.
+  final bool autoCloseOnComplete;
+
   /// Presents the unified "Permissions Required" board as a full-screen modal
-  /// route from any feature (e.g. Go Online, Recenter, Camera) so no fragmented
-  /// single-permission popups are ever shown. Returns `true` if Precise Location
-  /// is granted when the board closes.
+  /// route from any feature (e.g. Go Online, Recenter, Camera, Mic, Contacts,
+  /// or Settings) so no fragmented single-permission popups are shown. Returns
+  /// `true` if Precise Location is granted when the board closes.
   static Future<bool> showAsModal(
     BuildContext context, {
     required AppUser user,
     required UserRole role,
+    Permission? focusPermission,
+    bool autoCloseOnComplete = true,
   }) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -32,6 +47,8 @@ class PermissionOnboardingScreen extends StatefulWidget {
         builder: (ctx) => PermissionOnboardingScreen(
           user: user,
           role: role,
+          focusPermission: focusPermission,
+          autoCloseOnComplete: autoCloseOnComplete,
           onCompleted: () {
             if (Navigator.of(ctx).canPop()) {
               Navigator.of(ctx).pop();
@@ -49,6 +66,8 @@ class PermissionOnboardingScreen extends StatefulWidget {
     required this.role,
     this.auth,
     required this.onCompleted,
+    this.focusPermission,
+    this.autoCloseOnComplete = true,
   });
 
   @override
@@ -62,6 +81,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   Map<String, PermissionStatus> _statuses = {};
   bool _isLoading = true;
   bool _isRequesting = false;
+  String? _activeItemId;
 
   static const Color _seseGold = AppColors.seseGold;
 
@@ -70,7 +90,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bundleItems = PermissionItem.bundleForRole(widget.role);
-    _loadStatuses();
+    _loadStatuses(showSpinner: true);
   }
 
   @override
@@ -82,13 +102,16 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _loadStatuses();
+      _loadStatuses(showSpinner: false);
     }
   }
 
-  Future<void> _loadStatuses() async {
-    setState(() => _isLoading = true);
-    final statuses = await PermissionOnboardingService.checkStatuses(_bundleItems);
+  Future<void> _loadStatuses({bool showSpinner = false}) async {
+    if (showSpinner && mounted) {
+      setState(() => _isLoading = true);
+    }
+    final statuses =
+        await PermissionOnboardingService.checkStatuses(_bundleItems);
     await PermissionOnboardingService.refreshLocationStatus();
     if (!mounted) return;
     setState(() {
@@ -96,11 +119,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
       _isLoading = false;
     });
 
-    // Check if already fully granted on load
-    final allGranted = _bundleItems
-        .where((item) => item.isMandatory)
-        .every((item) => _isGranted(_statuses[item.id]));
-    if (allGranted) {
+    if (widget.autoCloseOnComplete && _shouldAutoComplete) {
       await PermissionOnboardingService.setCompleted(
         userId: widget.user.uid,
         role: widget.role,
@@ -110,18 +129,73 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   }
 
   bool _isGranted(PermissionStatus? status) {
-    return status == PermissionStatus.granted ||
-        status == PermissionStatus.limited;
+    return PermissionOnboardingService.isGrantedStatus(status);
   }
 
-  bool get _areAllMandatoryGranted {
-    return _bundleItems
-        .where((item) => item.isMandatory)
-        .every((item) => _isGranted(_statuses[item.id]));
+  int get _totalCount => _bundleItems.length;
+
+  int get _grantedCount =>
+      _bundleItems.where((item) => _isGranted(_statuses[item.id])).length;
+
+  bool get _areAllItemsGranted =>
+      _bundleItems.isNotEmpty && _grantedCount == _totalCount;
+
+  /// Only auto-navigate into the app once EVERY permission on the board is
+  /// granted (`granted == total`). Partial grants (e.g. Precise Location alone)
+  /// keep the user on this screen so they can grant the rest or explicitly
+  /// choose "Skip for now" / "Proceed with limited features".
+  bool get _shouldAutoComplete => _areAllItemsGranted;
+
+  Future<bool> _confirmDisclosure(PermissionItem item) async {
+    if (!mounted) return false;
+    if (item.permission == Permission.locationAlways) {
+      return ProminentLocationDisclosureDialog.show(
+        context,
+        userId: widget.user.uid,
+      );
+    }
+    if (item.permission == Permission.contacts) {
+      return ContactsDisclosureDialog.show(context);
+    }
+    return true;
+  }
+
+  Future<void> _handleCardTap(PermissionItem item) async {
+    if (_isRequesting || _activeItemId != null) return;
+    final currentStatus = _statuses[item.id];
+    if (_isGranted(currentStatus)) return;
+
+    setState(() => _activeItemId = item.id);
+    try {
+      await PermissionOnboardingService.requestOrOpenSettings(
+        item,
+        confirmDisclosure: _confirmDisclosure,
+      );
+      final refreshed =
+          await PermissionOnboardingService.checkStatuses(_bundleItems);
+      await PermissionOnboardingService.refreshLocationStatus();
+      if (!mounted) return;
+      setState(() {
+        _statuses = refreshed;
+        _activeItemId = null;
+      });
+
+      if (widget.autoCloseOnComplete && _shouldAutoComplete) {
+        await PermissionOnboardingService.setCompleted(
+          userId: widget.user.uid,
+          role: widget.role,
+        );
+        if (mounted) widget.onCompleted();
+      }
+    } finally {
+      if (mounted && _activeItemId == item.id) {
+        setState(() => _activeItemId = null);
+      }
+    }
   }
 
   Future<void> _handleGrantPermissions() async {
-    if (_areAllMandatoryGranted) {
+    if (_areAllItemsGranted) {
       await PermissionOnboardingService.setCompleted(
         userId: widget.user.uid,
         role: widget.role,
@@ -132,25 +206,27 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
 
     setState(() => _isRequesting = true);
 
-    final result =
-        await PermissionOnboardingService.requestAllPermissions(_bundleItems);
+    final result = await PermissionOnboardingService.requestAllPermissions(
+      _bundleItems,
+      confirmDisclosure: _confirmDisclosure,
+    );
+    final refreshed =
+        await PermissionOnboardingService.checkStatuses(_bundleItems);
     await PermissionOnboardingService.refreshLocationStatus();
 
     if (!mounted) return;
 
     setState(() {
-      _statuses = result.statuses;
+      _statuses = {...result.statuses, ...refreshed};
       _isRequesting = false;
     });
 
-    if (result.isAllMandatoryGranted) {
+    if (widget.autoCloseOnComplete && _shouldAutoComplete) {
       await PermissionOnboardingService.setCompleted(
         userId: widget.user.uid,
         role: widget.role,
       );
       if (mounted) widget.onCompleted();
-    } else {
-      _showProceedWithoutPermissionsConfirmation();
     }
   }
 
@@ -169,7 +245,10 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+        ),
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -190,7 +269,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Container(
@@ -230,99 +309,98 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              Text(
-                'You can explore SeSe now without granting all permissions. However, the following features may be limited until enabled:',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  height: 1.4,
-                  color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
-                ),
-              ),
               const SizedBox(height: 14),
-              ...ungranted.map((item) {
-                String effectDescription;
-                switch (item.id) {
-                  case 'location':
-                  case 'precise_location':
-                    effectDescription =
-                        'Live map centering, pickup auto-detection, and navigation.';
-                    break;
-                  case 'notifications':
-                    effectDescription =
-                        'Instant ride requests, message notifications, and arrival alerts.';
-                    break;
-                  case 'photos_storage':
-                    effectDescription =
-                        'Capturing vehicle inspection photos and profile documents.';
-                    break;
-                  default:
-                    effectDescription = item.description;
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2, right: 10),
-                        child: Icon(
-                          item.icon,
-                          size: 18,
-                          color: _seseGold,
+                      Text(
+                        'You can explore SeSe now without granting all permissions. However, the following features may be limited until enabled:',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.4,
+                          color: theme.textTheme.bodyMedium?.color
+                              ?.withValues(alpha: 0.8),
                         ),
                       ),
-                      Expanded(
-                        child: RichText(
-                          text: TextSpan(
-                            style: theme.textTheme.bodyMedium?.copyWith(fontSize: 13),
+                      const SizedBox(height: 12),
+                      ...ungranted.map((item) {
+                        final effectDescription =
+                            item.limitedFeatureNote ?? item.description;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              TextSpan(
-                                text: '${item.title}: ',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 2, right: 10),
+                                child: Icon(
+                                  item.icon,
+                                  size: 18,
+                                  color: _seseGold,
+                                ),
                               ),
-                              TextSpan(
-                                text: effectDescription,
-                                style: TextStyle(
-                                  color: theme.textTheme.bodyMedium?.color
-                                      ?.withValues(alpha: 0.75),
+                              Expanded(
+                                child: RichText(
+                                  text: TextSpan(
+                                    style: theme.textTheme.bodyMedium
+                                        ?.copyWith(fontSize: 13),
+                                    children: [
+                                      TextSpan(
+                                        text: '${item.title}: ',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold),
+                                      ),
+                                      TextSpan(
+                                        text: effectDescription,
+                                        style: TextStyle(
+                                          color: theme
+                                              .textTheme.bodyMedium?.color
+                                              ?.withValues(alpha: 0.75),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ],
                           ),
+                        );
+                      }),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _seseGold.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _seseGold.withValues(alpha: 0.2),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.info_outline_rounded,
+                                size: 20, color: _seseGold),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'You can tap any permission card above or enable these later in your device settings.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 12,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                );
-              }),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: _seseGold.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _seseGold.withValues(alpha: 0.2),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.info_outline_rounded,
-                        size: 20, color: _seseGold),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'You can grant these at any time when using those features, or in your device settings.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Expanded(
@@ -376,7 +454,10 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   }
 
   String get _roleSubtitle {
-    return 'To give you a seamless ride booking and delivery experience, SeSe needs access to the following permissions.';
+    if (widget.role == UserRole.driver) {
+      return 'To receive instant ride and delivery offers, track routes live, and stay connected with customers, tap any permission below or grant them all at once.';
+    }
+    return 'To give you a seamless ride booking and delivery experience, tap any permission below to allow access or grant them all at once.';
   }
 
   @override
@@ -391,18 +472,32 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
-          TextButton(
-            key: const Key('skip_permissions_button'),
-            onPressed: _showProceedWithoutPermissionsConfirmation,
-            child: Text(
-              'Skip for now',
-              style: TextStyle(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
+          if (widget.autoCloseOnComplete)
+            TextButton(
+              key: const Key('skip_permissions_button'),
+              onPressed: _showProceedWithoutPermissionsConfirmation,
+              child: Text(
+                'Skip for now',
+                style: TextStyle(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
+              ),
+            )
+          else
+            TextButton(
+              key: const Key('close_permissions_button'),
+              onPressed: widget.onCompleted,
+              child: Text(
+                'Done',
+                style: TextStyle(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.8),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
               ),
             ),
-          ),
           const SizedBox(width: 8),
         ],
       ),
@@ -475,46 +570,24 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
 
                           const SizedBox(height: 28),
 
-                          // Cards List
+                          // Interactive Cards List
                           ..._bundleItems.map((item) {
                             final status = _statuses[item.id];
                             final isGranted = _isGranted(status);
+                            final isFocused = widget.focusPermission != null &&
+                                item.permission == widget.focusPermission &&
+                                !isGranted;
 
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 14.0),
                               child: _PermissionExplanationCard(
                                 item: item,
+                                status: status,
                                 isGranted: isGranted,
+                                isBusy: _activeItemId == item.id,
+                                isFocused: isFocused,
                                 isDark: isDark,
-                                onTap: () async {
-                                  if (!isGranted) {
-                                    var newStatus =
-                                        await PermissionOnboardingService
-                                            .requestSinglePermission(item);
-                                    if (newStatus.isPermanentlyDenied) {
-                                      await PermissionOnboardingService
-                                          .openSettings();
-                                      if (!mounted) return;
-                                      final refreshed =
-                                          await PermissionOnboardingService
-                                              .checkStatuses([item]);
-                                      newStatus =
-                                          refreshed[item.id] ?? newStatus;
-                                    }
-                                    if (!mounted) return;
-                                    setState(() {
-                                      _statuses[item.id] = newStatus;
-                                    });
-                                    await PermissionOnboardingService.refreshLocationStatus();
-                                    if (_areAllMandatoryGranted) {
-                                      await PermissionOnboardingService.setCompleted(
-                                        userId: widget.user.uid,
-                                        role: widget.role,
-                                      );
-                                      if (mounted) widget.onCompleted();
-                                    }
-                                  }
-                                },
+                                onTap: () => _handleCardTap(item),
                               ),
                             );
                           }),
@@ -552,7 +625,8 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            onPressed: _isRequesting ? null : _handleGrantPermissions,
+                            onPressed:
+                                _isRequesting ? null : _handleGrantPermissions,
                             child: _isRequesting
                                 ? const SizedBox(
                                     width: 24,
@@ -563,9 +637,11 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                                     ),
                                   )
                                 : Text(
-                                    _areAllMandatoryGranted
-                                        ? 'Continue'
-                                        : 'Grant Permissions',
+                                    _areAllItemsGranted
+                                        ? (widget.autoCloseOnComplete
+                                            ? 'Continue ($_grantedCount/$_totalCount)'
+                                            : 'Done ($_grantedCount/$_totalCount)')
+                                        : 'Grant Permissions ($_grantedCount/$_totalCount)',
                                     style: const TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.bold,
@@ -574,11 +650,13 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
                                   ),
                           ),
                         ),
-                        if (!_areAllMandatoryGranted) ...[
+                        if (widget.autoCloseOnComplete &&
+                            !_shouldAutoComplete) ...[
                           const SizedBox(height: 8),
                           TextButton(
                             key: const Key('proceed_without_all_button'),
-                            onPressed: _showProceedWithoutPermissionsConfirmation,
+                            onPressed:
+                                _showProceedWithoutPermissionsConfirmation,
                             child: Text(
                               'Proceed with limited features',
                               style: TextStyle(
@@ -600,10 +678,13 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   }
 }
 
-/// Friendly Explanation Card UI Component
+/// Interactive Explanation Card UI Component
 class _PermissionExplanationCard extends StatelessWidget {
   final PermissionItem item;
+  final PermissionStatus? status;
   final bool isGranted;
+  final bool isBusy;
+  final bool isFocused;
   final bool isDark;
   final VoidCallback onTap;
 
@@ -611,25 +692,73 @@ class _PermissionExplanationCard extends StatelessWidget {
 
   const _PermissionExplanationCard({
     required this.item,
+    required this.status,
     required this.isGranted,
+    required this.isBusy,
+    required this.isFocused,
     required this.isDark,
     required this.onTap,
   });
+
+  bool get _opensSettingsDirectly {
+    if (item.kind != PermissionKind.runtime) return true;
+    return status == PermissionStatus.permanentlyDenied ||
+        status == PermissionStatus.restricted;
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cardBg = isDark ? const Color(0xFF252525) : Colors.white;
+    final isPermanentlyDenied =
+        status == PermissionStatus.permanentlyDenied ||
+            status == PermissionStatus.restricted;
+
+    final Color borderColor;
+    if (isGranted) {
+      borderColor = Colors.green.withValues(alpha: 0.4);
+    } else if (isFocused) {
+      borderColor = _seseGold;
+    } else if (isPermanentlyDenied) {
+      borderColor = Colors.orange.withValues(alpha: 0.55);
+    } else {
+      borderColor = _seseGold.withValues(alpha: 0.35);
+    }
+
+    final String badgeLabel;
+    final IconData badgeIcon;
+    final Color badgeBg;
+    final Color badgeFg;
+
+    if (isGranted) {
+      badgeLabel = 'Granted';
+      badgeIcon = Icons.check_circle_rounded;
+      badgeBg = Colors.green.withValues(alpha: 0.15);
+      badgeFg = Colors.green.shade600;
+    } else if (isPermanentlyDenied) {
+      badgeLabel = 'Settings';
+      badgeIcon = Icons.settings_rounded;
+      badgeBg = Colors.orange.withValues(alpha: 0.18);
+      badgeFg = isDark ? Colors.orangeAccent : Colors.orange.shade900;
+    } else if (item.isMandatory) {
+      badgeLabel = 'Required';
+      badgeIcon = Icons.info_outline_rounded;
+      badgeBg = _seseGold.withValues(alpha: 0.15);
+      badgeFg = isDark ? _seseGold : Colors.amber.shade900;
+    } else {
+      badgeLabel = 'Optional';
+      badgeIcon = Icons.tune_rounded;
+      badgeBg = _seseGold.withValues(alpha: 0.12);
+      badgeFg = isDark ? _seseGold : Colors.amber.shade900;
+    }
 
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isGranted
-              ? Colors.green.withValues(alpha: 0.4)
-              : _seseGold.withValues(alpha: 0.35),
-          width: 1.5,
+          color: borderColor,
+          width: isFocused ? 2.0 : 1.5,
         ),
         boxShadow: [
           BoxShadow(
@@ -643,8 +772,9 @@ class _PermissionExplanationCard extends StatelessWidget {
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
+          key: Key('permission_card_${item.id}'),
           borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
+          onTap: isGranted ? null : onTap,
           child: Padding(
             padding: const EdgeInsets.all(16.0),
             child: Row(
@@ -694,34 +824,24 @@ class _PermissionExplanationCard extends StatelessWidget {
                               vertical: 4,
                             ),
                             decoration: BoxDecoration(
-                              color: isGranted
-                                  ? Colors.green.withValues(alpha: 0.15)
-                                  : _seseGold.withValues(alpha: 0.15),
+                              color: badgeBg,
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
-                                  isGranted
-                                      ? Icons.check_circle_rounded
-                                      : Icons.info_outline_rounded,
+                                  badgeIcon,
                                   size: 14,
-                                  color: isGranted
-                                      ? Colors.green.shade600
-                                      : _seseGold,
+                                  color: badgeFg,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  isGranted ? 'Granted' : 'Required',
+                                  badgeLabel,
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
-                                    color: isGranted
-                                        ? Colors.green.shade600
-                                        : (isDark
-                                            ? _seseGold
-                                            : Colors.amber.shade900),
+                                    color: badgeFg,
                                   ),
                                 ),
                               ],
@@ -741,6 +861,67 @@ class _PermissionExplanationCard extends StatelessWidget {
                           height: 1.35,
                         ),
                       ),
+
+                      if (!isGranted) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            if (isBusy) ...[
+                              const SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: _seseGold,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Opening...',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? _seseGold
+                                      : Colors.amber.shade900,
+                                ),
+                              ),
+                            ] else ...[
+                              Icon(
+                                _opensSettingsDirectly
+                                    ? Icons.settings_outlined
+                                    : Icons.touch_app_rounded,
+                                size: 14,
+                                color: isDark
+                                    ? _seseGold
+                                    : Colors.amber.shade900,
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  _opensSettingsDirectly
+                                      ? 'Tap to open system settings'
+                                      : 'Tap to allow access',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark
+                                        ? _seseGold
+                                        : Colors.amber.shade900,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: isDark
+                                    ? _seseGold
+                                    : Colors.amber.shade900,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),

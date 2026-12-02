@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -39,7 +41,9 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
 
   /// Set once the checkout page is open: a single auto-verify on resume.
   PaymentAuthorization? _pending;
-  bool _autoVerified = false;
+  bool _autoVerifyInFlight = false;
+  StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
+  StreamSubscription<String?>? _intentSub;
 
   static const _quickAmounts = [1300.0, 2000.0, 5000.0, 10000.0, 20000.0];
 
@@ -53,22 +57,27 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
         _config = c;
       });
     });
-    const RemoteKeysService().fetchRemoteKeys().then((keys) {
-      if (!mounted) return;
-      setState(() {
-        _remoteKeys = keys;
-        if (!keys.enablePaystack && keys.enableOpay) {
-          _selectedGateway = 'opay';
-        } else if (keys.enablePaystack) {
-          _selectedGateway = 'paystack';
-        }
-      });
-    });
+    _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
+      (keys) {
+        if (!mounted) return;
+        setState(() {
+          _remoteKeys = keys;
+          if (!keys.enablePaystack && keys.enableOpay) {
+            _selectedGateway = 'opay';
+          } else if (keys.enablePaystack && !keys.enableOpay) {
+            _selectedGateway = 'paystack';
+          }
+        });
+      },
+      onError: (_) {},
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _remoteKeysSub?.cancel();
+    _intentSub?.cancel();
     _amountCtrl.dispose();
     super.dispose();
   }
@@ -77,12 +86,31 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         _pending != null &&
-        !_autoVerified &&
+        !_autoVerifyInFlight &&
         !_busy &&
         mounted) {
-      _autoVerified = true;
-      _verify(pending: _pending!);
+      _autoVerifyInFlight = true;
+      _verify(pending: _pending!).whenComplete(() {
+        if (mounted) _autoVerifyInFlight = false;
+      });
     }
+  }
+
+  void _watchPendingIntent(PaymentAuthorization pending) {
+    _intentSub?.cancel();
+    _intentSub = widget.service
+        .streamPaymentIntentStatus(pending.reference)
+        .listen((status) {
+      if (!mounted) return;
+      final normalized = (status ?? '').toUpperCase();
+      if (normalized == 'SETTLED' || normalized == 'CREDITED') {
+        _intentSub?.cancel();
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sese Credits updated successfully')),
+        );
+      }
+    });
   }
 
   double? get _amount {
@@ -158,9 +186,10 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
       }
       setState(() {
         _pending = browserAuth;
-        _autoVerified = false;
+        _autoVerifyInFlight = false;
         _busy = false;
       });
+      _watchPendingIntent(browserAuth);
     } on PaymentException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -515,13 +544,24 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
                 onPressed: _busy ? null : () => _verify(pending: pending),
               ),
               const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.open_in_browser),
+                label: const Text('Open Checkout Page Again'),
+                onPressed: _busy
+                    ? null
+                    : () => widget.service.launchCheckout(pending.authorizationUrl),
+              ),
+              const SizedBox(height: 4),
               TextButton(
                 onPressed: _busy
                     ? null
-                    : () => setState(() {
+                    : () {
+                        _intentSub?.cancel();
+                        setState(() {
                           _pending = null;
                           _error = null;
-                        }),
+                        });
+                      },
                 child: const Text('Change amount'),
               ),
               const SizedBox(height: 8),

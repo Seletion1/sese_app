@@ -32,6 +32,23 @@ export function formatSequentialId(role: UserRoleType, n: number): string {
 }
 
 /**
+ * Extracts the numeric suffix from a sequential ID string matching [prefix]
+ * (e.g. `parseSequentialNumber("SD0042", "SD") === 42`). Returns null if
+ * the string does not match the expected prefix + digits format.
+ */
+export function parseSequentialNumber(
+  sequentialId: unknown,
+  prefix: string
+): number | null {
+  if (typeof sequentialId !== "string") return null;
+  const trimmed = sequentialId.trim().toUpperCase();
+  const match = new RegExp(`^${prefix}(\\d+)$`).exec(trimmed);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
  * Extracts a normalized registration timestamp (epoch milliseconds) from document data.
  * Checks `createdAt`, `memberSince`, `registeredAt`, and `joinedAt`.
  * Returns Number.MAX_SAFE_INTEGER if no parseable timestamp exists.
@@ -85,7 +102,13 @@ export async function _assignSequentialId(
         snapData?.displayName ??
         ""
     ).trim();
-    const firstName = rawFirst ? rawFirst.split(/\s+/)[0] : (role === "driver" ? "Driver" : "Member");
+    const firstName = rawFirst
+      ? rawFirst.split(/\s+/)[0]
+      : role === "driver"
+        ? "Driver"
+        : role === "staff" || role === "hub"
+          ? "Staff"
+          : "Member";
 
     if (existing && existing.startsWith(expectedPrefix)) {
       // Ensure the lookup indexes exist even if sequentialId was already assigned
@@ -117,20 +140,29 @@ export async function _assignSequentialId(
       return existing;
     }
 
-    // 2. Read dedicated counter document
+    // 2. Read dedicated counter document (take max of count & lastNumber)
     const counterSnap = await tx.get(counterRef);
     const counterData = counterSnap.exists ? (counterSnap.data() as Record<string, unknown>) : {};
-    const current = typeof counterData.count === "number"
-      ? (counterData.count as number)
-      : (typeof counterData.lastNumber === "number" ? (counterData.lastNumber as number) : 0);
-    const next = current + 1;
-    const sequentialId = formatSequentialId(role, next);
+    const currentCount = typeof counterData.count === "number" ? (counterData.count as number) : 0;
+    const lastNum = typeof counterData.lastNumber === "number" ? (counterData.lastNumber as number) : 0;
+    const current = Math.max(currentCount, lastNum);
 
-    // 3. Collision protection: verify uniqueness in unique_sequential_ids
-    const uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(sequentialId);
-    const uniqueIndexSnap = await tx.get(uniqueIndexRef);
-    if (uniqueIndexSnap.exists && uniqueIndexSnap.data()?.ownerUid !== uid) {
-      throw new Error(`Sequential ID collision detected: ${sequentialId} already reserved.`);
+    // 3. Probe forward past any already-reserved slot in unique_sequential_ids
+    let next = current + 1;
+    let sequentialId = formatSequentialId(role, next);
+    let uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(sequentialId);
+
+    for (let attempt = 0; attempt < 200; attempt++) {
+      sequentialId = formatSequentialId(role, next);
+      uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(sequentialId);
+      const uniqueIndexSnap = await tx.get(uniqueIndexRef);
+      if (!uniqueIndexSnap.exists || uniqueIndexSnap.data()?.ownerUid === uid) {
+        break;
+      }
+      if (attempt === 199) {
+        throw new Error(`Sequential ID collision sweep exhausted after ${sequentialId}.`);
+      }
+      next++;
     }
 
     // 4. Update dedicated counter doc
@@ -193,6 +225,135 @@ interface BackfillRequestData {
  *    to the highest issued number so next signup gets lastNumber + 1.
  *  - Generates referralId only when user is verified AND has a phone number.
  */
+interface RoleBackfillConfig {
+  role: "customer" | "driver" | "staff";
+  prefix: "SC" | "SD" | "SH";
+  collection: "users" | "drivers" | "hub_staff";
+  counterPath: string;
+  defaultFirstName: string;
+  isEligible: (data: Record<string, unknown>) => boolean;
+}
+
+async function _backfillRoleSequentialIds(
+  firestore: FirebaseFirestore.Firestore,
+  cfg: RoleBackfillConfig,
+  resetAll: boolean
+): Promise<{ assigned: number; counterSet: number }> {
+  const snap = await firestore.collection(cfg.collection).get();
+  const sortedDocs = snap.docs.slice().sort((a, b) => {
+    const tA = extractRegistrationTimestamp(a.data());
+    const tB = extractRegistrationTimestamp(b.data());
+    if (tA !== tB) return tA - tB;
+    return a.id.localeCompare(b.id);
+  });
+
+  const usedNumbers = new Set<number>();
+  let maxNumber = 0;
+
+  if (!resetAll) {
+    for (const doc of sortedDocs) {
+      const data = doc.data() as Record<string, unknown>;
+      if (!cfg.isEligible(data)) continue;
+      const n = parseSequentialNumber(data.sequentialId, cfg.prefix);
+      if (n !== null && !usedNumbers.has(n)) {
+        usedNumbers.add(n);
+        if (n > maxNumber) maxNumber = n;
+      }
+    }
+  }
+
+  let assigned = 0;
+  let nextCandidate = 1;
+  const seenValidIds = new Set<string>();
+
+  for (const doc of sortedDocs) {
+    const data = doc.data() as Record<string, unknown>;
+    if (!cfg.isEligible(data)) continue;
+
+    const existingRaw = String(data.sequentialId ?? "").trim().toUpperCase();
+    const existingNum = parseSequentialNumber(existingRaw, cfg.prefix);
+    const keepExisting =
+      !resetAll && existingNum !== null && !seenValidIds.has(existingRaw);
+
+    let targetSeqId: string;
+    let targetNum: number;
+
+    if (keepExisting) {
+      targetSeqId = existingRaw;
+      targetNum = existingNum;
+      seenValidIds.add(targetSeqId);
+    } else {
+      if (resetAll) {
+        targetNum = nextCandidate++;
+      } else {
+        let candidate = maxNumber + 1;
+        while (usedNumbers.has(candidate)) candidate++;
+        usedNumbers.add(candidate);
+        maxNumber = candidate;
+        targetNum = candidate;
+      }
+      targetSeqId = formatSequentialId(cfg.role, targetNum);
+      seenValidIds.add(targetSeqId);
+    }
+
+    if (targetNum > maxNumber) maxNumber = targetNum;
+
+    const rawFirst = String(
+      data.firstName ?? data.fullName ?? data.displayName ?? ""
+    ).trim();
+    const firstName = rawFirst
+      ? rawFirst.split(/\s+/)[0]
+      : cfg.defaultFirstName;
+
+    if (!keepExisting || resetAll) {
+      await firestore.runTransaction(async (tx) => {
+        const uniqueIndexRef = firestore
+          .collection("unique_sequential_ids")
+          .doc(targetSeqId);
+        tx.set(
+          uniqueIndexRef,
+          {
+            ownerUid: doc.id,
+            role: cfg.role,
+            sequentialId: targetSeqId,
+            firstName,
+            isVerified: true,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        tx.set(
+          firestore.collection("referral_codes").doc(targetSeqId),
+          {
+            ownerUid: doc.id,
+            referrerId: doc.id,
+            role: cfg.role,
+            code: targetSeqId,
+            firstName,
+            isVerified: true,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        tx.update(doc.ref, { sequentialId: targetSeqId });
+      });
+      assigned++;
+    }
+  }
+
+  await firestore.doc(cfg.counterPath).set(
+    {
+      count: maxNumber,
+      lastNumber: maxNumber,
+      role: cfg.role,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return { assigned, counterSet: maxNumber };
+}
+
 export const backfillSequentialIds = onCall(
   { timeoutSeconds: 540, memory: "512MiB" },
   async (request) => {
@@ -207,160 +368,64 @@ export const backfillSequentialIds = onCall(
     const data = (request.data ?? {}) as BackfillRequestData;
     const resetAll = data.resetAll === true;
 
-    const results = {
-      customersSequentialAssigned: 0,
-      driversSequentialAssigned: 0,
-      staffSequentialAssigned: 0,
-      customerCounterSet: 0,
-      driverCounterSet: 0,
-      staffCounterSet: 0,
-    };
+    const customerRes = await _backfillRoleSequentialIds(
+      firestore,
+      {
+        role: "customer",
+        prefix: "SC",
+        collection: "users",
+        counterPath: COUNTER_DOCS.customer,
+        defaultFirstName: "Member",
+        isEligible: (u) =>
+          u.isProfileVerified === true ||
+          u.verificationStatus === "verified" ||
+          u.verificationStatus === "approved" ||
+          u.isVerifiedCustomer === true,
+      },
+      resetAll
+    );
 
-    // ── 1. Backfill Verified Customers ───────────────────────────────────────
-    const usersSnap = await firestore.collection("users").get();
-    const sortedUsers = usersSnap.docs.slice().sort((a, b) => {
-      const tA = extractRegistrationTimestamp(a.data());
-      const tB = extractRegistrationTimestamp(b.data());
-      if (tA !== tB) return tA - tB;
-      return a.id.localeCompare(b.id);
-    });
+    const driverRes = await _backfillRoleSequentialIds(
+      firestore,
+      {
+        role: "driver",
+        prefix: "SD",
+        collection: "drivers",
+        counterPath: COUNTER_DOCS.driver,
+        defaultFirstName: "Driver",
+        isEligible: (d) =>
+          d.isProfileVerified === true ||
+          d.verificationStatus === "verified" ||
+          d.verificationStatus === "approved",
+      },
+      resetAll
+    );
 
-    let customerIndex = 0;
-    for (const doc of sortedUsers) {
-      const uData = doc.data() as Record<string, unknown>;
-      const isVerified =
-        uData.isProfileVerified === true ||
-        uData.verificationStatus === "verified" ||
-        uData.verificationStatus === "approved" ||
-        uData.isVerifiedCustomer === true;
-      if (!isVerified) continue;
-
-      customerIndex++;
-      const existingSeqId = uData.sequentialId as string | undefined;
-      const expectedSeqId = formatSequentialId("customer", customerIndex);
-      const rawFirst = String(uData.firstName ?? uData.fullName ?? uData.displayName ?? "").trim();
-      const firstName = rawFirst ? rawFirst.split(/\s+/)[0] : "Member";
-
-      if (resetAll || !existingSeqId || !existingSeqId.startsWith("SC") || existingSeqId !== expectedSeqId) {
-        await firestore.runTransaction(async (tx) => {
-          const uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(expectedSeqId);
-          tx.set(uniqueIndexRef, {
-            ownerUid: doc.id,
-            role: "customer",
-            sequentialId: expectedSeqId,
-            firstName,
-            isVerified: true,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-          tx.update(doc.ref, { sequentialId: expectedSeqId });
-        });
-        results.customersSequentialAssigned++;
-      }
-    }
-
-    // Set dedicated customer counter to highest issued number
-    await firestore.doc(COUNTER_DOCS.customer).set({
-      count: customerIndex,
-      lastNumber: customerIndex,
-      role: "customer",
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
-    results.customerCounterSet = customerIndex;
-
-    // ── 2. Backfill Verified Drivers ─────────────────────────────────────────
-    const driversSnap = await firestore.collection("drivers").get();
-    const sortedDrivers = driversSnap.docs.slice().sort((a, b) => {
-      const tA = extractRegistrationTimestamp(a.data());
-      const tB = extractRegistrationTimestamp(b.data());
-      if (tA !== tB) return tA - tB;
-      return a.id.localeCompare(b.id);
-    });
-
-    let driverIndex = 0;
-    for (const doc of sortedDrivers) {
-      const dData = doc.data() as Record<string, unknown>;
-      const isVerified =
-        dData.isProfileVerified === true ||
-        dData.verificationStatus === "verified" ||
-        dData.verificationStatus === "approved";
-      if (!isVerified) continue;
-
-      driverIndex++;
-      const existingSeqId = dData.sequentialId as string | undefined;
-      const expectedSeqId = formatSequentialId("driver", driverIndex);
-      const rawFirst = String(dData.firstName ?? dData.fullName ?? dData.displayName ?? "").trim();
-      const firstName = rawFirst ? rawFirst.split(/\s+/)[0] : "Driver";
-
-      if (resetAll || !existingSeqId || !existingSeqId.startsWith("SD") || existingSeqId !== expectedSeqId) {
-        await firestore.runTransaction(async (tx) => {
-          const uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(expectedSeqId);
-          tx.set(uniqueIndexRef, {
-            ownerUid: doc.id,
-            role: "driver",
-            sequentialId: expectedSeqId,
-            firstName,
-            isVerified: true,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-          tx.update(doc.ref, { sequentialId: expectedSeqId });
-        });
-        results.driversSequentialAssigned++;
-      }
-    }
-
-    // Set dedicated driver counter to highest issued number
-    await firestore.doc(COUNTER_DOCS.driver).set({
-      count: driverIndex,
-      lastNumber: driverIndex,
-      role: "driver",
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
-    results.driverCounterSet = driverIndex;
-
-    // ── 3. Backfill Hub Staff ────────────────────────────────────────────────
-    const staffSnap = await firestore.collection("hub_staff").get();
-    const sortedStaff = staffSnap.docs.slice().sort((a, b) => {
-      const tA = extractRegistrationTimestamp(a.data());
-      const tB = extractRegistrationTimestamp(b.data());
-      if (tA !== tB) return tA - tB;
-      return a.id.localeCompare(b.id);
-    });
-
-    let staffIndex = 0;
-    for (const doc of sortedStaff) {
-      staffIndex++;
-      const sData = doc.data() as Record<string, unknown>;
-      const existingSeqId = sData.sequentialId as string | undefined;
-      const expectedSeqId = formatSequentialId("staff", staffIndex);
-
-      if (resetAll || !existingSeqId || !existingSeqId.startsWith("SH") || existingSeqId !== expectedSeqId) {
-        await firestore.runTransaction(async (tx) => {
-          const uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(expectedSeqId);
-          tx.set(uniqueIndexRef, {
-            ownerUid: doc.id,
-            role: "staff",
-            sequentialId: expectedSeqId,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-          tx.update(doc.ref, { sequentialId: expectedSeqId });
-        });
-        results.staffSequentialAssigned++;
-      }
-    }
-
-    // Set dedicated staff counter to highest issued number
-    await firestore.doc(COUNTER_DOCS.staff).set({
-      count: staffIndex,
-      lastNumber: staffIndex,
-      role: "staff",
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
-    results.staffCounterSet = staffIndex;
+    const staffRes = await _backfillRoleSequentialIds(
+      firestore,
+      {
+        role: "staff",
+        prefix: "SH",
+        collection: "hub_staff",
+        counterPath: COUNTER_DOCS.staff,
+        defaultFirstName: "Staff",
+        isEligible: (s) =>
+          s.active !== false && s.status !== "revoked" && s.status !== "suspended",
+      },
+      resetAll
+    );
 
     return {
       success: true,
       message: "Sequential ID & Referral Code backfill completed successfully.",
-      results,
+      results: {
+        customersSequentialAssigned: customerRes.assigned,
+        driversSequentialAssigned: driverRes.assigned,
+        staffSequentialAssigned: staffRes.assigned,
+        customerCounterSet: customerRes.counterSet,
+        driverCounterSet: driverRes.counterSet,
+        staffCounterSet: staffRes.counterSet,
+      },
     };
   }
 );

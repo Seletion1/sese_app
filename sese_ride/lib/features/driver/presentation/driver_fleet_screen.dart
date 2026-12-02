@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
@@ -16,6 +18,7 @@ class DriverFleetScreen extends StatefulWidget {
     required String docType,
     required String localPath,
   })? uploadDocument;
+  final Future<DateTime?> Function(VehicleDocSlot slot)? pickExpiryDate;
 
   final bool isOnline;
 
@@ -27,6 +30,7 @@ class DriverFleetScreen extends StatefulWidget {
     this.config,
     this.pickImage,
     this.uploadDocument,
+    this.pickExpiryDate,
   });
 
   @override
@@ -157,6 +161,7 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
         config: widget.config,
         pickImage: widget.pickImage,
         uploadDocument: widget.uploadDocument,
+        pickExpiryDate: widget.pickExpiryDate,
       ),
     );
     if (registered == null || !mounted) return;
@@ -176,6 +181,7 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
         config: widget.config,
         pickImage: widget.pickImage,
         uploadDocument: widget.uploadDocument,
+        pickExpiryDate: widget.pickExpiryDate,
         vehicle: vehicle,
       ),
     );
@@ -187,6 +193,65 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
         ),
       );
       _loadFleet();
+    }
+  }
+
+  Future<void> _confirmRemoveVehicle(VehicleModel vehicle) async {
+    if (widget.isOnline && vehicle.isActiveSelected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Go offline before removing your active vehicle.'),
+        ),
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Vehicle?'),
+        content: Text(
+          'Removing ${vehicle.displayTitle} (${vehicle.licensePlate}) will also release its plate number so it is no longer bound to this account.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.fleetService.releaseVehicle(
+        driverId: widget.driverId,
+        vehicleId: vehicle.id,
+        isOnline: widget.isOnline,
+      );
+      if (!mounted) return;
+      setState(() {
+        _vehicles.removeWhere((v) => v.id == vehicle.id);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vehicle removed and plate number released.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      unawaited(_loadFleet());
+    } on DriverFleetUploadException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.userMessage)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not remove vehicle. Please try again.')),
+      );
     }
   }
 
@@ -506,6 +571,17 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
                     ),
                     onPressed: () => _openEditVehicleSheet(vehicle),
                   ),
+                if (!vehicle.isActiveSelected && (!isApproved || _vehicles.length > 1))
+                  TextButton.icon(
+                    key: Key('remove_vehicle_${vehicle.id}'),
+                    icon: const Icon(Icons.delete_outline, size: 14),
+                    label: const Text('Remove'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade700,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => _confirmRemoveVehicle(vehicle),
+                  ),
               ],
             ),
           ],
@@ -530,6 +606,7 @@ class _AddVehicleSheet extends StatelessWidget {
     required String docType,
     required String localPath,
   })? uploadDocument;
+  final Future<DateTime?> Function(VehicleDocSlot slot)? pickExpiryDate;
   final VehicleModel? vehicle;
 
   const _AddVehicleSheet({
@@ -538,6 +615,7 @@ class _AddVehicleSheet extends StatelessWidget {
     this.config,
     this.pickImage,
     this.uploadDocument,
+    this.pickExpiryDate,
     this.vehicle,
   });
 
@@ -582,6 +660,7 @@ class _AddVehicleSheet extends StatelessWidget {
                     config: config,
                     pickImage: pickImage,
                     uploadDocument: uploadDocument,
+                    pickExpiryDate: pickExpiryDate,
                     existingVehicle: vehicle,
                     // Pop with the vehicle so the caller refreshes the list
                     // only on a real submission, never on a dismissal.

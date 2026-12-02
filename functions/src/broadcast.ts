@@ -78,13 +78,23 @@ async function assertBroadcastAdmin(
   } catch {
     // Fall through to the RBAC lookup.
   }
+  const firebaseInfo = (token?.firebase ?? {}) as Record<string, any>;
+  const isGoogleProvider = firebaseInfo.sign_in_provider === "google.com";
+  const emailVerified = token?.email_verified === true || isGoogleProvider;
   const mail = (email ?? "").trim().toLowerCase();
-  if (mail === OWNER_EMAIL || isPlatformOwnerEmail(mail)) return;
-  if (mail) {
+  if (emailVerified && (mail === OWNER_EMAIL || isPlatformOwnerEmail(mail))) return;
+  if (mail && emailVerified) {
     try {
       const snap = await db().collection("hub_staff").doc(mail).get();
       const data = snap.data();
-      if (snap.exists && data?.active !== false) {
+      const staffStatus = String(data?.status ?? "active").toLowerCase().trim();
+      if (
+        snap.exists &&
+        data?.active === true &&
+        staffStatus !== "revoked" &&
+        staffStatus !== "suspended" &&
+        staffStatus !== "inactive"
+      ) {
         const role = String(data?.role ?? "");
         const perms: unknown = data?.assignedPermissions;
         const grants = Array.isArray(perms)

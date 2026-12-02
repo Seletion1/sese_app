@@ -2,7 +2,8 @@ import * as admin from "firebase-admin";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { HttpsError, onRequest } from "firebase-functions/v2/https";
 
-import { requireAccountActive, guardedOnCall } from "./accountGuard";
+import { requireAccountActive, guardedOnCall, hubAdminOnCall } from "./accountGuard";
+import { assertHubStaffOrAdmin } from "./verification";
 
 /**
  * Paystack Collections (inline card, bank transfer, USSD, mobile money).
@@ -39,19 +40,23 @@ const MAX_AMOUNT_KOBO = 50_000_000;
 type PaymentPurpose = "driver_credit" | "trip_payment";
 
 async function paystackSecret(): Promise<string> {
+  // Prefer Hub-managed secret in system_config/paystack_secrets so admin
+  // updates in SeseHub take effect immediately even if .env holds a fallback.
+  if (admin.apps.length > 0) {
+    try {
+      const snap = await db().collection("system_config").doc("paystack_secrets").get();
+      if (snap.exists) {
+        const sec = String(snap.data()?.secretKey ?? "").trim();
+        if (sec) return sec;
+      }
+    } catch (_) {}
+  }
+
   const envSecret =
     process.env.PAYSTACK_API_KEY ?? process.env.PAYSTACK_SECRET_KEY;
   if (envSecret && envSecret.trim()) {
     return envSecret.trim();
   }
-
-  try {
-    const snap = await db().collection("system_config").doc("paystack_secrets").get();
-    if (snap.exists) {
-      const sec = String(snap.data()?.secretKey ?? "").trim();
-      if (sec) return sec;
-    }
-  } catch (_) {}
 
   throw new HttpsError("failed-precondition", "PAYSTACK_NOT_CONFIGURED");
 }
@@ -70,70 +75,76 @@ export interface OPayConfig {
 }
 
 export async function opayConfig(): Promise<OPayConfig> {
-  let secret = (process.env.OPAY_SECRET_KEY ?? process.env.OPAY_PRV_KEY ?? "").trim();
-  let publicKey = (process.env.OPAY_PUBLIC_KEY ?? process.env.OPAY_PUB_KEY ?? "").trim();
-  let merchantId = (process.env.OPAY_MERCHANT_ID ?? "").trim();
+  let secret = "";
+  let publicKey = "";
+  let merchantId = "";
 
-  // 1. Check system_config/opay_secrets
-  try {
-    const snap = await db().collection("system_config").doc("opay_secrets").get();
-    if (snap.exists) {
-      const d = snap.data() ?? {};
-      if (!secret) {
+  // 1. Check Hub-managed system_config/opay_secrets and mirror docs first.
+  if (admin.apps.length > 0) {
+    try {
+      const snap = await db().collection("system_config").doc("opay_secrets").get();
+      if (snap.exists) {
+        const d = snap.data() ?? {};
         const s = String(
           d.secretKey ?? d.secret_key ?? d.opaySecretKey ?? d.opay_secret_key ?? ""
         ).trim();
         if (s) secret = s;
-      }
-      if (!merchantId) {
         const m = String(
           d.merchantId ?? d.merchant_id ?? d.opayMerchantId ?? d.opay_merchant_id ?? ""
         ).trim();
         if (m) merchantId = m;
-      }
-      if (!publicKey) {
         const p = String(
           d.publicKey ?? d.public_key ?? d.opayPublicKey ?? d.opay_public_key ?? ""
         ).trim();
         if (p) publicKey = p;
       }
+    } catch (e) {
+      console.warn("opayConfig: error reading system_config/opay_secrets:", e);
     }
-  } catch (e) {
-    console.warn("opayConfig: error reading system_config/opay_secrets:", e);
+
+    const configDocs = ["system_config/remote_keys", "system_configs/global_default", "system_config/global_default"];
+    for (const docPath of configDocs) {
+      if (secret && merchantId && publicKey) break;
+      try {
+        const [coll, docId] = docPath.split("/");
+        const keySnap = await db().collection(coll).doc(docId).get();
+        if (keySnap.exists) {
+          const d = keySnap.data() ?? {};
+          if (!secret) {
+            const s = String(
+              d.opaySecretKey ?? d.opay_secret_key ?? d.secretKey ?? d.secret_key ?? ""
+            ).trim();
+            if (s) secret = s;
+          }
+          if (!merchantId) {
+            const m = String(
+              d.opayMerchantId ?? d.opay_merchant_id ?? d.merchantId ?? d.merchant_id ?? ""
+            ).trim();
+            if (m) merchantId = m;
+          }
+          if (!publicKey) {
+            const p = String(
+              d.opayPublicKey ?? d.opay_public_key ?? d.publicKey ?? d.public_key ?? ""
+            ).trim();
+            if (p) publicKey = p;
+          }
+        }
+      } catch (_) {}
+    }
   }
 
-  // 2. Check system_config/remote_keys and system_configs/global_default
-  const configDocs = ["system_config/remote_keys", "system_configs/global_default", "system_config/global_default"];
-  for (const docPath of configDocs) {
-    if (secret && merchantId && publicKey) break;
-    try {
-      const [coll, docId] = docPath.split("/");
-      const keySnap = await db().collection(coll).doc(docId).get();
-      if (keySnap.exists) {
-        const d = keySnap.data() ?? {};
-        if (!secret) {
-          const s = String(
-            d.opaySecretKey ?? d.opay_secret_key ?? d.secretKey ?? d.secret_key ?? ""
-          ).trim();
-          if (s) secret = s;
-        }
-        if (!merchantId) {
-          const m = String(
-            d.opayMerchantId ?? d.opay_merchant_id ?? d.merchantId ?? d.merchant_id ?? ""
-          ).trim();
-          if (m) merchantId = m;
-        }
-        if (!publicKey) {
-          const p = String(
-            d.opayPublicKey ?? d.opay_public_key ?? d.publicKey ?? d.public_key ?? ""
-          ).trim();
-          if (p) publicKey = p;
-        }
-      }
-    } catch (_) {}
+  // 2. Fallback to environment secrets (.env / Secrets Manager).
+  if (!secret) {
+    secret = (process.env.OPAY_SECRET_KEY ?? process.env.OPAY_PRV_KEY ?? "").trim();
+  }
+  if (!publicKey) {
+    publicKey = (process.env.OPAY_PUBLIC_KEY ?? process.env.OPAY_PUB_KEY ?? "").trim();
+  }
+  if (!merchantId) {
+    merchantId = (process.env.OPAY_MERCHANT_ID ?? "").trim();
   }
 
-  if (!secret || !merchantId) {
+  if (!secret || !merchantId || !publicKey) {
     console.error(
       `opayConfig failed: secret=${secret ? "PRESENT" : "MISSING"}, merchantId=${merchantId ? merchantId : "MISSING"}, publicKey=${publicKey ? "PRESENT" : "MISSING"}`
     );
@@ -141,6 +152,85 @@ export async function opayConfig(): Promise<OPayConfig> {
   }
 
   return { secretKey: secret, publicKey, merchantId };
+}
+
+export interface OpayCashierCreatePayloadInput {
+  reference: string;
+  amountKobo: number;
+  callbackUrl: string;
+  email: string;
+  uid: string;
+  purpose: PaymentPurpose;
+}
+
+/**
+ * Builds the request payload for OPay `/api/v1/international/cashier/create`.
+ * OPay requires `amount: { total: <integer kobo>, currency }` and integer `expireAt`.
+ */
+export function buildOpayCashierCreatePayload(input: OpayCashierCreatePayloadInput) {
+  const productName =
+    input.purpose === "trip_payment" ? "Trip Payment" : "Sese Credits Top-Up";
+  const productDescription = "SeSe Ride Direct Checkout";
+  const amountTotal = Math.round(input.amountKobo);
+
+  return {
+    country: "NG",
+    reference: input.reference,
+    amount: {
+      total: amountTotal,
+      currency: "NGN",
+    },
+    returnUrl: input.callbackUrl,
+    callbackUrl: input.callbackUrl,
+    cancelUrl: `${input.callbackUrl}?status=cancelled`,
+    expireAt: 30,
+    userInfo: {
+      userEmail: input.email,
+      userId: input.uid,
+    },
+    product: {
+      name: productName,
+      description: productDescription,
+    },
+    productList: [
+      {
+        productId: input.purpose,
+        name: productName,
+        description: productDescription,
+        price: amountTotal,
+        quantity: 1,
+      },
+    ],
+  };
+}
+
+/**
+ * Extracts integer Kobo amount and uppercase ISO currency from an OPay status
+ * or webhook payload, handling both object `{ total, currency }` (minor unit)
+ * and legacy flat string/number formats safely.
+ */
+export function parseOpayAmountAndCurrency(data: Record<string, unknown>): {
+  paidKobo: number;
+  currency: string;
+} {
+  const rawAmt = data["amount"];
+  if (rawAmt !== null && typeof rawAmt === "object") {
+    const obj = rawAmt as Record<string, unknown>;
+    const currency = String(obj["currency"] ?? data["currency"] ?? "NGN").toUpperCase();
+    const total = Number(obj["total"] ?? 0);
+    return {
+      paidKobo: Number.isFinite(total) ? Math.round(total) : 0,
+      currency,
+    };
+  }
+
+  const currency = String(data["currency"] ?? "NGN").toUpperCase();
+  const paidNaira =
+    typeof rawAmt === "number" ? rawAmt : parseFloat(String(rawAmt ?? "0"));
+  return {
+    paidKobo: Number.isFinite(paidNaira) ? Math.round(paidNaira * 100) : 0,
+    currency,
+  };
 }
 
 /**
@@ -351,11 +441,58 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
       rawPurpose === "trip_payment" ? "trip_payment" : "driver_credit";
 
     const tripId = typeof d.tripId === "string" ? d.tripId.trim() : "";
-    if (purpose === "trip_payment" && !tripId) {
-      throw new HttpsError(
-        "invalid-argument",
-        "tripId is required for trip payments."
+    let authoritativeAmountKobo = amountKobo;
+    if (purpose === "trip_payment") {
+      if (!tripId) {
+        throw new HttpsError(
+          "invalid-argument",
+          "tripId is required for trip payments."
+        );
+      }
+      const tripSnap = await db().collection("trips").doc(tripId).get();
+      if (!tripSnap.exists) {
+        throw new HttpsError("not-found", "Trip not found.");
+      }
+      const tripData = tripSnap.data() ?? {};
+      if (String(tripData["customerId"] ?? "") !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "You can only initiate payment for your own trip."
+        );
+      }
+      const tripStatus = String(tripData["status"] ?? "").toUpperCase();
+      if (tripStatus === "COMPLETED" || tripStatus === "CANCELLED") {
+        throw new HttpsError(
+          "failed-precondition",
+          "This trip is already closed and cannot be paid for."
+        );
+      }
+      // Server-authoritative fare enforcement: never let a client initiate
+      // a ₦100 checkout for a higher-fare trip and flip the trip to paid.
+      const tiers = Array.isArray(tripData["fareTiers"])
+        ? (tripData["fareTiers"] as Array<Record<string, unknown>>)
+        : [];
+      const tierFare = tiers.length > 0 ? Number(tiers[0]["fareAmount"] ?? 0) : 0;
+      const serverFareNaira = Number(
+        tripData["proposedFare"] ??
+          tripData["fare"] ??
+          tripData["baseFare"] ??
+          tierFare ??
+          0
       );
+      const serverFareKobo =
+        Number.isFinite(serverFareNaira) && serverFareNaira > 0
+          ? Math.round(serverFareNaira * 100)
+          : 0;
+      if (serverFareKobo >= MIN_AMOUNT_KOBO && amountKobo < serverFareKobo) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Payment amount cannot be less than the authorized trip fare."
+        );
+      }
+      if (serverFareKobo >= MIN_AMOUNT_KOBO) {
+        authoritativeAmountKobo = serverFareKobo;
+      }
     }
 
     const email =
@@ -377,7 +514,7 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
         reference,
         userId: uid,
         email,
-        amountKobo,
+        amountKobo: authoritativeAmountKobo,
         currency: "NGN",
         purpose,
         gateway: "opay",
@@ -397,24 +534,14 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
       try {
         const data = await opayPost(
           "/api/v1/international/cashier/create",
-          {
-            country: "NG",
+          buildOpayCashierCreatePayload({
             reference,
-            amount: (amountKobo / 100).toFixed(2),
-            currency: "NGN",
-            returnUrl: callbackUrl,
+            amountKobo: authoritativeAmountKobo,
             callbackUrl,
-            cancelUrl: `${callbackUrl}?status=cancelled`,
-            expireAt: "30",
-            userInfo: {
-              userEmail: email,
-              userId: uid,
-            },
-            product: {
-              name: purpose === "trip_payment" ? "Trip Payment" : "Sese Credits Top-Up",
-              description: "SeSe Ride Direct Checkout",
-            },
-          },
+            email,
+            uid,
+            purpose,
+          }),
           config
         );
         orderNo = String(data["orderNo"] ?? "");
@@ -446,7 +573,7 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
       reference,
       userId: uid,
       email,
-      amountKobo,
+      amountKobo: authoritativeAmountKobo,
       currency: "NGN",
       purpose,
       gateway: "paystack",
@@ -468,13 +595,13 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
         "/transaction/initialize",
         {
           email,
-          amount: amountKobo,
+          amount: authoritativeAmountKobo,
           currency: "NGN",
           reference,
           callback_url: callbackUrl,
           metadata: {
             userId: uid,
-            amount: amountKobo,
+            amount: authoritativeAmountKobo,
             transactionType: purpose === "trip_payment" ? "trip_payment" : "driver_credit_topup",
             purpose,
             gateway: "paystack",
@@ -760,14 +887,10 @@ export const verifyPayment = guardedOnCall<VerifyPaymentData>(async (request) =>
         "Payment was not successful. No money was taken from your wallet flow."
       );
     }
-    if (String(data["currency"] ?? "NGN") !== "NGN") {
+    const { paidKobo, currency } = parseOpayAmountAndCurrency(data);
+    if (currency !== "NGN") {
       throw new HttpsError("data-loss", "Unexpected payment currency.");
     }
-
-    const rawAmt = data["amount"];
-    const paidNaira =
-      typeof rawAmt === "number" ? rawAmt : parseFloat(String(rawAmt ?? "0"));
-    const paidKobo = Math.round(paidNaira * 100);
     return settleIntent(reference, paidKobo);
   }
 
@@ -915,16 +1038,12 @@ export const opayWebhook = onRequest(async (req, res) => {
     // Direct status confirmation with OPay status API to prevent replay/tampering
     const statusData = await opayGetStatus(reference, orderNo, config);
     if (statusData["status"] === "SUCCESS") {
-      const currency = String(statusData["currency"] ?? "NGN").toUpperCase();
+      const { paidKobo, currency } = parseOpayAmountAndCurrency(statusData);
       if (currency !== "NGN") {
         console.warn(`opayWebhook rejected non-NGN currency: ${currency}`);
         res.status(400).send("Unsupported currency");
         return;
       }
-      const rawAmt = statusData["amount"];
-      const paidNaira =
-        typeof rawAmt === "number" ? rawAmt : parseFloat(String(rawAmt ?? "0"));
-      const paidKobo = Math.round(paidNaira * 100);
       if (paidKobo > 0) {
         await settleIntent(reference, paidKobo);
       }
@@ -1014,3 +1133,119 @@ export async function chargePaystackCardAuthorization(
     };
   }
 }
+
+function maskKeyPreview(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= 10) {
+    return `${trimmed.slice(0, 3)}••••${trimmed.slice(-2)}`;
+  }
+  return `${trimmed.slice(0, 8)}••••${trimmed.slice(-4)}`;
+}
+
+/**
+ * Hub-only callable returning sanitized Paystack and OPay configuration status
+ * across Firestore (`system_config/remote_keys`, `system_config/paystack_secrets`,
+ * `system_config/opay_secrets`, `system_configs/global_default`) AND backend
+ * runtime environment variables (`.env` / Secrets Manager). Never returns raw
+ * secret keys.
+ */
+export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
+  await assertHubStaffOrAdmin(request.auth);
+
+  const [remoteSnap, paystackSnap, opaySnap, globalSnap] = await Promise.all([
+    db().collection("system_config").doc("remote_keys").get(),
+    db().collection("system_config").doc("paystack_secrets").get(),
+    db().collection("system_config").doc("opay_secrets").get(),
+    db().collection("system_configs").doc("global_default").get(),
+  ]);
+
+  const remote = remoteSnap.exists ? remoteSnap.data() ?? {} : {};
+  const paystackSecrets = paystackSnap.exists ? paystackSnap.data() ?? {} : {};
+  const opaySecrets = opaySnap.exists ? opaySnap.data() ?? {} : {};
+  const globalCfg = globalSnap.exists ? globalSnap.data() ?? {} : {};
+
+  const paystackPublicKey = String(
+    remote.paystackPublicKey ??
+      paystackSecrets.publicKey ??
+      globalCfg.paystackPublicKey ??
+      process.env.PAYSTACK_PUBLIC_KEY ??
+      ""
+  ).trim();
+
+  const firestorePaystackSecret = String(paystackSecrets.secretKey ?? "").trim();
+  const envPaystackSecret = String(
+    process.env.PAYSTACK_API_KEY ?? process.env.PAYSTACK_SECRET_KEY ?? ""
+  ).trim();
+  const effectivePaystackSecret = firestorePaystackSecret || envPaystackSecret;
+  const paystackSecretSource = firestorePaystackSecret
+    ? "firestore"
+    : envPaystackSecret
+      ? "env"
+      : "none";
+
+  let paystackMode: "live" | "test" | "unknown" = "unknown";
+  const modeProbe = (effectivePaystackSecret || paystackPublicKey).toLowerCase();
+  if (modeProbe.includes("_live_")) {
+    paystackMode = "live";
+  } else if (modeProbe.includes("_test_")) {
+    paystackMode = "test";
+  }
+
+  const firestoreOpaySecret = String(
+    opaySecrets.secretKey ??
+      opaySecrets.secret_key ??
+      opaySecrets.opaySecretKey ??
+      remote.opaySecretKey ??
+      globalCfg.opaySecretKey ??
+      ""
+  ).trim();
+  const envOpaySecret = String(
+    process.env.OPAY_SECRET_KEY ?? process.env.OPAY_PRV_KEY ?? ""
+  ).trim();
+  const effectiveOpaySecret = firestoreOpaySecret || envOpaySecret;
+
+  const opayPublicKey = String(
+    opaySecrets.publicKey ??
+      opaySecrets.public_key ??
+      opaySecrets.opayPublicKey ??
+      remote.opayPublicKey ??
+      globalCfg.opayPublicKey ??
+      process.env.OPAY_PUBLIC_KEY ??
+      process.env.OPAY_PUB_KEY ??
+      ""
+  ).trim();
+
+  const opayMerchantId = String(
+    opaySecrets.merchantId ??
+      opaySecrets.merchant_id ??
+      opaySecrets.opayMerchantId ??
+      remote.opayMerchantId ??
+      globalCfg.opayMerchantId ??
+      process.env.OPAY_MERCHANT_ID ??
+      ""
+  ).trim();
+
+  return {
+    enablePaystack: remote.enablePaystack !== false,
+    enableOpay: remote.enableOpay !== false,
+    paystackPublicKey,
+    paystackPublicKeyConfigured: paystackPublicKey.length > 0,
+    paystackSecretConfigured: effectivePaystackSecret.length > 0,
+    paystackSecretSource,
+    paystackSecretPreview: maskKeyPreview(effectivePaystackSecret),
+    paystackMode,
+    opayMerchantId,
+    opayMerchantIdConfigured: opayMerchantId.length > 0,
+    opayPublicKey,
+    opayPublicKeyConfigured: opayPublicKey.length > 0,
+    opayPublicKeyPreview: maskKeyPreview(opayPublicKey),
+    opaySecretConfigured: effectiveOpaySecret.length > 0,
+    opaySecretSource: firestoreOpaySecret
+      ? "firestore"
+      : envOpaySecret
+        ? "env"
+        : "none",
+    opaySecretPreview: maskKeyPreview(effectiveOpaySecret),
+  };
+});

@@ -640,7 +640,7 @@ class _AuthScreenState extends State<AuthScreen> {
       case 'already-exists':
         return (message != null && message.trim().isNotEmpty)
             ? message.trim()
-            : 'An account with this email already exists. Please sign in or use Forgot Password.';
+            : IdentifierAvailabilityResult.genericConflictMessage;
       case 'account-exists-with-different-credential':
       case 'credential-already-in-use':
       case 'provider-already-linked':

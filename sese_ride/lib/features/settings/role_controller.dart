@@ -67,14 +67,55 @@ class RoleController extends ChangeNotifier {
 
   /// Synchronous cache lookup for instantaneous 0ms frame-1 UI rendering.
   UserRole getCachedRoleSync(String userId, UserRole fallbackRole) {
+    final fallbackOwner =
+        LocalCacheService.instance.getString(_fallbackLastUidKey);
     final cachedStr = LocalCacheService.instance.getString(_localModeKey(userId)) ??
-        LocalCacheService.instance.getString(_fallbackLocalModeKey);
+        ((fallbackOwner == null || fallbackOwner == userId)
+            ? LocalCacheService.instance.getString(_fallbackLocalModeKey)
+            : null);
     final role = _modeFromString(cachedStr);
     if (role != null) {
       _currentRole = role;
       return role;
     }
-    return _currentRole != UserRole.customer ? _currentRole : fallbackRole;
+    _currentRole = fallbackRole;
+    return fallbackRole;
+  }
+
+  /// Clears active in-memory role state and persisted mode caches on sign-out
+  /// or account switch so the next account starts cleanly on its own role.
+  Future<void> clearSession({String? userId}) async {
+    _cancelCountdownTimer();
+    _hasActiveTripProtection = false;
+    _remainingCountdownSeconds = 600;
+    _countdownUserId = null;
+    _countdownExpiresAtMs = null;
+    _onCountdownExpired = null;
+    _currentRole = UserRole.customer;
+    notifyListeners();
+
+    await LocalCacheService.instance.remove(_fallbackLocalModeKey);
+    await LocalCacheService.instance.remove(_fallbackLocalModeUpdatedAtKey);
+    await LocalCacheService.instance.remove(_fallbackLastUidKey);
+    if (userId != null && userId.isNotEmpty) {
+      await LocalCacheService.instance.remove(_localModeKey(userId));
+      await LocalCacheService.instance.remove(_localModeUpdatedAtKey(userId));
+      await LocalCacheService.instance.remove(_localProtectionExpiryKey(userId));
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_fallbackLocalModeKey);
+      await prefs.remove(_fallbackLocalModeUpdatedAtKey);
+      await prefs.remove(_fallbackLastUidKey);
+      if (userId != null && userId.isNotEmpty) {
+        await prefs.remove(_localModeKey(userId));
+        await prefs.remove(_localModeUpdatedAtKey(userId));
+        await prefs.remove(_localProtectionExpiryKey(userId));
+      }
+    } catch (e) {
+      debugPrint('RoleController.clearSession error: $e');
+    }
   }
 
   /// Restores the last user-selected ride mode, choosing the newest local or
@@ -91,10 +132,12 @@ class RoleController extends ChangeNotifier {
     int? localProtectionExpiryMs;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final fallbackOwner = prefs.getString(_fallbackLastUidKey);
+      final allowFallback = fallbackOwner == null || fallbackOwner == userId;
       localMode = prefs.getString(_localModeKey(userId)) ??
-          prefs.getString(_fallbackLocalModeKey);
+          (allowFallback ? prefs.getString(_fallbackLocalModeKey) : null);
       localUpdatedAtMs = prefs.getInt(_localModeUpdatedAtKey(userId)) ??
-          prefs.getInt(_fallbackLocalModeUpdatedAtKey) ??
+          (allowFallback ? prefs.getInt(_fallbackLocalModeUpdatedAtKey) : null) ??
           0;
       localProtectionExpiryMs =
           prefs.getInt(_localProtectionExpiryKey(userId));
@@ -182,12 +225,14 @@ class RoleController extends ChangeNotifier {
     final updatedAtMs = DateTime.now().millisecondsSinceEpoch;
     LocalCacheService.instance.setString(_localModeKey(userId), role.name);
     LocalCacheService.instance.setString(_fallbackLocalModeKey, role.name);
+    LocalCacheService.instance.setString(_fallbackLastUidKey, userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_localModeKey(userId), role.name);
       await prefs.setInt(_localModeUpdatedAtKey(userId), updatedAtMs);
       await prefs.setString(_fallbackLocalModeKey, role.name);
       await prefs.setInt(_fallbackLocalModeUpdatedAtKey, updatedAtMs);
+      await prefs.setString(_fallbackLastUidKey, userId);
       if (role == UserRole.driver) {
         await prefs.remove(_localProtectionExpiryKey(userId));
       }
@@ -440,6 +485,7 @@ class RoleController extends ChangeNotifier {
   static const String _fallbackLocalModeKey = 'active_mode_last';
   static const String _fallbackLocalModeUpdatedAtKey =
       'active_mode_last_updated_at';
+  static const String _fallbackLastUidKey = 'active_mode_last_uid';
   static String _localProtectionExpiryKey(String userId) =>
       'active_trip_protection_expires_at_$userId';
 

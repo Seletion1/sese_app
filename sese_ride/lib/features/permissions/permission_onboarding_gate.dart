@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -88,6 +90,10 @@ class _PermissionOnboardingGateState extends State<PermissionOnboardingGate>
   }
 
   void _handleCompleted() {
+    unawaited(PermissionOnboardingService.refreshLocationStatus());
+    if (!MapConfigController.instance.currentConfig.hasAnyValidProvider) {
+      unawaited(MapConfigController.instance.refreshCredentials(force: true));
+    }
     setState(() {
       _isCompletedFuture = Future.value(true);
     });
@@ -103,8 +109,28 @@ class _PermissionOnboardingGateState extends State<PermissionOnboardingGate>
       future: _isCompletedFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          // Transparent scaffold during 0ms local SharedPreferences / status resolution
-          return const Scaffold(body: SizedBox.shrink());
+          // Branded loading placeholder matching theme — never a blank white/dark flash.
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          return Scaffold(
+            backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: const [
+                  SeSeLogo(size: 132),
+                  SizedBox(height: 24),
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFFFB800)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
         }
 
         final isCompleted = snapshot.data ?? false;

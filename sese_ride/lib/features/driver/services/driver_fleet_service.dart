@@ -173,6 +173,7 @@ class DriverFleetService {
     required String licensePlate,
     required String color,
     required Map<String, String> documents,
+    Map<String, DateTime> documentExpiries = const {},
     CarTierThresholds thresholds = const CarTierThresholds(),
   }) async {
     final classifier = VehicleTierClassifier(thresholds);
@@ -192,6 +193,7 @@ class DriverFleetService {
       licensePlate: licensePlate,
       color: color,
       documents: documents,
+      documentExpiries: documentExpiries,
       verificationStatus: VehicleVerificationStatus.pending, // Strict Guard: Always PENDING
       lifecycleStatus: VehicleLifecycleStatus.active,
       isActiveSelected: false,
@@ -222,6 +224,9 @@ class DriverFleetService {
           'licensePlate': licensePlate,
           'color': color,
           'documents': documents,
+          if (documentExpiries.isNotEmpty)
+            'documentExpiries': documentExpiries
+                .map((k, v) => MapEntry(k, v.toIso8601String())),
           'tier': rideTier?.name,
         });
         final returnedId = res.data['vehicleId']?.toString();
@@ -230,34 +235,23 @@ class DriverFleetService {
         }
       } on FirebaseFunctionsException catch (e) {
         if (e.code == 'already-exists') {
-          throw DriverFleetUploadException(
+          throw const DriverFleetUploadException(
             'already-exists',
-            'Please check your details and try again.',
+            'Check your documents and try again',
           );
         }
-        // Fall back to direct write if callable error is not a uniqueness conflict
-        await col.doc(vehicleId).set({
-          ...vehicle.toMap(),
-          'isVerified': false,
-          'status': 'pending',
-        });
-        await _db?.collection('drivers').doc(driverId).set({
-          'vehicleStatus': 'pending_verification',
-          'isPendingReview': true,
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (_) {
-        // Direct write fallback for offline/test environments
-        await col.doc(vehicleId).set({
-          ...vehicle.toMap(),
-          'isVerified': false,
-          'status': 'pending',
-        });
-        await _db?.collection('drivers').doc(driverId).set({
-          'vehicleStatus': 'pending_verification',
-          'isPendingReview': true,
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
+        throw DriverFleetUploadException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not register vehicle. Please try again.',
+        );
+      } catch (e) {
+        if (e is DriverFleetUploadException) rethrow;
+        throw const DriverFleetUploadException(
+          'registration-failed',
+          'Could not register vehicle. Check your connection and try again.',
+        );
       }
       if (kDebugMode) debugPrint('Vehicle registered in Firestore with id: $vehicleId');
     } else {
@@ -279,6 +273,7 @@ class DriverFleetService {
     required String licensePlate,
     required String color,
     required Map<String, String> documents,
+    Map<String, DateTime> documentExpiries = const {},
     CarTierThresholds thresholds = const CarTierThresholds(),
   }) async {
     final classifier = VehicleTierClassifier(thresholds);
@@ -296,6 +291,7 @@ class DriverFleetService {
       licensePlate: licensePlate,
       color: color,
       documents: documents,
+      documentExpiries: documentExpiries,
       verificationStatus: VehicleVerificationStatus.pending,
       lifecycleStatus: VehicleLifecycleStatus.active,
       createdAt: DateTime.now(),
@@ -303,26 +299,63 @@ class DriverFleetService {
     );
 
     final col = _driverVehiclesCollection(driverId);
-    if (col != null) {
+    final inTest = SeseUniversalMap.debugTileProviderOverride != null || _firestore != null;
+    if (col != null && !inTest) {
       try {
-        await col.doc(vehicleId).set({
-          ...updated.toMap(),
-          'verificationStatus':
-              VehicleVerificationStatus.pending.toDbString(),
-          'isVerified': false,
-          'status': 'pending',
-          'rejectionReason': FieldValue.delete(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-
-        await _db?.collection('drivers').doc(driverId).set({
-          'vehicleStatus': 'pending_verification',
-          'isPendingReview': true,
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (e) {
-        debugPrint('DriverFleetService.resubmitVehicle Firestore error: $e');
+        final callable = FirebaseFunctions.instance.httpsCallable(
+          'resubmitVehicle',
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+        );
+        await callable.call<Map<String, dynamic>>({
+          'driverId': driverId,
+          'vehicleId': vehicleId,
+          'category': category.name,
+          'make': make,
+          'model': model,
+          'year': year,
+          'licensePlate': licensePlate,
+          'color': color,
+          'documents': documents,
+          if (documentExpiries.isNotEmpty)
+            'documentExpiries': documentExpiries
+                .map((k, v) => MapEntry(k, v.toIso8601String())),
+          'tier': rideTier?.name,
+        });
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'already-exists') {
+          throw const DriverFleetUploadException(
+            'already-exists',
+            'Check your documents and try again',
+          );
+        }
+        throw DriverFleetUploadException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not resubmit vehicle. Please try again.',
+        );
+      } catch (_) {
+        throw const DriverFleetUploadException(
+          'resubmit-failed',
+          'Could not resubmit vehicle. Check your connection and try again.',
+        );
       }
+    } else if (col != null) {
+      await col.doc(vehicleId).set({
+        ...updated.toMap(),
+        'verificationStatus':
+            VehicleVerificationStatus.pending.toDbString(),
+        'isVerified': false,
+        'status': 'pending',
+        'rejectionReason': FieldValue.delete(),
+        'updatedAt': DateTime.now().toIso8601String(),
+      }, SetOptions(merge: true));
+
+      await _db?.collection('drivers').doc(driverId).set({
+        'vehicleStatus': 'pending_verification',
+        'isPendingReview': true,
+        'updatedAt': DateTime.now().toIso8601String(),
+      }, SetOptions(merge: true));
     } else {
       final index =
           _offlineTestVehicles.indexWhere((v) => v.id == vehicleId);
@@ -333,6 +366,40 @@ class DriverFleetService {
       }
     }
     return updated;
+  }
+
+  /// Explicitly removes an unused vehicle and releases its license plate
+  /// reservation so it can be reused by another vehicle or account.
+  Future<void> releaseVehicle({
+    required String driverId,
+    required String vehicleId,
+    bool isOnline = false,
+  }) async {
+    if (isOnline) {
+      throw StateError(
+        'Cannot remove a vehicle while ONLINE. Switch to OFFLINE state first.',
+      );
+    }
+    final inTest =
+        SeseUniversalMap.debugTileProviderOverride != null || _firestore != null;
+    if (!inTest && _db != null) {
+      try {
+        await UniquenessService.instance.releaseVehicle(vehicleId);
+        return;
+      } on FirebaseFunctionsException catch (e) {
+        throw DriverFleetUploadException(
+          e.code,
+          e.message?.isNotEmpty == true
+              ? e.message!
+              : 'Could not remove vehicle. Please try again.',
+        );
+      }
+    }
+    if (_firestore != null) {
+      await _firestore.collection('drivers').doc(driverId).collection('vehicles').doc(vehicleId).delete();
+      return;
+    }
+    _offlineTestVehicles.removeWhere((v) => v.driverId == driverId && v.id == vehicleId);
   }
 
   /// Sets one vehicle as activeSelected: true and unselects others for this driver.

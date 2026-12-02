@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -596,18 +597,31 @@ class SeseService {
   /// Verifies Sese Credits top-up.
   Future<bool> verifyTopUp(String reference) => verifyPayment(reference);
 
-  /// Opens the Paystack hosted checkout in a genuine browser environment.
-  /// Prefers `LaunchMode.inAppBrowserView` (Chrome Custom Tabs on Android /
-  /// SFSafariViewController on iOS), which provides a full native browser
-  /// with cookies, DOM storage, autofill, and 3DS banking redirects while
-  /// staying inside the app. Falls back cleanly to `LaunchMode.externalApplication`
-  /// and `LaunchMode.platformDefault`.
-  ///
-  /// Never uses `LaunchMode.inAppWebView` (`io.flutter.plugins.urllauncher.WebViewActivity`)
-  /// because it lacks DOM storage, fails on Huawei/Mali GPU lifecycles, and
-  /// defeats the purpose of an external browser fallback.
+  /// Streams `payment_intents/{reference}` status live so checkout/top-up UIs
+  /// update immediately when webhooks settle, even if WebView/Custom Tabs
+  /// doesn't redirect cleanly on Huawei/EMUI devices.
+  Stream<String?> streamPaymentIntentStatus(String reference) {
+    final firestore = _firestore;
+    if (reference.trim().isEmpty ||
+        firestore == null ||
+        Firebase.apps.isEmpty) {
+      return const Stream<String?>.empty();
+    }
+    return firestore
+        .collection('payment_intents')
+        .doc(reference.trim())
+        .snapshots()
+        .map((snap) => snap.data()?['status']?.toString());
+  }
+
+  /// Opens the hosted checkout with Huawei/EMUI & Android 11+ resilient modes:
+  ///   - Non-HTTP schemes (`opay://`, `intent://`, `tel:`) skip `inAppBrowserView`
+  ///     and launch directly in `externalApplication` / `platformDefault`.
+  ///   - HTTP/HTTPS tries `inAppBrowserView`, `externalApplication`,
+  ///     `externalNonBrowserApplication`, then `platformDefault`.
   Future<bool> launchCheckout(String authorizationUrl) async {
-    final uri = Uri.tryParse(authorizationUrl.trim());
+    final raw = authorizationUrl.trim();
+    final uri = Uri.tryParse(raw);
     if (uri == null || !uri.hasScheme) {
       debugPrint('SeseService.launchCheckout: malformed url');
       return false;
@@ -615,18 +629,36 @@ class SeseService {
     debugPrint(
         'SeseService.launchCheckout: opening ${uri.host} (scheme ${uri.scheme})');
 
-    // Attempt 1: In-App Browser View / Chrome Custom Tabs / SFSafariViewController.
-    // Full native browser session, DOM storage, cookies, banking app handoffs,
-    // and safe against unexported third-party app intent filter traps.
-    try {
-      final ok = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
-      debugPrint('SeseService.launchCheckout inAppBrowserView: $ok');
-      if (ok) return true;
-    } catch (e) {
-      debugPrint('SeseService.launchCheckout inAppBrowserView error: $e');
+    final scheme = uri.scheme.toLowerCase();
+    final isWebScheme = scheme == 'http' || scheme == 'https';
+
+    if (scheme == 'intent') {
+      try {
+        final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (ok) return true;
+      } catch (e) {
+        debugPrint('SeseService.launchCheckout intent launch error: $e');
+      }
+      final fallbackMatch =
+          RegExp(r'S\.browser_fallback_url=([^;]+)').firstMatch(raw);
+      if (fallbackMatch != null) {
+        return launchCheckout(Uri.decodeComponent(fallbackMatch.group(1)!));
+      }
+      return false;
     }
 
-    // Attempt 2: External Application (standard system browser application)
+    if (isWebScheme) {
+      // Attempt 1: In-App Browser View / Chrome Custom Tabs / SFSafariViewController.
+      try {
+        final ok = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+        debugPrint('SeseService.launchCheckout inAppBrowserView: $ok');
+        if (ok) return true;
+      } catch (e) {
+        debugPrint('SeseService.launchCheckout inAppBrowserView error: $e');
+      }
+    }
+
+    // Attempt 2: External Application (standard system browser or native app)
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
       debugPrint('SeseService.launchCheckout externalApplication: $ok');

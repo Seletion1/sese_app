@@ -81,7 +81,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Your profile photo update is currently under review by SeseHub.',
+              'Your profile photo update is currently under review by SeSe Support.',
             ),
             backgroundColor: Colors.amber,
           ),
@@ -135,7 +135,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
             ),
             content: const Text(
               'Updating your profile picture uses your 1 allowed update for the next 6 months.\n\n'
-              'Your new photo will be submitted to SeSe Hub for review and approval before it replaces your active photo.\n\n'
+              'Your new photo will be submitted to SeSe Support for review and approval before it replaces your active photo.\n\n'
               'Do you want to proceed?',
             ),
             actions: [
@@ -189,7 +189,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
           SnackBar(
             content: Text(
               isVerified
-                  ? 'Profile photo resubmitted! SeSe Hub will review your update shortly.'
+                  ? 'Profile photo resubmitted! SeSe Support will review your update shortly.'
                   : 'Profile photo updated.',
             ),
             backgroundColor: Colors.green.shade800,

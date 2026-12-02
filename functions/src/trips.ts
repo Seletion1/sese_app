@@ -20,6 +20,7 @@ import { roundToNearest100 } from "./pricing";
 import { requireAccountActive, guardedOnCall, hubAdminOnCall } from "./accountGuard";
 import { chargePaystackCardAuthorization } from "./payments";
 import { assertHubStaffOrAdmin } from "./verification";
+import { evaluateDriverDocumentCompliance } from "./documentCompliance";
 
 /**
  * Live dispatch state machine (server-authoritative).
@@ -240,6 +241,7 @@ const INBOX_TYPES = new Set([
   "trip_needs_customer_action",
   "verification_status",
   "account_security",
+  "document_expiry",
 ]);
 
 /**
@@ -1554,6 +1556,26 @@ async function findNearestDrivers(
 
     const data = doc.data();
 
+    // Document expiry dispatch pause: check driver profile + vehicles (with Hub admin override)
+    if (data.compliancePaused === true) {
+      continue;
+    }
+    try {
+      const [driverSnap, fleetSnap] = await Promise.all([
+        db().collection("drivers").doc(doc.id).get(),
+        db().collection("drivers").doc(doc.id).collection("vehicles").limit(20).get(),
+      ]);
+      const dData = (driverSnap.data() ?? {}) as Record<string, unknown>;
+      const vehicles = fleetSnap.docs.map((v) => ({
+        id: v.id,
+        data: (v.data() ?? {}) as Record<string, unknown>,
+      }));
+      const compliance = evaluateDriverDocumentCompliance(dData, vehicles);
+      if (compliance.isOrderPaused) {
+        continue;
+      }
+    } catch (_) {}
+
     // Strict Vehicle Category & Tier Isolation Guard:
     // Drivers MUST have a valid active vehicle category set when online.
     const activeCat = String(data.activeVehicleCategory ?? data.vehicleCategory ?? "").toLowerCase();
@@ -2339,6 +2361,21 @@ export const acceptTrip = guardedOnCall(async (request) => {
         .collection("vehicles")
         .limit(20)
     );
+
+    const compliance = evaluateDriverDocumentCompliance(
+      claimer as Record<string, unknown>,
+      fleetSnap.docs.map((vDoc) => ({
+        id: vDoc.id,
+        data: (vDoc.data() ?? {}) as Record<string, unknown>,
+      }))
+    );
+    if (compliance.isOrderPaused) {
+      throw new HttpsError(
+        "failed-precondition",
+        compliance.pausedReason ||
+          "New orders are paused because a required document expired. Upload a replacement to resume."
+      );
+    }
 
     let activeDoc = fleetSnap.docs.find((vDoc) => vDoc.id === activeVehicleId);
     if (!activeDoc) {
@@ -3607,6 +3644,27 @@ export const submitBid = guardedOnCall(async (request) => {
     throw new HttpsError(
       "permission-denied",
       "Only active verified drivers can submit bids."
+    );
+  }
+
+  const fleetSnapForBid = await db()
+    .collection("drivers")
+    .doc(driverId)
+    .collection("vehicles")
+    .limit(20)
+    .get();
+  const bidCompliance = evaluateDriverDocumentCompliance(
+    driverData as Record<string, unknown>,
+    fleetSnapForBid.docs.map((vDoc) => ({
+      id: vDoc.id,
+      data: (vDoc.data() ?? {}) as Record<string, unknown>,
+    }))
+  );
+  if (bidCompliance.isOrderPaused) {
+    throw new HttpsError(
+      "failed-precondition",
+      bidCompliance.pausedReason ||
+        "New orders are paused because a required document expired. Upload a replacement to resume."
     );
   }
 

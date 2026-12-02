@@ -20,6 +20,7 @@ const Set<String> _kInboxTypes = {
   'referral_reward',
   'account_alert',
   'system_announcement',
+  'document_expiry',
 };
 
 /// Returns true if [type] or notification [data] belongs to support chat/agent events.
@@ -80,6 +81,8 @@ IconData _iconForType(String type) {
       return Icons.campaign_outlined;
     case 'split_payment_request':
       return Icons.group_outlined;
+    case 'document_expiry':
+      return Icons.event_busy_outlined;
     default:
       return Icons.notifications_outlined;
   }

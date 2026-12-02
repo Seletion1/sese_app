@@ -36,8 +36,20 @@ class ApiKeysService {
   }
 
   Future<ApiKeysConfig> fetchApiKeys() async {
+    final detailed = await fetchApiKeysDetailed();
+    return detailed.config;
+  }
+
+  /// Fetches `/system_config/api_keys` while distinguishing a genuine server
+  /// snapshot (`fromServer`) from network/permission errors (`hadError`) so
+  /// callers never mistake an unauthenticated startup failure for an
+  /// intentionally empty Hub configuration.
+  Future<({ApiKeysConfig config, bool fromServer, bool hadError})>
+      fetchApiKeysDetailed() async {
     final db = _db;
-    if (db == null) return const ApiKeysConfig();
+    if (db == null) {
+      return (config: const ApiKeysConfig(), fromServer: false, hadError: true);
+    }
     try {
       final snap = await db
           .collection('system_config')
@@ -45,9 +57,13 @@ class ApiKeysService {
           .get()
           .timeout(const Duration(seconds: 6));
       if (snap.exists && snap.data() != null) {
-        return ApiKeysConfig.fromMap(snap.data());
+        return (
+          config: ApiKeysConfig.fromMap(snap.data()),
+          fromServer: true,
+          hadError: false,
+        );
       }
-      return const ApiKeysConfig();
+      return (config: const ApiKeysConfig(), fromServer: true, hadError: false);
     } catch (e) {
       debugPrint('ApiKeysService.fetchApiKeys error: $e');
       try {
@@ -56,10 +72,14 @@ class ApiKeysService {
             .doc('api_keys')
             .get(const GetOptions(source: Source.cache));
         if (cached.exists && cached.data() != null) {
-          return ApiKeysConfig.fromMap(cached.data());
+          return (
+            config: ApiKeysConfig.fromMap(cached.data()),
+            fromServer: false,
+            hadError: false,
+          );
         }
       } catch (_) {}
-      return const ApiKeysConfig();
+      return (config: const ApiKeysConfig(), fromServer: false, hadError: true);
     }
   }
 

@@ -107,16 +107,16 @@ describe("Unique Identifiers & Duplicate-Prevention Engine Tests", () => {
 
   test("8. Conflict Error Messages (Generic & Secure)", () => {
     const phoneErr = getConflictErrorMessage("phone", "+234••••••78");
-    assert.strictEqual(phoneErr, "Please check your details and try again.");
+    assert.strictEqual(phoneErr, "Check your documents and try again");
 
     const emailErr = getConflictErrorMessage("email", "m••••@gmail.com");
-    assert.strictEqual(emailErr, "Please check your details and try again.");
+    assert.strictEqual(emailErr, "Check your documents and try again");
 
     const plateErr = getConflictErrorMessage("plate_number", "LAG•••AA");
-    assert.strictEqual(plateErr, "Please check your details and try again.");
+    assert.strictEqual(plateErr, "Check your documents and try again");
 
     const ninErr = getConflictErrorMessage("nin", "•••••••8901");
-    assert.strictEqual(ninErr, "Please check your details and try again.");
+    assert.strictEqual(ninErr, "Check your documents and try again");
   });
 
   test("9. Identifier Preparation & Deduplication", () => {

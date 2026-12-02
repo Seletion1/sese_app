@@ -58,7 +58,7 @@ class AgentStatusCardSheet extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               'Thank you for submitting your "Work With Us" profile. '
-              'Our administrative staff in Sese Hub is currently auditing your submitted '
+              'Our administrative team at SeSe Operations is currently auditing your submitted '
               'Government ID (${application.idType}), proof of address, and live camera selfie.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
@@ -100,7 +100,7 @@ class AgentStatusCardSheet extends StatelessWidget {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Once your email is whitelisted and records approved by Sese Hub administration, '
+                      'Once your email is whitelisted and records approved by SeSe Operations administration, '
                       'you will be authorized to access staff tools.',
                       style: TextStyle(fontSize: 12, color: Colors.black87),
                     ),
@@ -125,8 +125,8 @@ class AgentStatusCardSheet extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Congratulations! Your Agent application has been approved by Sese Hub administration. '
-              'You can now log into Sese Hub with your registered credentials (${application.email}).',
+              'Congratulations! Your Agent application has been approved by SeSe Operations administration. '
+              'You can now log into the SeSe Operations portal with your registered credentials (${application.email}).',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: cs.onSurfaceVariant,

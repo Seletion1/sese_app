@@ -83,16 +83,54 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         body: String,
     ) {
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        ensureIncomingOrderChannel(mgr)
+        val notificationId = NOTIFICATION_ID_BASE + (orderId.hashCode() and 0x0FFF)
+
+        val prefs = getSharedPreferences(SeseLocationForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefForeground = prefs.getBoolean(FloatingBubbleService.KEY_APP_IN_FOREGROUND, false)
+        val inForeground = prefForeground && isProcessInForeground()
+        val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+
+        // Record Android-native handling in FlutterSharedPreferences so the Dart
+        // background isolate avoids posting a duplicate notification banner.
+        getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            .edit()
+            .putString("flutter.native_handled_order_id", orderId)
+            .putLong("flutter.native_handled_order_ts", System.currentTimeMillis())
+            .putBoolean("flutter.native_overlay_granted", hasOverlay)
+            .apply()
+
+        // 1. App already in foreground: in-app listener displays IncomingOfferSheet directly.
+        //    Do not stack an OS notification banner over the active UI.
+        if (inForeground) {
+            mgr.cancel(notificationId)
+            return
+        }
 
         val wakeIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra(MainActivity.EXTRA_WAKE_ORDER_ID, orderId)
             putExtra(MainActivity.EXTRA_WAKE_TYPE, type)
         }
 
+        // 2. Outside app with overlay permission: launch MainActivity cleanly so the
+        //    driver sees the custom offer overlay UI directly without a competing banner.
+        if (hasOverlay) {
+            try {
+                FloatingBubbleService.hide(applicationContext)
+                startActivity(wakeIntent)
+                mgr.cancel(notificationId)
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Overlay order wake startActivity failed; falling back to notification: ${e.message}")
+            }
+        }
+
+        // 3. Fallback (overlay denied or background activity launch blocked): post ONE
+        //    standard high-priority notification for this order.
+        ensureIncomingOrderChannel(mgr)
         val pendingIntent = PendingIntent.getActivity(
             this,
             orderId.hashCode(),
@@ -122,24 +160,7 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
             builder.setFullScreenIntent(pendingIntent, true)
         }
 
-        val notificationId = NOTIFICATION_ID_BASE + (orderId.hashCode() and 0x0FFF)
         mgr.notify(notificationId, builder.build())
-
-        // If the driver is outside the app (or the app is closed/killed) and overlay
-        // permission is granted, immediately bring MainActivity to the foreground so the
-        // existing incoming order view pops up without requiring a notification tap.
-        val prefs = getSharedPreferences(SeseLocationForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
-        val prefForeground = prefs.getBoolean(FloatingBubbleService.KEY_APP_IN_FOREGROUND, false)
-        val inForeground = prefForeground && isProcessInForeground()
-        val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
-        if (!inForeground && hasOverlay) {
-            try {
-                wakeIntent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                startActivity(wakeIntent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Immediate order wake startActivity skipped: ${e.message}")
-            }
-        }
     }
 
     private fun isProcessInForeground(): Boolean {
@@ -183,16 +204,46 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         val callId = (data["callId"] ?: "").trim()
         if (callId.isEmpty()) return
 
+        // Ignore expired ringing notifications if expiresAtMs was supplied.
+        val expiresAtMs = (data["expiresAtMs"] ?: "").toLongOrNull()
+        if (expiresAtMs != null && expiresAtMs > 0L && System.currentTimeMillis() > expiresAtMs) {
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        synchronized(recentCallTimestamps) {
+            val lastSeen = recentCallTimestamps[callId]
+            if (lastSeen != null && (now - lastSeen) < CALL_DEDUP_WINDOW_MS) {
+                Log.d(TAG, "Ignoring duplicate incoming call push: $callId")
+                return
+            }
+            if (recentCallTimestamps.size >= 64) {
+                val oldestKey = recentCallTimestamps.keys.firstOrNull()
+                if (oldestKey != null) recentCallTimestamps.remove(oldestKey)
+            }
+            recentCallTimestamps[callId] = now
+        }
+
         val callerId = (data["callerId"] ?: "").trim()
         val callerName = (data["callerName"] ?: "Incoming Call").trim().ifEmpty { "Incoming Call" }
         val callerAvatar = (data["callerAvatar"] ?: "").trim()
 
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        ensureIncomingCallChannel(mgr)
-
         val notificationId = CALL_NOTIFICATION_ID_BASE + (callId.hashCode() and 0x0FFF)
 
-        val bodyIntent = Intent(this, MainActivity::class.java).apply {
+        val prefs = getSharedPreferences(SeseLocationForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefForeground = prefs.getBoolean(FloatingBubbleService.KEY_APP_IN_FOREGROUND, false)
+        val inForeground = prefForeground && isProcessInForeground()
+        val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+
+        // 1. App already in foreground: IncomingCallOverlay renders the single in-app
+        //    call UI. Cancel any lingering banner and avoid overlapping notifications.
+        if (inForeground) {
+            mgr.cancel(notificationId)
+            return
+        }
+
+        val openCallIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
@@ -203,10 +254,26 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
             putExtra(MainActivity.EXTRA_CALLER_AVATAR, callerAvatar)
             putExtra(CallActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
         }
+
+        // 2. Outside app with overlay permission: present the app's unified call UI
+        //    directly without posting a competing Accept/Reject OS notification banner.
+        if (hasOverlay) {
+            try {
+                FloatingBubbleService.hide(applicationContext)
+                startActivity(openCallIntent)
+                mgr.cancel(notificationId)
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Overlay call wake startActivity failed; falling back to notification: ${e.message}")
+            }
+        }
+
+        // 3. Fallback when overlay cannot be surfaced: single standard call notification.
+        ensureIncomingCallChannel(mgr)
         val bodyPendingIntent = PendingIntent.getActivity(
             this,
             ("call_open_$callId").hashCode(),
-            bodyIntent,
+            openCallIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -260,9 +327,13 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
     private fun handleCallEndedPush(data: Map<String, String>) {
         val callId = (data["callId"] ?: "").trim()
         if (callId.isEmpty()) return
+        synchronized(recentCallTimestamps) {
+            recentCallTimestamps.remove(callId)
+        }
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notificationId = CALL_NOTIFICATION_ID_BASE + (callId.hashCode() and 0x0FFF)
         mgr.cancel(notificationId)
+        mgr.cancel(888001)
     }
 
     private fun ensureIncomingCallChannel(mgr: NotificationManager) {
@@ -294,6 +365,8 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         const val CALL_CHANNEL_ID = "sese_incoming_calls_v1"
         private const val NOTIFICATION_ID_BASE = 52000
         const val CALL_NOTIFICATION_ID_BASE = 62000
+        private const val CALL_DEDUP_WINDOW_MS = 15_000L
+        private val recentCallTimestamps = LinkedHashMap<String, Long>()
 
         private val INCOMING_ORDER_TYPES = setOf(
             "incoming_order",

@@ -68,6 +68,10 @@ class _PickOnMapScreenState extends State<PickOnMapScreen> {
   /// user can see what place is under the pin without pressing Confirm).
   String _resolvedAddress = '';
 
+  /// Monotonic counter guarding against out-of-order reverse-geocode responses
+  /// overwriting a newer map-center position.
+  int _geocodeSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -99,19 +103,21 @@ class _PickOnMapScreenState extends State<PickOnMapScreen> {
 
   Future<void> _reverseGeocode(LatLng center) async {
     if (!mounted) return;
+    final seq = ++_geocodeSeq;
     setState(() => _geocoding = true);
     try {
       final address = await LocationService.reverseGeocode(
         center.latitude,
         center.longitude,
+        allowPublicFallback: SeseUniversalMap.debugTileProviderOverride == null,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _geocodeSeq) return;
       setState(() {
         _resolvedAddress = address;
         _geocoding = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || seq != _geocodeSeq) return;
       setState(() {
         _resolvedAddress =
             '${center.latitude.toStringAsFixed(5)}, ${center.longitude.toStringAsFixed(5)}';
@@ -128,16 +134,23 @@ class _PickOnMapScreenState extends State<PickOnMapScreen> {
     _geocodeDebounce?.cancel();
     final center = _currentCenter;
 
-    // If we have a fresh address from the last debounce already, use it.
-    // Otherwise kick off a blocking geocode now to get a name before popping.
+    // If we have a fresh human-readable address already, use it.
+    // Otherwise kick off a blocking geocode now before popping.
     String address = _resolvedAddress;
-    if (address.isEmpty || _geocoding) {
+    if (address.isEmpty ||
+        LocationService.isRawCoordinateString(address) ||
+        _geocoding) {
+      final seq = ++_geocodeSeq;
       setState(() => _geocoding = true);
       try {
-        address = await LocationService.reverseGeocode(
+        final resolved = await LocationService.reverseGeocode(
           center.latitude,
           center.longitude,
+          allowPublicFallback: SeseUniversalMap.debugTileProviderOverride == null,
         );
+        if (seq == _geocodeSeq) {
+          address = resolved;
+        }
       } catch (_) {
         address =
             '${center.latitude.toStringAsFixed(5)}, ${center.longitude.toStringAsFixed(5)}';
