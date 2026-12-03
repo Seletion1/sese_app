@@ -696,8 +696,11 @@ void main() {
         await tester.ensureVisible(chip);
         await tester.tap(chip);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Take Photo (Camera)'));
-        await tester.pumpAndSettle();
+        final cameraOption = find.text('Take Photo (Camera)');
+        if (cameraOption.evaluate().isNotEmpty) {
+          await tester.tap(cameraOption);
+          await tester.pumpAndSettle();
+        }
         expect(find.text('$label (Attached)'), findsOneWidget);
       }
 

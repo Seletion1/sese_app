@@ -237,7 +237,7 @@ class DriverFleetService {
         if (e.code == 'already-exists') {
           throw const DriverFleetUploadException(
             'already-exists',
-            'Check your documents and try again',
+            'Please check your license plate and try again',
           );
         }
         throw DriverFleetUploadException(
@@ -325,7 +325,7 @@ class DriverFleetService {
         if (e.code == 'already-exists') {
           throw const DriverFleetUploadException(
             'already-exists',
-            'Check your documents and try again',
+            'Please check your license plate and try again',
           );
         }
         throw DriverFleetUploadException(

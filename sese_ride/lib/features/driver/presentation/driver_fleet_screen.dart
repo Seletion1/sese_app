@@ -622,57 +622,62 @@ class _AddVehicleSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return DraggableScrollableSheet(
-      initialChildSize: 0.9,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      expand: false,
-      builder: (context, scrollController) {
-        return Container(
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Column(
-            children: [
-              // Drag handle; the sheet has no AppBar of its own so the form's
-              // own "Register New Vehicle to Fleet" heading serves as title.
-              Container(
-                margin: const EdgeInsets.only(top: 12, bottom: 4),
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: scheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+    return ScaffoldMessenger(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: DraggableScrollableSheet(
+          initialChildSize: 0.9,
+          minChildSize: 0.5,
+          maxChildSize: 0.95,
+          expand: false,
+          builder: (context, scrollController) {
+            return Container(
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(20)),
               ),
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: scrollController,
-                  padding: EdgeInsets.only(
-                    // Lift the form above the soft keyboard.
-                    bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+              child: Column(
+                children: [
+                  // Drag handle; the sheet has no AppBar of its own so the form's
+                  // own "Register New Vehicle to Fleet" heading serves as title.
+                  Container(
+                    margin: const EdgeInsets.only(top: 12, bottom: 4),
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: scheme.outlineVariant,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                  child: VehicleRegistrationForm(
-                    fleetService: fleetService,
-                    driverId: driverId,
-                    config: config,
-                    pickImage: pickImage,
-                    uploadDocument: uploadDocument,
-                    pickExpiryDate: pickExpiryDate,
-                    existingVehicle: vehicle,
-                    // Pop with the vehicle so the caller refreshes the list
-                    // only on a real submission, never on a dismissal.
-                    onRegistered: (vehicle) =>
-                        Navigator.of(context).pop(vehicle),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: scrollController,
+                      padding: EdgeInsets.only(
+                        // Lift the form above the soft keyboard.
+                        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+                      ),
+                      child: VehicleRegistrationForm(
+                        fleetService: fleetService,
+                        driverId: driverId,
+                        config: config,
+                        pickImage: pickImage,
+                        uploadDocument: uploadDocument,
+                        pickExpiryDate: pickExpiryDate,
+                        existingVehicle: vehicle,
+                        // Pop with the vehicle so the caller refreshes the list
+                        // only on a real submission, never on a dismissal.
+                        onRegistered: (vehicle) =>
+                            Navigator.of(context).pop(vehicle),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
-        );
-      },
+            );
+          },
+        ),
+      ),
     );
   }
 }

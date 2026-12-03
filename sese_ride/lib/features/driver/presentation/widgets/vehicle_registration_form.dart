@@ -83,6 +83,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   final Map<String, _SlotUpload> _uploads = {};
   final Map<String, DateTime> _documentExpiries = {};
   bool _submitting = false;
+  String? _formError;
 
   VehicleDocumentRequirements get _req =>
       VehicleDocumentRequirements.forCategory(_category);
@@ -229,31 +230,36 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   }
 
   Future<void> _pickSlot(VehicleDocSlot slot) async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_camera),
-                title: const Text('Take Photo (Camera)'),
-                onTap: () => Navigator.pop(ctx, ImageSource.camera),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library),
-                title: const Text('Choose from Gallery'),
-                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-              ),
-            ],
+    final ImageSource? source;
+    if (slot.isCameraOnly || slot.kind == VehicleDocKind.inspection) {
+      source = ImageSource.camera;
+    } else {
+      source = await showModalBottomSheet<ImageSource>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.photo_camera),
+                  title: const Text('Take Photo (Camera)'),
+                  onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_library),
+                  title: const Text('Choose from Gallery'),
+                  onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
     if (source == null || !mounted) return;
     // Runtime permission handshake BEFORE the native picker.
     // Skipped when a custom pickImage seam is injected (e.g. in widget tests)
@@ -284,6 +290,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
         up.localPath = file.path;
         up.uploading = true;
         up.error = null;
+        _formError = null;
       });
       final url = await (widget.uploadDocument != null
           ? widget.uploadDocument!(
@@ -306,6 +313,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       setState(() {
         up.uploading = false;
         up.error = message;
+        _formError = message;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
@@ -330,12 +338,16 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
     if (picked == null || !mounted) return;
     setState(() {
       _documentExpiries[slot.key] = picked;
+      _formError = null;
     });
   }
 
   Future<void> _register() async {
     if (!canSubmit) return;
-    setState(() => _submitting = true);
+    setState(() {
+      _submitting = true;
+      _formError = null;
+    });
     try {
       final VehicleModel vehicle;
       if (widget.existingVehicle != null) {
@@ -379,10 +391,22 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       }
     } on DriverFleetUploadException catch (e) {
       if (!mounted) return;
+      final msg = e.userMessage;
+      setState(() => _formError = msg);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e.userMessage),
+          content: Text(msg),
           backgroundColor: Colors.red.shade800,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      const msg = 'Could not register vehicle. Please check your details and try again.';
+      setState(() => _formError = msg);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(msg),
+          backgroundColor: Colors.red,
         ),
       );
     } finally {
@@ -407,6 +431,43 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       _uploads.clear();
       _documentExpiries.clear();
     });
+  }
+
+  Widget _buildErrorBanner() {
+    final err = _formError;
+    if (err == null || err.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.red.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.red.shade300, width: 1.5),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline, color: Colors.red.shade800, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              err,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.red.shade900,
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: () => setState(() => _formError = null),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(Icons.close, size: 16, color: Colors.red.shade800),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -434,6 +495,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
                   : 'All newly registered vehicles will undergo administrative verification.',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
+            _buildErrorBanner(),
             if (isEditing && rejectionReason != null && rejectionReason.isNotEmpty) ...[
               const SizedBox(height: 12),
               Container(
@@ -658,7 +720,9 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
                   _buildDocChip(slot),
               ],
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            _buildErrorBanner(),
+            const SizedBox(height: 8),
             FilledButton.icon(
               onPressed: canSubmit ? _register : null,
               icon: _submitting

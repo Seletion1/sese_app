@@ -26,13 +26,17 @@ class VehicleDocSlot {
   /// True when the driver must enter a future expiration date for this slot.
   final bool requiresExpiry;
 
+  /// True when this slot must be captured live via camera (e.g. inspection photos).
+  final bool isCameraOnly;
+
   const VehicleDocSlot({
     required this.key,
     required this.label,
     required this.kind,
     this.guide = '',
     this.requiresExpiry = false,
-  });
+    bool? isCameraOnly,
+  }) : isCameraOnly = isCameraOnly ?? (kind == VehicleDocKind.inspection);
 }
 
 /// Category-specific registration contract shared by the sese_ride
