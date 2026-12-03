@@ -179,9 +179,26 @@ class RoleController extends ChangeNotifier {
         (serverUpdatedAtMs > (localUpdatedAtMs + 5000) || initialLocalRole == null);
     final restoredRole =
         useServer ? parsedServerMode : (initialLocalRole ?? fallbackRole);
-    setCurrentRole(restoredRole);
 
-    if (restoredRole == UserRole.customer) {
+    // If driver is actively online or receiving an incoming driver offer,
+    // enforce Driver Mode so the app restores directly into Driver View.
+    final isOnlineDriver = DriverSessionCache.instance.isOnline &&
+        (DriverSessionCache.instance.driverUid.isEmpty ||
+            DriverSessionCache.instance.driverUid == userId);
+    final hasPendingDriverOffer =
+        PushNotificationService.incomingOfferNotifier.value != null;
+
+    final effectiveRole = (isOnlineDriver || hasPendingDriverOffer)
+        ? UserRole.driver
+        : restoredRole;
+
+    setCurrentRole(effectiveRole);
+
+    if (effectiveRole == UserRole.driver && restoredRole != UserRole.driver) {
+      unawaited(activateMode(userId, UserRole.driver));
+    }
+
+    if (effectiveRole == UserRole.customer) {
       final expiry = (useServer
               ? serverProtectionExpiryMs
               : localProtectionExpiryMs) ??
@@ -203,7 +220,7 @@ class RoleController extends ChangeNotifier {
       }
     }
 
-    return restoredRole;
+    return effectiveRole;
   }
 
   /// Updates the active mode in memory and writes it to both local storage

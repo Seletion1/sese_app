@@ -383,6 +383,12 @@ Future<void> _handlePushTap(Map<String, String> data) async {
     try {
       PushNotificationService.onMessageDataStream.add(data);
     } catch (_) {}
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser != null && currentUser.uid.isNotEmpty) {
+      unawaited(
+        RoleController.instance.activateMode(currentUser.uid, UserRole.driver),
+      );
+    }
     unawaited(AppLauncher().bringToForeground());
     return;
   }
@@ -696,6 +702,12 @@ Future<void> _consumeKilledStateOffer() async {
     try {
       PushNotificationService.onMessageDataStream.add(payload);
     } catch (_) {}
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser != null && currentUser.uid.isNotEmpty) {
+      unawaited(
+        RoleController.instance.activateMode(currentUser.uid, UserRole.driver),
+      );
+    }
   } catch (e) {
     debugPrint('_consumeKilledStateOffer failed (non-fatal): $e');
   }

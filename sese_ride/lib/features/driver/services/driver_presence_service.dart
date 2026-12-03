@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
+import '../../settings/role_controller.dart';
 import 'driver_wake_service.dart';
 
 /// Cross-Platform Driver Background Presence and Quick-Return Abstraction Service.
@@ -104,6 +105,9 @@ class DriverPresenceService {
   /// Called when the driver goes online (manual, Auto Online Schedule, or session restore).
   Future<void> onDriverOnline({required String driverId}) async {
     isOnline = true;
+    if (driverId.isNotEmpty) {
+      unawaited(RoleController.instance.activateMode(driverId, UserRole.driver));
+    }
     // Show the continuous foreground service status notification
     await PushNotificationService.showOngoingOnlineAlert();
   }
