@@ -6,15 +6,22 @@ import 'sese_web_view_widget.dart';
 class LegalDocumentViewer extends StatelessWidget {
   final LegalDocType type;
   final String? customUrl;
+  final VoidCallback? onDeleteAccount;
 
   const LegalDocumentViewer({
     super.key,
     required this.type,
     this.customUrl,
+    this.onDeleteAccount,
   });
 
   /// Opens the Legal Document modal sheet or full screen viewer.
-  static Future<void> show(BuildContext context, LegalDocType type, {String? customUrl}) async {
+  static Future<void> show(
+    BuildContext context,
+    LegalDocType type, {
+    String? customUrl,
+    VoidCallback? onDeleteAccount,
+  }) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -25,7 +32,11 @@ class LegalDocumentViewer extends StatelessWidget {
       ),
       builder: (ctx) => FractionallySizedBox(
         heightFactor: 0.9,
-        child: LegalDocumentViewer(type: type, customUrl: customUrl),
+        child: LegalDocumentViewer(
+          type: type,
+          customUrl: customUrl,
+          onDeleteAccount: onDeleteAccount,
+        ),
       ),
     );
   }
@@ -39,8 +50,17 @@ class LegalDocumentViewer extends StatelessWidget {
       show(context, LegalDocType.privacy, customUrl: customUrl);
 
   /// Helper shortcut for Account Deletion policy & request instructions.
-  static Future<void> showAccountDeletion(BuildContext context, {String? customUrl}) =>
-      show(context, LegalDocType.accountDeletion, customUrl: customUrl);
+  static Future<void> showAccountDeletion(
+    BuildContext context, {
+    String? customUrl,
+    VoidCallback? onDeleteAccount,
+  }) =>
+      show(
+        context,
+        LegalDocType.accountDeletion,
+        customUrl: customUrl,
+        onDeleteAccount: onDeleteAccount,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -118,6 +138,40 @@ class LegalDocumentViewer extends StatelessWidget {
                   fontSize: 14,
                 ),
               ),
+              if (onDeleteAccount != null) ...[
+                const SizedBox(height: 12),
+                Card(
+                  margin: EdgeInsets.zero,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: Colors.red.shade300),
+                  ),
+                  color: Colors.red.shade50.withAlpha(120),
+                  child: ListTile(
+                    key: const Key('legal_delete_account_btn'),
+                    leading: Icon(Icons.delete_forever_outlined,
+                        color: Colors.red.shade700),
+                    title: Text(
+                      'Delete Account',
+                      style: TextStyle(
+                        color: Colors.red.shade700,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    subtitle: const Text(
+                      'Re-authenticate and confirm permanent account erasure.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    trailing: Icon(Icons.chevron_right,
+                        color: Colors.red.shade700),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onDeleteAccount!();
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(height: 32),
             ],
           ),

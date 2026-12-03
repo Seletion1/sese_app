@@ -216,7 +216,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           .doc(widget.user.uid)
           .set(docUpdates, SetOptions(merge: true));
 
-      if (widget.user.role == UserRole.driver || widget.user.role == UserRole.both) {
+      if (widget.user.role == UserRole.driver) {
         await FirebaseFirestore.instance
             .collection('drivers')
             .doc(widget.user.uid)

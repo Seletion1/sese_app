@@ -335,6 +335,8 @@ class _CustomerVerificationScreenState
     try {
       await _service.submitKyc(
         userId: widget.user.uid,
+        email: widget.user.email,
+        phoneNumber: widget.user.phoneNumber,
         firstName: _firstName.text.trim(),
         lastName: _lastName.text.trim(),
         dateOfBirth: _dob.text.trim(),
@@ -843,6 +845,8 @@ class CustomerKycService {
 
   Future<void> submitKyc({
     required String userId,
+    String email = '',
+    String phoneNumber = '',
     required String firstName,
     required String lastName,
     required String dateOfBirth,
@@ -892,8 +896,8 @@ class CustomerKycService {
             )
             .call<Map<String, dynamic>>({
           'userId': userId,
-          'email': user.email,
-          'phoneNumber': user.phoneNumber,
+          'email': email,
+          'phoneNumber': phoneNumber,
           'firstName': firstName,
           'lastName': lastName,
           'dateOfBirth': dateOfBirth,
@@ -961,12 +965,12 @@ class CustomerKycService {
       'submittedAt': FieldValue.serverTimestamp(),
       'kycSubmittedAt': FieldValue.serverTimestamp(),
     };
-    if (user.email.isNotEmpty) {
-      fallbackMap['email'] = user.email;
+    if (email.isNotEmpty) {
+      fallbackMap['email'] = email;
     }
-    if (user.phoneNumber.isNotEmpty) {
-      fallbackMap['phoneNumber'] = user.phoneNumber;
-      fallbackMap['phoneNumberE164'] = user.phoneNumber;
+    if (phoneNumber.isNotEmpty) {
+      fallbackMap['phoneNumber'] = phoneNumber;
+      fallbackMap['phoneNumberE164'] = phoneNumber;
     }
 
     await _db.collection('users').doc(userId).set(

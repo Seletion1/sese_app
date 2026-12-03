@@ -243,7 +243,7 @@ You have the right to request deletion of your SESE account, profile, and all as
 2. HOW TO REQUEST DELETION
 
 OPTION A — In-App (Instant Workflow):
-Navigate to: Settings → Legal & Compliance → Delete Account
+Navigate to: Settings → Legal & Compliance → Account & Data Deletion, then scroll to the bottom and select Delete Account.
 You will be required to re-authenticate (email/password or Google Sign-In) and confirm your intent. The in-app workflow verifies all financial prerequisites in real time before initiating deletion.
 
 OPTION B — Online Web Portal:

@@ -148,7 +148,14 @@ class SettingsScreen extends StatelessWidget {
                   title: 'Account & Data Deletion Policy',
                   infoDescription:
                       'Review how your personal data and account are deleted or retained per regulatory compliance (NDPA & Google Play).',
-                  onTap: () => LegalDocumentViewer.showAccountDeletion(context),
+                  onTap: () => LegalDocumentViewer.showAccountDeletion(
+                    context,
+                    onDeleteAccount: () => DeleteAccountDialog.show(
+                      context,
+                      user: user,
+                      auth: auth,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -185,27 +192,6 @@ class SettingsScreen extends StatelessWidget {
                   'End your active session on this device. You will stop receiving offers until you sign back in.',
               trailing: const SizedBox.shrink(),
               onTap: () => _confirmSignOut(context),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: SettingsTile(
-              tileKey: const Key('settings_delete_account_tile'),
-              leading: Icon(Icons.delete_forever_outlined,
-                  color: Colors.red.shade700),
-              title: 'Delete Account',
-              titleStyle: TextStyle(
-                color: Colors.red.shade700,
-                fontWeight: FontWeight.bold,
-              ),
-              infoDescription:
-                  'Permanently erases your account, identity records, and trip history subject to 30-day archival compliance.',
-              trailing: const SizedBox.shrink(),
-              onTap: () => DeleteAccountDialog.show(
-                context,
-                user: user,
-                auth: auth,
-              ),
             ),
           ),
         ],
