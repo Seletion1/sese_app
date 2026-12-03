@@ -743,8 +743,8 @@ class LocationService {
               mainText: p.mainText.isNotEmpty ? p.mainText : null,
               secondaryText:
                   p.secondaryText.isNotEmpty ? p.secondaryText : null,
-              lat: 0,
-              lng: 0,
+              lat: p.lat ?? 0,
+              lng: p.lng ?? 0,
               placeId: p.placeId,
             ))
         .toList();
@@ -855,8 +855,17 @@ class LocationService {
     }
   }
 
-  /// Resolves a prediction's coordinates with one Details call using the active
-  /// Hub provider. Returns null on failure or when unconfigured.
+  static bool _isNonGooglePlaceId(String placeId) {
+    if (placeId.startsWith('photon_')) return true;
+    // Mapbox feature IDs use `<type>.<id>` (e.g. `poi.123`, `address.456`),
+    // whereas Google Place IDs are opaque tokens without dots.
+    return placeId.contains('.');
+  }
+
+  /// Resolves a prediction's coordinates using the active Hub provider with
+  /// automatic Mapbox / Geocoding / Photon fallback if Place Details fails or
+  /// the prediction carries a non-Google [placeId]. Returns null on failure
+  /// or when unconfigured.
   static Future<PlaceSuggestion?> resolvePrediction(
       PlaceSuggestion suggestion) async {
     if (suggestion.isFromCache ||
@@ -870,13 +879,17 @@ class LocationService {
         .providerTypeForFeatureOrNull(MapFeature.geocoding);
     if (provider == null) return null;
 
-    if (provider == MapProviderType.mapbox) {
+    Future<PlaceSuggestion?> tryMapbox() async {
       try {
         final details = await _mapbox.geocode(suggestion.description);
-        if (details != null) {
+        if (details != null && (details.lat != 0 || details.lng != 0)) {
           return PlaceSuggestion(
-            description: details.formattedAddress,
-            mainText: details.name,
+            description: details.formattedAddress.isNotEmpty
+                ? details.formattedAddress
+                : suggestion.description,
+            mainText: details.name.isNotEmpty
+                ? details.name
+                : (suggestion.mainText ?? suggestion.description),
             secondaryText: suggestion.secondaryText,
             lat: details.lat,
             lng: details.lng,
@@ -889,28 +902,58 @@ class LocationService {
       return null;
     }
 
-    try {
-      final details = await _maps.details(placeId);
-      final display = details.displayAddress.isNotEmpty
-          ? details.displayAddress
-          : suggestion.description;
-      final main = details.name.isNotEmpty
-          ? details.name
-          : (suggestion.mainText ?? display);
-      return PlaceSuggestion(
-        description: display,
-        mainText: main,
-        secondaryText: details.formattedAddress.isNotEmpty
-            ? details.formattedAddress
-            : suggestion.secondaryText,
-        lat: details.lat,
-        lng: details.lng,
-        placeId: placeId,
-      );
-    } catch (e) {
-      debugPrint('LocationService.resolvePrediction Google error: $e');
+    Future<PlaceSuggestion?> tryGoogleDetails() async {
+      if (_isNonGooglePlaceId(placeId)) return null;
+      try {
+        final details = await _maps.details(placeId);
+        if (details.lat == 0 && details.lng == 0) return null;
+        final display = details.displayAddress.isNotEmpty
+            ? details.displayAddress
+            : suggestion.description;
+        final main = details.name.isNotEmpty
+            ? details.name
+            : (suggestion.mainText ?? display);
+        return PlaceSuggestion(
+          description: display,
+          mainText: main,
+          secondaryText: details.formattedAddress.isNotEmpty
+              ? details.formattedAddress
+              : suggestion.secondaryText,
+          lat: details.lat,
+          lng: details.lng,
+          placeId: placeId,
+        );
+      } catch (e) {
+        debugPrint('LocationService.resolvePrediction Google error: $e');
+      }
       return null;
     }
+
+    if (provider == MapProviderType.mapbox) {
+      final mb = await tryMapbox();
+      if (mb != null) return mb;
+      final gg = await tryGoogleDetails();
+      if (gg != null) return gg;
+    } else {
+      final gg = await tryGoogleDetails();
+      if (gg != null) return gg;
+      final mb = await tryMapbox();
+      if (mb != null) return mb;
+    }
+
+    final fallbackCoords = await forwardGeocode(suggestion.description);
+    if (fallbackCoords != null &&
+        (fallbackCoords.latitude != 0 || fallbackCoords.longitude != 0)) {
+      return PlaceSuggestion(
+        description: suggestion.description,
+        mainText: suggestion.mainText,
+        secondaryText: suggestion.secondaryText,
+        lat: fallbackCoords.latitude,
+        lng: fallbackCoords.longitude,
+        placeId: placeId,
+      );
+    }
+    return null;
   }
 
   /// Returns the display name and lat/lng for a forward-geocode result.

@@ -45,6 +45,16 @@ class GoogleMapsService {
     http.Client? client,
   ]) : _client = client;
 
+  /// Keys rejected by Google REST endpoints due to HTTP referer restrictions.
+  /// Cached per key string so keystrokes don't repeat dead round-trips until
+  /// SeseHub pushes an updated key.
+  static final Set<String> _refererRejectedKeys = <String>{};
+
+  @visibleForTesting
+  static void resetRejectedKeyCacheForTest() {
+    _refererRejectedKeys.clear();
+  }
+
   String _resolveApiKey() {
     final cfg = MapConfigController.instance.currentConfig;
     return cfg.resolvedGoogleHttpKey;
@@ -64,7 +74,7 @@ class GoogleMapsService {
       if (cfg.hasValidGoogleKey) {
         debugPrint(
           'GoogleMapsService.$action blocked: native SDK key is present, '
-          'but google_maps.web_key is empty. Refusing to send '
+          'but google_maps.rest_key/web_key is empty. Refusing to send '
           'platform-restricted key to HTTP endpoint.',
         );
         throw const GoogleMapsException(
@@ -75,6 +85,13 @@ class GoogleMapsService {
       throw const GoogleMapsException(
         'unconfigured',
         'Location lookup is temporarily unavailable.',
+      );
+    }
+
+    if (_client == null && _refererRejectedKeys.contains(apiKey)) {
+      throw const GoogleMapsException(
+        'denied',
+        'Location search is temporarily unavailable. Please try again.',
       );
     }
 
@@ -144,6 +161,14 @@ class GoogleMapsService {
     if (status == 'REQUEST_DENIED' || status == 'INVALID_REQUEST') {
       final errMsg =
           (data['error_message'] ?? 'Google Maps request denied.').toString();
+      if (_client == null &&
+          status == 'REQUEST_DENIED' &&
+          errMsg.toLowerCase().contains('referer')) {
+        final rejectedKey = uri.queryParameters['key'] ?? '';
+        if (rejectedKey.isNotEmpty) {
+          _refererRejectedKeys.add(rejectedKey);
+        }
+      }
       debugPrint('GoogleMapsService $status (${uri.path}): $errMsg');
       throw const GoogleMapsException(
         'denied',

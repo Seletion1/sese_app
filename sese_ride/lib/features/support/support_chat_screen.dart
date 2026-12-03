@@ -454,6 +454,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                               ),
                             )
                           : Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 Expanded(
                                   child: TextField(
@@ -466,26 +467,49 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                                     onSubmitted: (_) =>
                                         _send(chatId, status),
                                     decoration: InputDecoration(
+                                      isDense: true,
                                       hintText: isHuman
-                                          ? 'Message the support agent…'
-                                          : 'Ask about trips, Sese Credits, bookings…',
+                                          ? 'Message support agent…'
+                                          : 'Ask SeSe Assistant…',
+                                      hintMaxLines: 1,
                                       filled: true,
-                                      fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                      fillColor: Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerHighest,
                                       border: OutlineInputBorder(
                                         borderRadius:
                                             BorderRadius.circular(24),
                                         borderSide: BorderSide.none,
                                       ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(24),
+                                        borderSide: BorderSide.none,
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(24),
+                                        borderSide: BorderSide(
+                                          color: scheme.primary,
+                                          width: 1.5,
+                                        ),
+                                      ),
                                       contentPadding:
                                           const EdgeInsets.symmetric(
-                                              horizontal: 16, vertical: 10),
+                                              horizontal: 16, vertical: 11),
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 4),
                                 IconButton(
                                   key: const Key('support_attach_image'),
                                   tooltip: 'Send a photo',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 36,
+                                    minHeight: 36,
+                                  ),
+                                  padding: const EdgeInsets.all(6),
                                   icon: _uploading
                                       ? const SizedBox(
                                           width: 20,
@@ -498,7 +522,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                                       ? null
                                       : () => _pickAndSendImage(chatId, status),
                                 ),
-                                const SizedBox(width: 4),
                                 _VoiceNoteRecorderButton(
                                   enabled: !isLocked && !_sending && !_uploading,
                                   onVoiceNote: (path, durationSec) =>
@@ -509,12 +532,16 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                                     durationSeconds: durationSec,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 4),
                                 FilledButton(
                                   key: const Key('support_send_button'),
                                   style: FilledButton.styleFrom(
                                     shape: const CircleBorder(),
-                                    padding: const EdgeInsets.all(12),
+                                    minimumSize: const Size(42, 42),
+                                    fixedSize: const Size(42, 42),
+                                    padding: EdgeInsets.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
                                   ),
                                   onPressed: _sending
                                       ? null
@@ -527,7 +554,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                                               strokeWidth: 2,
                                               color: Colors.white),
                                         )
-                                      : const Icon(Icons.send),
+                                      : const Icon(Icons.send, size: 20),
                                 ),
                               ],
                             ),
@@ -709,6 +736,12 @@ class _VoiceNoteRecorderButtonState extends State<_VoiceNoteRecorderButton> {
     return IconButton(
       key: const Key('support_voice_button'),
       tooltip: 'Send a voice note',
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(
+        minWidth: 36,
+        minHeight: 36,
+      ),
+      padding: const EdgeInsets.all(6),
       icon: _busy
           ? const SizedBox(
               width: 20,

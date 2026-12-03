@@ -9,11 +9,22 @@ import 'package:sese_ride/features/trips/models/trip_models.dart';
 
 class _ProfileServiceStub extends DriverProfileService {
   final DriverProfile? stub;
+  final List<({String uid, String fieldId, dynamic value})> updatedFields = [];
+
   _ProfileServiceStub(this.stub);
 
   @override
   Stream<DriverProfile?> profileStream(String uid) =>
       Stream.value(stub);
+
+  @override
+  Future<void> updateProfileField(
+    String uid,
+    String fieldId,
+    dynamic newValue,
+  ) async {
+    updatedFields.add((uid: uid, fieldId: fieldId, value: newValue));
+  }
 }
 
 class _IdleStreakStub extends DriverStreakService {
@@ -213,6 +224,106 @@ void main() {
 
       expect(find.text('Approved'), findsOneWidget);
       expect(find.byKey(const Key('resubmit_profile_button')), findsNothing);
+    });
+
+    testWidgets('empty and unverified fields stay editable and lock only when verified by hub',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final stub = _ProfileServiceStub(
+        const DriverProfile(
+          uid: 'driver_1',
+          fullName: '',
+          email: 'driver@test.co',
+          homeAddress: '',
+          licenseNo: '',
+          initialVehicleType: '',
+          verificationStatus: DriverVerification.pending,
+          isProfileVerified: false,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DriverProfileScreen(
+            user: AppUser(
+              uid: 'driver_1',
+              fullName: '',
+              email: 'driver@test.co',
+              phoneNumber: '',
+              role: UserRole.driver,
+              createdAt: DateTime(2024),
+            ),
+            profileService: stub,
+            streakService: _IdleStreakStub(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // All empty/unverified user-provided fields expose edit buttons.
+      expect(find.byKey(const Key('edit_full_name')), findsOneWidget);
+      expect(find.byKey(const Key('edit_home_/_residential_address')),
+          findsOneWidget);
+      expect(find.byKey(const Key("edit_driver's_license_no")), findsOneWidget);
+      expect(find.byKey(const Key('edit_registered_vehicle_type')),
+          findsOneWidget);
+
+      // Edit Full Name and save.
+      await tester.tap(find.byKey(const Key('edit_full_name')));
+      await tester.pumpAndSettle();
+      expect(find.text('Update Full Name'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Bamiduro Michael');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      expect(stub.updatedFields, hasLength(1));
+      expect(stub.updatedFields.first.fieldId, 'fullName');
+      expect(stub.updatedFields.first.value, 'Bamiduro Michael');
+
+      // Even if a profile is hub-verified, an empty field must NOT be locked.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DriverProfileScreen(
+            key: const ValueKey('verified_driver_profile'),
+            user: AppUser(
+              uid: 'driver_1',
+              fullName: 'Verified Driver',
+              email: 'driver@test.co',
+              phoneNumber: '+2348012345678',
+              role: UserRole.driver,
+              createdAt: DateTime(2024),
+            ),
+            profileService: _ProfileServiceStub(
+              const DriverProfile(
+                uid: 'driver_1',
+                fullName: 'Verified Driver',
+                email: 'driver@test.co',
+                homeAddress: '10 Marina, Lagos',
+                licenseNo: '',
+                initialVehicleType: 'Car',
+                verificationStatus: DriverVerification.approved,
+                isProfileVerified: true,
+              ),
+            ),
+            streakService: _IdleStreakStub(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Non-empty hub-verified fields are locked; empty licenseNo stays editable.
+      expect(find.byKey(const Key('edit_full_name')), findsNothing);
+      expect(find.byKey(const Key('edit_home_/_residential_address')),
+          findsNothing);
+      expect(find.byKey(const Key('edit_registered_vehicle_type')),
+          findsNothing);
+      expect(find.byKey(const Key("edit_driver's_license_no")), findsOneWidget);
     });
   });
 

@@ -236,4 +236,70 @@ void main() {
       expect(find.text('Stale Old Street, Ikorodu'), findsNothing);
     });
   });
+
+  group('LocationService.resolvePrediction fallback', () {
+    test('falls back when Google Place Details is denied and skips Details for Mapbox IDs', () async {
+      MapConfigController.instance.updateConfig(const GlobalMapConfig(
+        activeProvider: 'google',
+        apiKey: 'AIzaTestAndroid',
+        googleRestKey: 'AIzaTestRest',
+      ));
+
+      var detailsCalls = 0;
+      var geocodeCalls = 0;
+      GoogleMapsService.callableOverride = (action, params) async {
+        if (action == 'details') {
+          detailsCalls++;
+          throw const GoogleMapsException(
+            'denied',
+            'Location search is temporarily unavailable. Please try again.',
+          );
+        }
+        if (action == 'geocode') {
+          geocodeCalls++;
+          return {
+            'address': {
+              'placeId': 'ChIJFallback',
+              'name': 'Allen Avenue, Ikeja, Lagos',
+              'formattedAddress': 'Allen Avenue, Ikeja, Lagos',
+              'lat': 6.6018,
+              'lng': 3.3515,
+            },
+          };
+        }
+        return {};
+      };
+
+      final resolvedAfterDenied = await LocationService.resolvePrediction(
+        PlaceSuggestion(
+          description: 'Allen Avenue, Ikeja, Lagos',
+          mainText: 'Allen Avenue',
+          secondaryText: 'Ikeja, Lagos',
+          lat: 0,
+          lng: 0,
+          placeId: 'ChIJGooglePlaceId',
+        ),
+      );
+      expect(detailsCalls, 1);
+      expect(geocodeCalls, 1);
+      expect(resolvedAfterDenied, isNotNull);
+      expect(resolvedAfterDenied!.lat, 6.6018);
+      expect(resolvedAfterDenied.lng, 3.3515);
+
+      // Mapbox-style placeId (`poi.123`) must skip Google Place Details completely.
+      final resolvedMapboxId = await LocationService.resolvePrediction(
+        PlaceSuggestion(
+          description: 'Allen Avenue, Ikeja, Lagos',
+          mainText: 'Allen Avenue',
+          lat: 0,
+          lng: 0,
+          placeId: 'poi.123456',
+        ),
+      );
+      expect(detailsCalls, 1);
+      expect(geocodeCalls, 2);
+      expect(resolvedMapboxId, isNotNull);
+      expect(resolvedMapboxId!.lat, 6.6018);
+    });
+  });
 }

@@ -438,13 +438,12 @@ class DriverProfileService {
     }
   }
 
-  /// Updates a single rejected field value and sets overall verificationStatus
-  /// back to `pending` while preserving `approved` field statuses in the
-  /// fieldReviewStatus map (only clearing the resubmitted field's entry).
-  ///
-  /// Call this for each individual field the driver edits (homeAddress,
-  /// licenseNo, initialVehicleType). After all edits, call [resubmitProfile].
-  Future<void> updateRejectedField(
+  /// Updates a single editable profile field (`fullName`, `homeAddress`,
+  /// `licenseNo`, `initialVehicleType`) on `drivers/{uid}`, creating the doc
+  /// if it does not exist yet and clearing any stale per-field review entry so
+  /// SeseHub sees the fresh value. Also mirrors `fullName` to `users/{uid}`
+  /// when present.
+  Future<void> updateProfileField(
     String uid,
     String fieldId,
     dynamic newValue,
@@ -457,22 +456,52 @@ class DriverProfileService {
       );
     }
     try {
-      await db.collection('drivers').doc(uid).update({
-        fieldId: newValue,
-        // Remove just this field from the fieldReviewStatus map so the hub
-        // sees it as fresh when re-reviewing.
-        '${DriverVerification.fieldReviewStatus}.$fieldId':
-            FieldValue.delete(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
+      final docRef = db.collection('drivers').doc(uid);
+      final snap = await docRef.get();
+      if (snap.exists) {
+        await docRef.update({
+          fieldId: newValue,
+          // Remove just this field from the fieldReviewStatus map so the hub
+          // sees it as fresh when re-reviewing.
+          '${DriverVerification.fieldReviewStatus}.$fieldId':
+              FieldValue.delete(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        await docRef.set({
+          fieldId: newValue,
+          DriverVerification.fieldStatus: DriverVerification.pendingOnboarding,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+      if (fieldId == 'fullName') {
+        try {
+          final userDoc = await db.collection('users').doc(uid).get();
+          if (userDoc.exists) {
+            await db.collection('users').doc(uid).update({
+              'fullName': newValue,
+              'name': newValue,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }
+        } catch (_) {}
+      }
     } catch (e) {
-      debugPrint('DriverProfileService.updateRejectedField error: $e');
+      debugPrint('DriverProfileService.updateProfileField error: $e');
       throw const DriverProfileException(
         'save-failed',
         'Could not save your change. Check your connection.',
       );
     }
   }
+
+  /// Backward-compatible alias for [updateProfileField].
+  Future<void> updateRejectedField(
+    String uid,
+    String fieldId,
+    dynamic newValue,
+  ) =>
+      updateProfileField(uid, fieldId, newValue);
 
   /// Marks the driver profile as re-submitted for hub review after the driver
   /// has corrected rejected fields. Sets verificationStatus back to `pending`

@@ -34,6 +34,10 @@ class ApiKeysConfig {
   final String googleIosKey;
   final String googleWebKey;
 
+  /// Google Maps Web Services / REST API key (`rest_key`) used by mobile HTTP
+  /// clients for Places, Geocoding, and Directions without HTTP referer restrictions.
+  final String googleRestKey;
+
   /// Mapbox public access tokens by platform (`pk.eyJ1…`).
   final String mapboxAndroidToken;
   final String mapboxIosToken;
@@ -50,6 +54,7 @@ class ApiKeysConfig {
     this.googleAndroidKey = '',
     this.googleIosKey = '',
     this.googleWebKey = '',
+    this.googleRestKey = '',
     this.mapboxAndroidToken = '',
     this.mapboxIosToken = '',
     this.mapboxWebToken = '',
@@ -179,6 +184,13 @@ class ApiKeysConfig {
         .toString()
         .trim();
 
+    final gRest = (googleMap['rest_key'] ??
+            googleMap['restKey'] ??
+            map['googleMapsRestKey'] ??
+            '')
+        .toString()
+        .trim();
+
     final mAndroid = (mapboxMap['android_token'] ??
             mapboxMap['androidToken'] ??
             map['mapboxAndroidToken'] ??
@@ -211,6 +223,7 @@ class ApiKeysConfig {
       googleAndroidKey: gAndroid,
       googleIosKey: gIos,
       googleWebKey: gWeb,
+      googleRestKey: gRest,
       mapboxAndroidToken: mAndroid,
       mapboxIosToken: mIos,
       mapboxWebToken: mWeb,
@@ -228,6 +241,7 @@ class ApiKeysConfig {
           'android_key': googleAndroidKey.trim(),
           'ios_key': googleIosKey.trim(),
           'web_key': googleWebKey.trim(),
+          'rest_key': googleRestKey.trim(),
         },
         'mapbox': {
           'android_token': mapboxAndroidToken.trim(),
@@ -247,6 +261,7 @@ class ApiKeysConfig {
     String? googleAndroidKey,
     String? googleIosKey,
     String? googleWebKey,
+    String? googleRestKey,
     String? mapboxAndroidToken,
     String? mapboxIosToken,
     String? mapboxWebToken,
@@ -262,6 +277,7 @@ class ApiKeysConfig {
       googleAndroidKey: googleAndroidKey ?? this.googleAndroidKey,
       googleIosKey: googleIosKey ?? this.googleIosKey,
       googleWebKey: googleWebKey ?? this.googleWebKey,
+      googleRestKey: googleRestKey ?? this.googleRestKey,
       mapboxAndroidToken: mapboxAndroidToken ?? this.mapboxAndroidToken,
       mapboxIosToken: mapboxIosToken ?? this.mapboxIosToken,
       mapboxWebToken: mapboxWebToken ?? this.mapboxWebToken,

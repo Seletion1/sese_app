@@ -23,7 +23,10 @@ class ApiKeysService {
 
   Stream<ApiKeysConfig> streamApiKeys() {
     final db = _db;
-    if (db == null) return Stream.value(const ApiKeysConfig());
+    if (db == null) {
+      return Stream<ApiKeysConfig>.value(const ApiKeysConfig())
+          .asBroadcastStream();
+    }
     return db
         .collection('system_config')
         .doc('api_keys')

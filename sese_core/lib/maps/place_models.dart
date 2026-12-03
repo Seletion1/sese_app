@@ -14,20 +14,28 @@ class PlacePrediction {
   final String description;
   final String mainText;
   final String secondaryText;
+  final double? lat;
+  final double? lng;
 
   const PlacePrediction({
     required this.placeId,
     required this.description,
     required this.mainText,
     required this.secondaryText,
+    this.lat,
+    this.lng,
   });
 
   factory PlacePrediction.fromMap(Map<String, dynamic> map) {
+    final rawLat = map['lat'];
+    final rawLng = map['lng'];
     return PlacePrediction(
       placeId: (map['placeId'] ?? '').toString(),
       description: (map['description'] ?? '').toString(),
       mainText: (map['mainText'] ?? map['description'] ?? '').toString(),
       secondaryText: (map['secondaryText'] ?? '').toString(),
+      lat: rawLat is num ? rawLat.toDouble() : null,
+      lng: rawLng is num ? rawLng.toDouble() : null,
     );
   }
 
@@ -36,6 +44,8 @@ class PlacePrediction {
         'description': description,
         'mainText': mainText,
         'secondaryText': secondaryText,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
       };
 }
 

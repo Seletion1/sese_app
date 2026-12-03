@@ -567,6 +567,22 @@ const ARTICLES: Article[] = [
       `For a Car, the base fare is ${naira(PRICING.car.base)} plus ₦${PRICING.car.perKm}/km and ₦${PRICING.car.perMin}/min.`,
   },
   {
+    topic: "capabilities",
+    triggers: [
+      "what can you do", "what do you do", "how can you help", "what can i ask",
+      "your capabilities", "how do you work", "help menu", "what do you help with",
+    ],
+    standalone: true,
+    answer:
+      "Here's what I can help you with right away:\n\n" +
+      "• Trips & Deliveries: fares, bookings, delivery PINs & cancellations\n" +
+      "• Driver Sese Credits: Paystack / OPay top-ups & credit history\n" +
+      "• Verification & KYC: checking account/vehicle approval & missing documents\n" +
+      "• Refunds: checking automatic refunds on canceled prepaid trips\n" +
+      "• Policies: Terms of Service, Privacy Policy & Referral program\n\n" +
+      "Just ask about any of these, or reply 'Agent' anytime to speak with a human support agent.",
+  },
+  {
     topic: "greeting",
     triggers: ["hello", "hey there", "good morning", "good evening", "good afternoon", "hiya"],
     standalone: true,
@@ -578,7 +594,37 @@ const ARTICLES: Article[] = [
     triggers: ["thanks", "thank you", "cheers", "appreciate it"],
     answer: "You're very welcome! Let me know if you need anything else.",
   },
+  {
+    topic: "farewell",
+    triggers: ["bye", "goodbye", "see you", "take care", "thats all", "nothing else"],
+    standalone: true,
+    answer: "Take care! Reach out anytime if you need help with trips, Sese Credits, or your account.",
+  },
 ];
+
+const ACKNOWLEDGMENT_PHRASES = new Set([
+  "ok",
+  "okay",
+  "alright",
+  "all right",
+  "k",
+  "kk",
+  "got it",
+  "understood",
+  "noted",
+  "cool",
+  "sure",
+  "fine",
+  "sounds good",
+  "no problem",
+  "np",
+  "yes",
+  "yeah",
+  "yep",
+  "alright then",
+  "okay then",
+  "ok then",
+]);
 
 function hasWord(text: string, word: string): boolean {
   return new RegExp(`(^|\\s)${normalize(word).replace(/\s+/g, "\\s+")}($|\\s)`).test(text);
@@ -588,8 +634,21 @@ function bestArticle(text: string): Article | null {
   let best: Article | null = null;
   let bestScore = 0;
 
-  if (hasWord(text, "hi") || hasWord(text, "hey")) {
+  if ((hasWord(text, "hi") || hasWord(text, "hey")) && text.split(" ").length <= 3) {
     return ARTICLES.find((a) => a.topic === "greeting") ?? null;
+  }
+
+  if (ACKNOWLEDGMENT_PHRASES.has(text)) {
+    return {
+      topic: "acknowledgment",
+      triggers: [],
+      answer:
+        "Got it! Let me know whenever you have a question about trips, Sese Credits, verification, or anything else — or reply 'Agent' if you'd like to speak with a human agent.",
+    };
+  }
+
+  if (text === "help" || text === "menu" || text === "options") {
+    return ARTICLES.find((a) => a.topic === "capabilities") ?? null;
   }
 
   for (const article of ARTICLES) {

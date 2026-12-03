@@ -124,13 +124,17 @@ class GlobalMapConfig {
 
   /// Google Maps Web / HTTP API key (`web_key` from `system_config/api_keys`).
   ///
-  /// Used exclusively for HTTP/REST Web Service requests (Places Autocomplete,
-  /// Place Details, Geocoding, Reverse Geocoding, Directions) so Android/iOS
-  /// app-restricted SDK keys (`apiKey`) are never sent to Google REST endpoints.
-  /// When `null` (e.g. a legacy single-key [GlobalMapConfig] in tests),
-  /// [resolvedGoogleHttpKey] falls back to [apiKey]. When explicitly set to
-  /// `''` from [ApiKeysConfig], HTTP calls will NOT fall back to [apiKey].
+  /// Fallback for HTTP/REST Web Service requests when [googleRestKey] is empty.
+  /// Prefer setting [googleRestKey] for mobile HTTP REST calls so browser JS
+  /// keys in [googleWebKey] can retain HTTP referer restrictions.
   final String? googleWebKey;
+
+  /// Google Maps Web Services / REST API key (`rest_key` from `system_config/api_keys`).
+  ///
+  /// Used exclusively for HTTP/REST Web Service requests (Places Autocomplete,
+  /// Place Details, Geocoding, Reverse Geocoding, Directions) without HTTP
+  /// referer restrictions.
+  final String? googleRestKey;
 
   /// Mapbox Web / HTTP token (`web_token` from `system_config/api_keys`).
   ///
@@ -173,6 +177,7 @@ class GlobalMapConfig {
     this.apiKey = defaultGoogleMapsApiKey,
     this.mapboxToken,
     this.googleWebKey,
+    this.googleRestKey,
     this.mapboxWebToken,
     this.manualOverrideProvider,
     this.featureProviders = const {},
@@ -271,14 +276,22 @@ class GlobalMapConfig {
   /// The resolved Google Maps key for HTTP/REST Web Service calls (Places,
   /// Geocoding, Directions).
   ///
-  /// Uses [googleWebKey] whenever [googleWebKey] was supplied from SeseHub
-  /// (`ApiKeysConfig`), ensuring Android/iOS restricted SDK keys are never sent
-  /// to HTTP endpoints. Falls back to [apiKey] only when [googleWebKey] is
-  /// `null` (single-key test configs).
+  /// Prefers [googleRestKey] (`google_maps.rest_key`), falls back to
+  /// [googleWebKey] (`google_maps.web_key`), and falls back to [apiKey] only
+  /// when both [googleRestKey] and [googleWebKey] are `null` (single-key test
+  /// configs). Never falls back to Android/iOS app-restricted [apiKey] when
+  /// SeseHub `ApiKeysConfig` explicitly supplied keys.
   String get resolvedGoogleHttpKey {
+    if (googleRestKey != null) {
+      final rest = googleRestKey!.trim();
+      if (rest.isNotEmpty && !rest.startsWith('pk.')) return rest;
+    }
     if (googleWebKey != null) {
       final k = googleWebKey!.trim();
       return (k.isNotEmpty && !k.startsWith('pk.')) ? k : '';
+    }
+    if (googleRestKey != null) {
+      return '';
     }
     return hasValidGoogleKey ? apiKey!.trim() : '';
   }
@@ -447,6 +460,7 @@ class GlobalMapConfig {
     String? apiKey,
     String? mapboxToken,
     String? googleWebKey,
+    String? googleRestKey,
     String? mapboxWebToken,
     String? manualOverrideProvider,
     Map<String, String>? featureProviders,
@@ -459,6 +473,7 @@ class GlobalMapConfig {
       apiKey: apiKey ?? this.apiKey,
       mapboxToken: mapboxToken ?? this.mapboxToken,
       googleWebKey: googleWebKey ?? this.googleWebKey,
+      googleRestKey: googleRestKey ?? this.googleRestKey,
       mapboxWebToken: mapboxWebToken ?? this.mapboxWebToken,
       manualOverrideProvider:
           manualOverrideProvider ?? this.manualOverrideProvider,

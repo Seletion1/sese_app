@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,7 +29,18 @@ class MapConfigController {
   static final MapConfigController instance = MapConfigController._();
 
   MapConfigController._() {
-    _initStream();
+    if (_hasAuthenticatedSession()) {
+      _initStream();
+    }
+  }
+
+  static bool _hasAuthenticatedSession() {
+    try {
+      if (Firebase.apps.isEmpty) return false;
+      return FirebaseAuth.instance.currentUser != null;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Reactive notifier holding the latest [GlobalMapConfig].
@@ -89,6 +102,7 @@ class MapConfigController {
         apiKey: (m['apiKey'] ?? '').toString(),
         mapboxToken: m['mapboxToken']?.toString(),
         googleWebKey: m['googleWebKey']?.toString(),
+        googleRestKey: m['googleRestKey']?.toString(),
         mapboxWebToken: m['mapboxWebToken']?.toString(),
         manualOverrideProvider: m['manualOverrideProvider']?.toString(),
         mapboxStyle:
@@ -117,6 +131,7 @@ class MapConfigController {
           'apiKey': cfg.apiKey,
           'mapboxToken': cfg.mapboxToken,
           'googleWebKey': cfg.googleWebKey,
+          'googleRestKey': cfg.googleRestKey,
           'mapboxWebToken': cfg.mapboxWebToken,
           'manualOverrideProvider': cfg.manualOverrideProvider,
           'mapboxStyle': cfg.mapboxStyle,
@@ -246,6 +261,7 @@ class MapConfigController {
   // ── Stream init ────────────────────────────────────────────────────────────
 
   void _initStream() {
+    if (!_hasAuthenticatedSession()) return;
     try {
       _subscription = const ApiKeysService().streamApiKeys().listen(
         applyApiKeysConfig,
@@ -268,13 +284,18 @@ class MapConfigController {
     }
   }
 
-  /// Cancels any existing Firestore snapshot subscriptions (e.g. a stream that
-  /// errored pre-auth) and opens fresh listeners.
-  void restartStreams() {
+  /// Cancels active Firestore key listeners (e.g., on sign-out).
+  void stopStreams() {
     unawaited(_subscription?.cancel());
     _subscription = null;
     unawaited(_remoteKeysSubscription?.cancel());
     _remoteKeysSubscription = null;
+  }
+
+  /// Cancels any existing Firestore snapshot subscriptions (e.g. a stream that
+  /// errored pre-auth) and opens fresh listeners.
+  void restartStreams() {
+    stopStreams();
     _initStream();
   }
 
@@ -282,6 +303,9 @@ class MapConfigController {
   /// Safe to call repeatedly when entering Home after login or permissions.
   Future<void> refreshCredentials({bool force = false}) {
     if (!force && currentConfig.hasAnyValidProvider) {
+      return Future<void>.value();
+    }
+    if (!_hasAuthenticatedSession()) {
       return Future<void>.value();
     }
     if (_refreshInFlight != null) {
@@ -347,6 +371,7 @@ class MapConfigController {
       apiKey: googleKey,
       mapboxToken: mapboxToken.isNotEmpty ? mapboxToken : null,
       googleWebKey: apiKeys.googleWebKey.trim(),
+      googleRestKey: apiKeys.googleRestKey.trim(),
       mapboxWebToken: apiKeys.mapboxWebToken.trim(),
       manualOverrideProvider: apiKeys.autoFallback ? '' : apiKeys.normalizedProvider,
       googleMonthlyCap: apiKeys.googleMonthlyCap,

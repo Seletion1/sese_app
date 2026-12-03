@@ -231,10 +231,9 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
-  /// Opens a bottom-sheet text editor to correct a rejected text field,
-  /// immediately saving the new value to Firestore.
+  /// Opens a bottom-sheet text editor to add or update an unverified/rejected
+  /// text field, immediately saving the new value to Firestore.
   Future<void> _editField({
-    required DriverProfile profile,
     required String fieldId,
     required String label,
     required String initialValue,
@@ -248,8 +247,8 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
       builder: (ctx) => _TextFieldEditorSheet(
         label: label,
         initialValue: initialValue,
-        onSave: (newValue) => _profiles.updateRejectedField(
-          profile.uid,
+        onSave: (newValue) => _profiles.updateProfileField(
+          widget.user.uid,
           fieldId,
           newValue,
         ),
@@ -262,9 +261,10 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
-  /// Opens a dropdown sheet to correct the vehicle type when rejected.
+  /// Opens a dropdown sheet to add or update the vehicle type when unverified
+  /// or rejected.
   Future<void> _editVehicleType({
-    required DriverProfile profile,
+    DriverProfile? profile,
   }) async {
     final vehicleTypes = ['Motorcycle', 'Car', 'Van', 'Truck', 'Bicycle'];
     final picked = await showModalBottomSheet<String>(
@@ -285,7 +285,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
             ),
             ...vehicleTypes.map((type) => ListTile(
                   title: Text(type),
-                  trailing: profile.initialVehicleType == type
+                  trailing: profile?.initialVehicleType == type
                       ? const Icon(Icons.check, color: Colors.green)
                       : null,
                   onTap: () => Navigator.of(ctx).pop(type),
@@ -297,8 +297,8 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     );
     if (picked != null && mounted) {
       try {
-        await _profiles.updateRejectedField(
-          profile.uid,
+        await _profiles.updateProfileField(
+          widget.user.uid,
           'initialVehicleType',
           picked,
         );
@@ -314,6 +314,22 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
         }
       }
     }
+  }
+
+  /// A field can only be locked if it has a non-empty value AND has been
+  /// verified/approved by SeseHub. Empty or unverified fields stay editable.
+  static bool _isFieldLockedByHub({
+    required String rawValue,
+    required DriverProfile? profile,
+    FieldReviewStatus? fieldStatus,
+  }) {
+    if (rawValue.trim().isEmpty) return false;
+    if (fieldStatus?.isApproved == true) return true;
+    final statusLower =
+        (profile?.verificationStatus ?? '').trim().toLowerCase();
+    return profile?.isProfileVerified == true ||
+        statusLower == DriverVerification.approved ||
+        statusLower == 'verified';
   }
 
   /// Sets verificationStatus back to `pending` for hub re-review after the
@@ -514,10 +530,22 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                   _DriverRatingCard(profile: profile),
                   const SizedBox(height: 12),
                   // ────────────────────────────────────────────────────────
-                  _ReadOnlyField(
+                  _VerificationField(
                     icon: Icons.person_outline,
                     label: 'Full Name',
                     value: name.isEmpty ? '—' : name,
+                    fieldStatus: profile?.fieldReviewStatus['fullName'],
+                    onEdit: _isFieldLockedByHub(
+                      rawValue: name,
+                      profile: profile,
+                      fieldStatus: profile?.fieldReviewStatus['fullName'],
+                    )
+                        ? null
+                        : () => _editField(
+                              fieldId: 'fullName',
+                              label: 'Full Name',
+                              initialValue: name,
+                            ),
                   ),
                   _ReadOnlyField(
                     icon: Icons.email_outlined,
@@ -529,15 +557,17 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                     label: 'Home / Residential Address',
                     value: address,
                     fieldStatus: profile?.fieldReviewStatus['homeAddress'],
-                    onEdit: profile?.verificationStatus ==
-                            DriverVerification.rejected
-                        ? () => _editField(
-                            profile: profile!,
-                            fieldId: 'homeAddress',
-                            label: 'Home / Residential Address',
-                            initialValue: profile.homeAddress,
-                          )
-                        : null,
+                    onEdit: _isFieldLockedByHub(
+                      rawValue: profile?.homeAddress ?? '',
+                      profile: profile,
+                      fieldStatus: profile?.fieldReviewStatus['homeAddress'],
+                    )
+                        ? null
+                        : () => _editField(
+                              fieldId: 'homeAddress',
+                              label: 'Home / Residential Address',
+                              initialValue: profile?.homeAddress ?? '',
+                            ),
                   ),                  _PhoneField(
                     phone: phone.isEmpty ? '—' : phone,
                     tripBlocked: hasActiveTrip,
@@ -611,7 +641,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? profile!.verificationStatus
                         : 'PENDING',
                   ),
-                  // Driver's License No — editable when rejected/not provided
+                  // Driver's License No — editable until verified by hub (never locked when empty)
                   _VerificationField(
                     icon: Icons.badge_outlined,
                     label: "Driver's License No",
@@ -619,17 +649,19 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? profile!.licenseNo
                         : '—',
                     fieldStatus: profile?.fieldReviewStatus['licenseNo'],
-                    onEdit: profile?.verificationStatus ==
-                            DriverVerification.rejected
-                        ? () => _editField(
-                            profile: profile!,
-                            fieldId: 'licenseNo',
-                            label: "Driver's License No",
-                            initialValue: profile.licenseNo,
-                          )
-                        : null,
+                    onEdit: _isFieldLockedByHub(
+                      rawValue: profile?.licenseNo ?? '',
+                      profile: profile,
+                      fieldStatus: profile?.fieldReviewStatus['licenseNo'],
+                    )
+                        ? null
+                        : () => _editField(
+                              fieldId: 'licenseNo',
+                              label: "Driver's License No",
+                              initialValue: profile?.licenseNo ?? '',
+                            ),
                   ),
-                  // Registered Vehicle Type — editable when rejected/not provided
+                  // Registered Vehicle Type — editable until verified by hub (never locked when empty)
                   _VerificationField(
                     icon: Icons.directions_car_outlined,
                     label: 'Registered Vehicle Type',
@@ -639,12 +671,16 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                             : '—',
                     fieldStatus:
                         profile?.fieldReviewStatus['initialVehicleType'],
-                    onEdit: profile?.verificationStatus ==
-                            DriverVerification.rejected
-                        ? () => _editVehicleType(
-                            profile: profile!,
-                          )
-                        : null,
+                    onEdit: _isFieldLockedByHub(
+                      rawValue: profile?.initialVehicleType ?? '',
+                      profile: profile,
+                      fieldStatus:
+                          profile?.fieldReviewStatus['initialVehicleType'],
+                    )
+                        ? null
+                        : () => _editVehicleType(
+                              profile: profile,
+                            ),
                   ),
                   // Resubmit button — only shown when status is rejected
                   if (profile?.verificationStatus ==
@@ -932,31 +968,20 @@ class _VerificationField extends StatelessWidget {
     final isRejected = fieldStatus?.isRejected == true;
     final isApproved = fieldStatus?.isApproved == true;
     final isPending = fieldStatus?.isPending == true;
-    final canEdit = onEdit != null && !isApproved;
+    final canEdit = onEdit != null;
 
     Widget trailing;
-    if (isApproved) {
+    if (canEdit) {
+      // Empty or not yet verified by the hub — show edit button.
+      trailing = IconButton(
+        key: Key('edit_${label.replaceAll(' ', '_').toLowerCase()}'),
+        icon: const Icon(Icons.edit_outlined, size: 20),
+        color: isRejected ? Colors.orange.shade700 : scheme.primary,
+        tooltip: isRejected ? 'Tap to fix' : 'Edit $label',
+        onPressed: onEdit,
+      );
+    } else if (isApproved) {
       trailing = const Icon(Icons.check_circle, size: 20, color: Colors.green);
-    } else if (isRejected && canEdit) {
-      trailing = IconButton(
-        key: Key('edit_${label.replaceAll(' ', '_').toLowerCase()}'),
-        icon: const Icon(Icons.edit_outlined, size: 20),
-        color: Colors.orange.shade700,
-        tooltip: 'Tap to fix',
-        onPressed: onEdit,
-      );
-    } else if (isPending) {
-      trailing = Icon(Icons.hourglass_top_outlined,
-          size: 18, color: Colors.orange.shade700);
-    } else if (canEdit) {
-      // Not submitted / empty — show edit button
-      trailing = IconButton(
-        key: Key('edit_${label.replaceAll(' ', '_').toLowerCase()}'),
-        icon: const Icon(Icons.edit_outlined, size: 20),
-        color: scheme.primary,
-        tooltip: 'Add $label',
-        onPressed: onEdit,
-      );
     } else {
       trailing =
           Icon(Icons.lock_outline, size: 18, color: scheme.onSurfaceVariant);
@@ -1024,12 +1049,15 @@ class _VerificationField extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          Text(
-                            label,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          Flexible(
+                            child: Text(
+                              label,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           if (statusChip != null) ...[
                             const SizedBox(width: 6),

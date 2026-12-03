@@ -62,6 +62,7 @@ void main() {
     expect(find.byKey(const Key('input_google_maps_android_key')), findsOneWidget);
     expect(find.byKey(const Key('input_google_maps_ios_key')), findsOneWidget);
     expect(find.byKey(const Key('input_google_maps_web_key')), findsOneWidget);
+    expect(find.byKey(const Key('input_google_maps_rest_key')), findsOneWidget);
 
     expect(find.byKey(const Key('input_mapbox_android_token')), findsOneWidget);
     expect(find.byKey(const Key('input_mapbox_ios_token')), findsOneWidget);
@@ -133,11 +134,24 @@ void main() {
       'AIzaUpdatedAndroidKey123',
     );
 
+    final restKeyFinder = find.byKey(const Key('input_google_maps_rest_key'));
+    await tester.dragUntilVisible(
+      restKeyFinder,
+      find.byType(ListView),
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      restKeyFinder,
+      'AIzaUpdatedRestKey456',
+    );
+
     await tester.tap(find.byKey(const Key('map_api_keys_save_button')));
     await tester.pumpAndSettle();
 
     expect(fakeService.saveCalled, isTrue);
     expect(fakeService.config.googleAndroidKey, 'AIzaUpdatedAndroidKey123');
+    expect(fakeService.config.googleRestKey, 'AIzaUpdatedRestKey456');
     expect(find.text('Map & API Key configuration saved successfully!'), findsOneWidget);
   });
 

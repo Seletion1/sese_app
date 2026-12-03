@@ -142,7 +142,9 @@ Future<void> _bootstrapAppServices(
       security: securityResult,
     );
 
-    unawaited(_initDynamicMapCredentials());
+    if (FirebaseAuth.instance.currentUser != null) {
+      unawaited(_initDynamicMapCredentials());
+    }
     unawaited(LocationService.primeFastLocation(reverseGeocodeInitial: true));
     // ignore: discarded_futures
     unawaited(IconCacheService.instance.initialize());
@@ -586,6 +588,10 @@ Future<void> _initDynamicMapCredentials({bool force = false}) {
 Future<void> _performInitDynamicMapCredentials({required bool force}) async {
   SeseUniversalMap.onRefreshCredentials = _initDynamicMapCredentials;
   final ctrl = MapConfigController.instance;
+  if (FirebaseAuth.instance.currentUser == null) {
+    ctrl.isRefreshingCredentialsNotifier.value = false;
+    return;
+  }
   ctrl.isRefreshingCredentialsNotifier.value = true;
 
   // Keep native credentials in sync with real-time system_config/api_keys updates.
@@ -969,6 +975,11 @@ class _AuthGateState extends State<_AuthGate> {
           _modeRestoreUid = null;
           _credentialsSyncedUid = null;
           _modeRestoreFuture = null;
+          unawaited(_apiKeysSub?.cancel());
+          _apiKeysSub = null;
+          unawaited(_remoteKeysSub?.cancel());
+          _remoteKeysSub = null;
+          MapConfigController.instance.stopStreams();
           // Clear ALL per-user navigation/tab/draft/role/driver caches on sign-out
           // so the next login starts completely fresh on its own state.
           unawaited(
@@ -998,9 +1009,7 @@ class _AuthGateState extends State<_AuthGate> {
         // -> Home always mounts with valid map keys without requiring an app restart.
         if (_credentialsSyncedUid != user.uid) {
           _credentialsSyncedUid = user.uid;
-          if (!MapConfigController.instance.currentConfig.hasAnyValidProvider) {
-            unawaited(_initDynamicMapCredentials(force: true));
-          }
+          unawaited(_initDynamicMapCredentials(force: true));
         }
 
         // Driver onboarding gate:

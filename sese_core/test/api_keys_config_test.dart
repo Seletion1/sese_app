@@ -1,5 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sese_core/sese_core.dart';
 
 void main() {
@@ -89,6 +93,56 @@ void main() {
       expect(ctrl.googleUsageCount, 0);
       expect(ctrl.isGoogleQuotaExceeded, isFalse);
       expect(ctrl.effectiveProviderType, MapProviderType.google);
+    });
+
+    test('google_maps.rest_key takes precedence over web_key for HTTP calls and never leaks android_key', () {
+      final cfg = ApiKeysConfig.fromMap({
+        'active_map_provider': 'google',
+        'google_maps': {
+          'android_key': 'AIza_android_only',
+          'web_key': 'AIza_browser_referer_key',
+          'rest_key': 'AIza_unrestricted_rest_key',
+        },
+      });
+      expect(cfg.googleRestKey, 'AIza_unrestricted_rest_key');
+      expect((cfg.toMap()['google_maps'] as Map)['rest_key'], 'AIza_unrestricted_rest_key');
+
+      final ctrl = MapConfigController.instance;
+      ctrl.applyApiKeysConfig(cfg);
+      expect(ctrl.currentConfig.resolvedGoogleHttpKey, 'AIza_unrestricted_rest_key');
+
+      // Fallback to web_key when rest_key is empty.
+      ctrl.applyApiKeysConfig(cfg.copyWith(googleRestKey: ''));
+      expect(ctrl.currentConfig.resolvedGoogleHttpKey, 'AIza_browser_referer_key');
+
+      // Never fall back to android_key when both rest_key and web_key are empty.
+      ctrl.applyApiKeysConfig(cfg.copyWith(googleRestKey: '', googleWebKey: ''));
+      expect(ctrl.currentConfig.resolvedGoogleHttpKey, isEmpty);
+    });
+
+    test('MapboxService.autocomplete preserves coordinates on PlacePrediction', () async {
+      final mockClient = MockClient((req) async {
+        return http.Response(
+          json.encode({
+            'features': [
+              {
+                'id': 'poi.12345',
+                'text': 'Ikeja City Mall',
+                'place_name': 'Ikeja City Mall, Alausa, Lagos, Nigeria',
+                'center': [3.358, 6.614],
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final service = MapboxService(mockClient);
+      final preds = await service.autocomplete('Ikeja', token: 'pk.test_token');
+      expect(preds, hasLength(1));
+      expect(preds.first.placeId, 'poi.12345');
+      expect(preds.first.lat, 6.614);
+      expect(preds.first.lng, 3.358);
     });
   });
 }

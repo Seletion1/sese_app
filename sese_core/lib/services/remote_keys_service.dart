@@ -443,7 +443,9 @@ class RemoteKeysService {
 
   Stream<RemoteKeysConfig> streamRemoteKeys() {
     final db = _db;
-    if (db == null) return Stream.value(_cachedConfig);
+    if (db == null) {
+      return Stream<RemoteKeysConfig>.value(_cachedConfig).asBroadcastStream();
+    }
     return db
         .collection('system_configs')
         .doc('global_default')
@@ -466,6 +468,14 @@ class RemoteKeysService {
     try {
       final db = _db;
       if (db == null) return _cachedConfig;
+      // Read the public mirror first so standard riders/drivers do not trigger
+      // a PERMISSION_DENIED log on the admin-only `system_config/remote_keys` doc.
+      final altSnap = await db.collection('system_configs').doc('global_default').get();
+      if (altSnap.exists && altSnap.data() != null) {
+        final cfg = RemoteKeysConfig.fromMap(altSnap.data());
+        _cachedConfig = cfg;
+        return cfg;
+      }
       try {
         final snap = await db.collection('system_config').doc('remote_keys').get();
         if (snap.exists && snap.data() != null) {
@@ -474,13 +484,7 @@ class RemoteKeysService {
           return cfg;
         }
       } catch (_) {
-        // Non-admin clients cannot read system_config/remote_keys; fall back to public global_default.
-      }
-      final altSnap = await db.collection('system_configs').doc('global_default').get();
-      if (altSnap.exists && altSnap.data() != null) {
-        final cfg = RemoteKeysConfig.fromMap(altSnap.data());
-        _cachedConfig = cfg;
-        return cfg;
+        // Non-admin clients cannot read system_config/remote_keys.
       }
       final globalSnap = await db.collection('system_config').doc('global_default').get();
       if (globalSnap.exists && globalSnap.data() != null) {

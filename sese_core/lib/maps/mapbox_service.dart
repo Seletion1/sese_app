@@ -124,12 +124,29 @@ class MapboxService {
         }
         final secondaryText = secondaryParts.join(', ');
 
+        double? predLat;
+        double? predLng;
+        final centerRaw = item['center'];
+        final geomRaw = item['geometry'];
+        if (centerRaw is List && centerRaw.length >= 2) {
+          predLng = (centerRaw[0] as num?)?.toDouble();
+          predLat = (centerRaw[1] as num?)?.toDouble();
+        } else if (geomRaw is Map && geomRaw['coordinates'] is List) {
+          final coords = geomRaw['coordinates'] as List;
+          if (coords.length >= 2) {
+            predLng = (coords[0] as num?)?.toDouble();
+            predLat = (coords[1] as num?)?.toDouble();
+          }
+        }
+
         predictions.add(
           PlacePrediction(
             placeId: placeId,
             description: placeName,
             mainText: mainText.isNotEmpty ? mainText : placeName,
             secondaryText: secondaryText,
+            lat: predLat,
+            lng: predLng,
           ),
         );
       }

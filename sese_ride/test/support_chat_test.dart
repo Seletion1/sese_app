@@ -223,5 +223,25 @@ void main() {
       expect(find.text('This chat is closed.'), findsOneWidget);
       expect(find.byKey(const Key('support_input')), findsNothing);
     });
+
+    testWidgets('composer input keeps generous width and single-line height on 360px screen',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final service = _StubChatService();
+      addTearDown(service.dispose);
+      await _pumpChat(tester, service);
+
+      service.messagesCtrl.add(const []);
+      service.statusCtrl.add(SupportChatStatus.aiActive);
+      await tester.pumpAndSettle();
+
+      final inputBox = tester.getSize(find.byKey(const Key('support_input')));
+      expect(inputBox.width, greaterThanOrEqualTo(190));
+      expect(inputBox.height, lessThan(60));
+    });
   });
 }

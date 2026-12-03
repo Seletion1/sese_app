@@ -28,10 +28,12 @@ class MapApiKeyConfigScreen extends StatefulWidget {
 
 class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
   late final ApiKeysService _service;
+  late final Stream<ApiKeysConfig> _apiKeysStream;
 
   late final TextEditingController _googleAndroidCtrl;
   late final TextEditingController _googleIosCtrl;
   late final TextEditingController _googleWebCtrl;
+  late final TextEditingController _googleRestCtrl;
 
   late final TextEditingController _mapboxAndroidCtrl;
   late final TextEditingController _mapboxIosCtrl;
@@ -52,9 +54,11 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
   void initState() {
     super.initState();
     _service = widget.apiKeysService ?? const ApiKeysService();
+    _apiKeysStream = _service.streamApiKeys().asBroadcastStream();
     _googleAndroidCtrl = TextEditingController();
     _googleIosCtrl = TextEditingController();
     _googleWebCtrl = TextEditingController();
+    _googleRestCtrl = TextEditingController();
 
     _mapboxAndroidCtrl = TextEditingController();
     _mapboxIosCtrl = TextEditingController();
@@ -71,6 +75,7 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
     _googleAndroidCtrl.dispose();
     _googleIosCtrl.dispose();
     _googleWebCtrl.dispose();
+    _googleRestCtrl.dispose();
     _mapboxAndroidCtrl.dispose();
     _mapboxIosCtrl.dispose();
     _mapboxWebCtrl.dispose();
@@ -93,6 +98,7 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
         _googleAndroidCtrl.text = config.googleAndroidKey;
         _googleIosCtrl.text = config.googleIosKey;
         _googleWebCtrl.text = config.googleWebKey;
+        _googleRestCtrl.text = config.googleRestKey;
 
         _mapboxAndroidCtrl.text = config.mapboxAndroidToken;
         _mapboxIosCtrl.text = config.mapboxIosToken;
@@ -112,13 +118,15 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
     final gAndroid = _googleAndroidCtrl.text.trim();
     final gIos = _googleIosCtrl.text.trim();
     final gWeb = _googleWebCtrl.text.trim();
+    final gRest = _googleRestCtrl.text.trim();
 
     final mAndroid = _mapboxAndroidCtrl.text.trim();
     final mIos = _mapboxIosCtrl.text.trim();
     final mWeb = _mapboxWebCtrl.text.trim();
 
     // ── Validation: Guard against saving completely empty configuration ───────
-    final allGoogleEmpty = gAndroid.isEmpty && gIos.isEmpty && gWeb.isEmpty;
+    final allGoogleEmpty =
+        gAndroid.isEmpty && gIos.isEmpty && gWeb.isEmpty && gRest.isEmpty;
     final allMapboxEmpty = mAndroid.isEmpty && mIos.isEmpty && mWeb.isEmpty;
 
     if (allGoogleEmpty && allMapboxEmpty) {
@@ -159,6 +167,7 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
         googleAndroidKey: gAndroid,
         googleIosKey: gIos,
         googleWebKey: gWeb,
+        googleRestKey: gRest,
         mapboxAndroidToken: mAndroid,
         mapboxIosToken: mIos,
         mapboxWebToken: mWeb,
@@ -400,7 +409,7 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                         ),
                         const SizedBox(height: 16),
                         StreamBuilder<ApiKeysConfig>(
-                          stream: _service.streamApiKeys(),
+                          stream: _apiKeysStream,
                           builder: (context, snapshot) {
                             final live = snapshot.data;
                             final gCalls = live?.effectiveGoogleCalls ?? 0;
@@ -616,8 +625,18 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                           controller: _googleWebCtrl,
                           labelText: 'Web API Key',
                           helperText:
-                              'Stored in google_maps.web_key (used by Web Maps JavaScript API)',
+                              'Stored in google_maps.web_key (Web Maps JavaScript API; fallback for REST if rest_key is empty)',
                           icon: Icons.language_rounded,
+                          obscureText: _obscureGoogleKeys,
+                        ),
+                        const SizedBox(height: 16),
+                        _CredentialField(
+                          key: const Key('input_google_maps_rest_key'),
+                          controller: _googleRestCtrl,
+                          labelText: 'Web Services / REST API Key',
+                          helperText:
+                              'Stored in google_maps.rest_key (Places, Geocoding & Directions — do NOT set HTTP referer restrictions)',
+                          icon: Icons.api_rounded,
                           obscureText: _obscureGoogleKeys,
                         ),
                       ],

@@ -85,4 +85,44 @@ describe("SeSe Support Brain — Active AI Assistant & Knowledge Base Tests", ()
       assert.strictEqual(res.reason, "safety");
     }
   });
+
+  it("7. Answers capability questions directly without asking to rephrase", async () => {
+    const res = await respondTo("what can you do", {
+      userId: "test_user_123",
+      userRole: "customer",
+    });
+
+    assert.strictEqual(res.kind, "reply");
+    if (res.kind === "reply") {
+      assert.strictEqual(res.topic, "capabilities");
+      assert.ok(!res.reply.toLowerCase().includes("rephrase"));
+    }
+  });
+
+  it("8. Handles short acknowledgments like okay and alright naturally", async () => {
+    for (const phrase of ["okay", "alright", "got it"]) {
+      const res = await respondTo(phrase, {
+        userId: "test_user_123",
+        userRole: "customer",
+      });
+
+      assert.strictEqual(res.kind, "reply");
+      if (res.kind === "reply") {
+        assert.strictEqual(res.topic, "acknowledgment");
+        assert.ok(!res.reply.toLowerCase().includes("rephrase"));
+      }
+    }
+  });
+
+  it("9. Handles farewells politely", async () => {
+    const res = await respondTo("goodbye", {
+      userId: "test_user_123",
+      userRole: "customer",
+    });
+
+    assert.strictEqual(res.kind, "reply");
+    if (res.kind === "reply") {
+      assert.strictEqual(res.topic, "farewell");
+    }
+  });
 });
