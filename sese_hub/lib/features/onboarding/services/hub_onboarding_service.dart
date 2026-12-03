@@ -73,10 +73,26 @@ class OnboardingOtpResponse {
 class AdminRegistrationPayload {
   final String role; // 'customer' | 'driver'
   final String fullName;
+  final String? firstName;
+  final String? lastName;
   final String phone;
   final String? email;
   final String? address;
+  final String? dateOfBirth;
+  final String? gender;
+  final String? country;
+  final String? stateOrRegion;
   final String? ninNumber;
+  final String? idType;
+  final String? idNumber;
+  final String? idExpiryDate;
+  final String? idFrontUrl;
+  final String? idBackUrl;
+  final String? proofOfAddressUrl;
+  final String? occupation;
+  final String? orgName;
+  final String? orgAddress;
+  final Map<String, String>? nextOfKin;
   final Map<String, String>? driverDetails;
   final Map<String, dynamic>? vehicleDetails;
   final Map<String, String>? documents;
@@ -85,10 +101,26 @@ class AdminRegistrationPayload {
   const AdminRegistrationPayload({
     required this.role,
     required this.fullName,
+    this.firstName,
+    this.lastName,
     required this.phone,
     this.email,
     this.address,
+    this.dateOfBirth,
+    this.gender,
+    this.country,
+    this.stateOrRegion,
     this.ninNumber,
+    this.idType,
+    this.idNumber,
+    this.idExpiryDate,
+    this.idFrontUrl,
+    this.idBackUrl,
+    this.proofOfAddressUrl,
+    this.occupation,
+    this.orgName,
+    this.orgAddress,
+    this.nextOfKin,
     this.driverDetails,
     this.vehicleDetails,
     this.documents,
@@ -99,14 +131,38 @@ class AdminRegistrationPayload {
     return {
       'role': role,
       'fullName': fullName,
+      if (firstName != null && firstName!.isNotEmpty) 'firstName': firstName,
+      if (lastName != null && lastName!.isNotEmpty) 'lastName': lastName,
       'phone': phone,
       if (email != null && email!.isNotEmpty) 'email': email,
       if (address != null && address!.isNotEmpty) 'address': address,
+      if (dateOfBirth != null && dateOfBirth!.isNotEmpty)
+        'dateOfBirth': dateOfBirth,
+      if (gender != null && gender!.isNotEmpty) 'gender': gender,
+      if (country != null && country!.isNotEmpty) 'country': country,
+      if (stateOrRegion != null && stateOrRegion!.isNotEmpty)
+        'stateOrRegion': stateOrRegion,
       if (ninNumber != null && ninNumber!.isNotEmpty) 'ninNumber': ninNumber,
+      if (idType != null && idType!.isNotEmpty) 'idType': idType,
+      if (idNumber != null && idNumber!.isNotEmpty) 'idNumber': idNumber,
+      if (idExpiryDate != null && idExpiryDate!.isNotEmpty)
+        'idExpiryDate': idExpiryDate,
+      if (idFrontUrl != null && idFrontUrl!.isNotEmpty)
+        'idFrontUrl': idFrontUrl,
+      if (idBackUrl != null && idBackUrl!.isNotEmpty) 'idBackUrl': idBackUrl,
+      if (proofOfAddressUrl != null && proofOfAddressUrl!.isNotEmpty)
+        'proofOfAddressUrl': proofOfAddressUrl,
+      if (occupation != null && occupation!.isNotEmpty)
+        'occupation': occupation,
+      if (orgName != null && orgName!.isNotEmpty) 'orgName': orgName,
+      if (orgAddress != null && orgAddress!.isNotEmpty)
+        'orgAddress': orgAddress,
+      if (nextOfKin != null) 'nextOfKin': nextOfKin,
       if (driverDetails != null) 'driverDetails': driverDetails,
       if (vehicleDetails != null) 'vehicleDetails': vehicleDetails,
       if (documents != null) 'documents': documents,
-      if (livePhotoUrl != null && livePhotoUrl!.isNotEmpty) 'livePhotoUrl': livePhotoUrl,
+      if (livePhotoUrl != null && livePhotoUrl!.isNotEmpty)
+        'livePhotoUrl': livePhotoUrl,
     };
   }
 }

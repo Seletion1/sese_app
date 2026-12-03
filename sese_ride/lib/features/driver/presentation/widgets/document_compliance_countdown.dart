@@ -293,52 +293,9 @@ class DocumentCompliancePauseBanner extends StatelessWidget {
       );
     }
 
-    final soon = summary.within7DaysItems;
-    if (soon.isEmpty) return const SizedBox.shrink();
-
-    final urgent = soon.first;
-    final rem = urgent.remainingFrom(summary.evaluatedAt);
-    final remText = rem < const Duration(hours: 24)
-        ? '${rem.inHours.clamp(1, 23)}h'
-        : '${(rem.inHours / 24).ceil()} day${(rem.inHours / 24).ceil() == 1 ? '' : 's'}';
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      child: Material(
-        key: const Key('doc_expiry_warning_banner'),
-        color: Colors.orange.shade800,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => showDocumentComplianceSheet(
-            context,
-            driverId: driverId,
-            summary: summary,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                const Icon(Icons.warning_amber_rounded,
-                    color: Colors.white, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${urgent.label} expires in $remText. Tap to upload replacement.',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const Icon(Icons.chevron_right, color: Colors.white, size: 18),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    // When documents are only expiring soon (not yet expired), keep only the
+    // circular countdown badge on screen without the full-width warning banner.
+    return const SizedBox.shrink();
   }
 }
 

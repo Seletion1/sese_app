@@ -4,6 +4,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { guardedOnCall } from "./accountGuard";
 import {
   assertAndReserveIdentifiersTx,
+  mapIdTypeToIdentifier,
   normalizeIdentifier,
   IdentifierEntry,
 } from "./uniqueIdentifiers";
@@ -369,10 +370,31 @@ export const verifyOnboardingOtp = guardedOnCall<VerifyOtpData>(async (request) 
 interface AdminRegisterUserData {
   role: "customer" | "driver";
   fullName: string;
+  firstName?: string;
+  lastName?: string;
   email?: string;
   phone: string;
   address?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  country?: string;
+  stateOrRegion?: string;
   ninNumber?: string;
+  idType?: string;
+  idNumber?: string;
+  idExpiryDate?: string;
+  idFrontUrl?: string;
+  idBackUrl?: string;
+  proofOfAddressUrl?: string;
+  occupation?: string;
+  orgName?: string;
+  orgAddress?: string;
+  nextOfKin?: {
+    name?: string;
+    relationship?: string;
+    phone?: string;
+    address?: string;
+  };
   driverDetails?: {
     licenseNumber?: string;
     licenseExpiry?: string;
@@ -382,9 +404,11 @@ interface AdminRegisterUserData {
     make: string;
     model: string;
     year: number;
-    licensePlate: string;
+    licensePlate?: string;
     color: string;
     tier?: string;
+    documents?: Record<string, string>;
+    documentExpiries?: Record<string, string>;
   };
   documents?: {
     driverLicenseUrl?: string;
@@ -402,7 +426,13 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
   const data = request.data ?? {};
 
   const role = data.role === "driver" ? "driver" : "customer";
-  const fullName = String(data.fullName ?? "").trim();
+  const rawFirst = String(data.firstName ?? "").trim();
+  const rawLast = String(data.lastName ?? "").trim();
+  const rawFullName = String(data.fullName ?? "").trim();
+  const fullName = rawFullName || `${rawFirst} ${rawLast}`.trim();
+  const nameParts = fullName ? fullName.split(/\s+/) : [];
+  const firstName = rawFirst || nameParts[0] || "";
+  const lastName = rawLast || nameParts.slice(1).join(" ");
   const rawPhone = String(data.phone ?? "").trim();
   const rawEmail = data.email ? String(data.email).trim().toLowerCase() : undefined;
 
@@ -415,7 +445,18 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
 
   const normPhoneStr = normalizeIdentifier("phone", rawPhone);
   const normEmailStr = rawEmail ? normalizeIdentifier("email", rawEmail) : "";
-  const normNinStr = data.ninNumber ? normalizeIdentifier("nin", data.ninNumber) : "";
+  const resolvedIdType = String(
+    data.idType ?? (data.ninNumber ? "NIN" : "")
+  ).trim();
+  const resolvedIdNumber = String(
+    data.idNumber ?? data.ninNumber ?? ""
+  ).trim();
+  const govIdEntry = mapIdTypeToIdentifier(resolvedIdType, resolvedIdNumber);
+  const normNinStr = data.ninNumber
+    ? normalizeIdentifier("nin", data.ninNumber)
+    : govIdEntry?.type === "nin"
+      ? govIdEntry.value
+      : "";
   const normPlateStr = data.vehicleDetails?.licensePlate
     ? normalizeIdentifier("plate_number", data.vehicleDetails.licensePlate)
     : "";
@@ -482,7 +523,17 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
       const old = userSnap.data() ?? {};
       if (old.phoneNumber) oldIdentifiers.push({ type: "phone", value: old.phoneNumber });
       if (old.email) oldIdentifiers.push({ type: "email", value: old.email });
-      if (old.ninNumber) oldIdentifiers.push({ type: "nin", value: old.ninNumber });
+      const oldKyc = (old.kycData && typeof old.kycData === "object"
+        ? old.kycData
+        : {}) as Record<string, unknown>;
+      const oldGovId = mapIdTypeToIdentifier(
+        (oldKyc.idType ?? old.idType) as string,
+        (oldKyc.idNumber ?? old.idNumber) as string
+      );
+      if (oldGovId) oldIdentifiers.push(oldGovId);
+      if (old.ninNumber && (!oldGovId || oldGovId.type !== "nin")) {
+        oldIdentifiers.push({ type: "nin", value: old.ninNumber });
+      }
     }
 
     const identifiers: IdentifierEntry[] = [
@@ -491,7 +542,10 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
     if (normEmailStr) {
       identifiers.push({ type: "email", value: normEmailStr });
     }
-    if (normNinStr) {
+    if (govIdEntry) {
+      identifiers.push(govIdEntry);
+    }
+    if (normNinStr && govIdEntry?.type !== "nin") {
       identifiers.push({ type: "nin", value: normNinStr });
     }
     if (normPlateStr && vehicleId) {
@@ -508,6 +562,22 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
     });
 
     const now = admin.firestore.FieldValue.serverTimestamp();
+    const isLicenseId = resolvedIdType.toLowerCase().includes("license") ||
+      resolvedIdType.toLowerCase().includes("licence");
+    const effectiveLicenseNumber =
+      String(data.driverDetails?.licenseNumber ?? "").trim() ||
+      (isLicenseId ? resolvedIdNumber : "");
+    const effectiveLicenseExpiry =
+      String(data.driverDetails?.licenseExpiry ?? "").trim() ||
+      (isLicenseId ? String(data.idExpiryDate ?? "").trim() : "");
+    const hasCustomerKycSubmission =
+      role === "customer" &&
+      Boolean(
+        resolvedIdNumber ||
+        data.livePhotoUrl ||
+        data.proofOfAddressUrl ||
+        data.occupation
+      );
 
     // 2. ALL WRITES: user doc, driver doc, vehicle doc
     tx.set(
@@ -515,14 +585,52 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
       {
         uid,
         fullName,
+        ...(firstName ? { firstName } : {}),
+        ...(lastName ? { lastName } : {}),
         phoneNumber: normPhoneStr,
         phoneNumberE164: normPhoneStr,
         ...(normEmailStr ? { email: normEmailStr } : {}),
         role,
-        customerVerificationStatus: "pending",
+        customerVerificationStatus: hasCustomerKycSubmission ? "pending_review" : "pending",
+        ...(hasCustomerKycSubmission ? { verificationStatus: "pending_review" } : {}),
         isVerifiedCustomer: false,
         address: data.address ?? "",
+        ...(data.dateOfBirth ? { dateOfBirth: data.dateOfBirth } : {}),
+        ...(data.gender ? { gender: data.gender } : {}),
+        ...(data.country ? { country: data.country } : {}),
+        ...(data.stateOrRegion ? { stateOrRegion: data.stateOrRegion } : {}),
+        ...(resolvedIdType ? { idType: resolvedIdType } : {}),
+        ...(resolvedIdNumber ? { idNumber: resolvedIdNumber } : {}),
+        ...(data.idExpiryDate ? { idExpiryDate: data.idExpiryDate } : {}),
+        ...(data.idFrontUrl ? { idFrontUrl: data.idFrontUrl } : {}),
+        ...(data.idBackUrl ? { idBackUrl: data.idBackUrl } : {}),
+        ...(data.livePhotoUrl ? { selfieUrl: data.livePhotoUrl, photoUrl: data.livePhotoUrl } : {}),
         ...(normNinStr ? { ninNumber: normNinStr } : {}),
+        ...(hasCustomerKycSubmission
+          ? {
+              kycRejectionReason: "",
+              kycData: {
+                firstName,
+                lastName,
+                fullName,
+                dateOfBirth: data.dateOfBirth ?? "",
+                gender: data.gender ?? "",
+                country: data.country ?? "",
+                stateOrRegion: data.stateOrRegion ?? "",
+                residentialAddress: data.address ?? "",
+                proofOfAddressUrl: data.proofOfAddressUrl ?? "",
+                occupation: data.occupation ?? "",
+                orgName: data.orgName ?? "",
+                orgAddress: data.orgAddress ?? "",
+                idType: resolvedIdType,
+                idNumber: resolvedIdNumber,
+                idFrontUrl: data.idFrontUrl ?? "",
+                idBackUrl: data.idBackUrl ?? "",
+                selfieUrl: data.livePhotoUrl ?? "",
+              },
+              kycSubmittedAt: now,
+            }
+          : {}),
         createdByAdminId: adminUid,
         createdAt: userSnap.exists ? (userSnap.data()?.createdAt ?? now) : now,
         updatedAt: now,
@@ -533,19 +641,49 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
     if (role === "driver") {
       const driverRef = db().collection("drivers").doc(uid);
       const dSnap = await tx.get(driverRef);
+      const kin = data.nextOfKin;
+      const kinPhoneNorm = kin?.phone ? normalizeIdentifier("phone", kin.phone) : "";
 
       tx.set(
         driverRef,
         {
           driverId: uid,
           fullName,
+          ...(firstName ? { firstName } : {}),
+          ...(lastName ? { lastName } : {}),
           phone: normPhoneStr,
+          phoneNumber: normPhoneStr,
+          phoneNumberE164: normPhoneStr,
           ...(normEmailStr ? { email: normEmailStr } : {}),
-          licenseNumber: data.driverDetails?.licenseNumber ?? "",
-          licenseExpiry: data.driverDetails?.licenseExpiry ?? "",
+          ...(data.dateOfBirth ? { dateOfBirth: data.dateOfBirth } : {}),
+          ...(data.gender ? { gender: data.gender } : {}),
+          ...(data.country ? { country: data.country } : {}),
+          ...(data.stateOrRegion ? { stateOrRegion: data.stateOrRegion } : {}),
+          homeAddress: data.address ?? "",
+          address: data.address ?? "",
+          ...(resolvedIdType ? { idType: resolvedIdType } : {}),
+          ...(resolvedIdNumber ? { idNumber: resolvedIdNumber } : {}),
+          ...(data.idExpiryDate ? { idExpiryDate: data.idExpiryDate } : {}),
+          ...(data.idFrontUrl ? { idFrontUrl: data.idFrontUrl } : {}),
+          ...(data.idBackUrl ? { idBackUrl: data.idBackUrl } : {}),
+          ...(kin && (kin.name || kinPhoneNorm)
+            ? {
+                emergencyContact: {
+                  name: String(kin.name ?? "").trim(),
+                  relationship: String(kin.relationship ?? "").trim(),
+                  phone: kinPhoneNorm,
+                  address: String(kin.address ?? "").trim(),
+                },
+              }
+            : {}),
+          licenseNumber: effectiveLicenseNumber,
+          licenseExpiry: effectiveLicenseExpiry,
           verificationStatus: "pending_verification",
+          profileStatus: "pending_verification",
           isProfileVerified: false,
+          isPendingReview: true,
           vehicleStatus: data.vehicleDetails ? "pending_verification" : "unregistered",
+          selfieUrl: data.livePhotoUrl ?? "",
           photoUrl: data.livePhotoUrl ?? "",
           createdByAdminId: adminUid,
           createdAt: dSnap.exists ? (dSnap.data()?.createdAt ?? now) : now,
@@ -558,6 +696,14 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
         const v = data.vehicleDetails;
         const vRef = db().collection("drivers").doc(uid).collection("vehicles").doc(vehicleId);
         const category = String(v.category ?? "car").toLowerCase();
+        const vehicleDocs =
+          v.documents && typeof v.documents === "object" && Object.keys(v.documents).length > 0
+            ? v.documents
+            : data.documents ?? {};
+        const vehicleExpiries =
+          v.documentExpiries && typeof v.documentExpiries === "object"
+            ? v.documentExpiries
+            : {};
 
         tx.set(vRef, {
           id: vehicleId,
@@ -572,7 +718,10 @@ export const adminRegisterUser = guardedOnCall<AdminRegisterUserData>(async (req
           verificationStatus: "PENDING",
           lifecycleStatus: "ACTIVE",
           isActiveSelected: true,
-          documents: data.documents ?? {},
+          documents: vehicleDocs,
+          ...(Object.keys(vehicleExpiries).length > 0
+            ? { documentExpiries: vehicleExpiries }
+            : {}),
           createdByAdminId: adminUid,
           createdAt: now,
           updatedAt: now,
