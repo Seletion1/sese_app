@@ -417,6 +417,10 @@ export const onCallCreated = onDocumentCreated("calls/{callId}", async (event) =
   const callerAvatar = String(data.callerAvatar || "").trim();
   const tripId = String(data.tripId || "").trim();
 
+  console.log(
+    `[InAppCall][Backend] onCallCreated: ringing call ${callId} created -> sending high-priority FCM push to receiver ${receiverId}`
+  );
+
   try {
     await admin.messaging().send({
       token,
@@ -475,6 +479,9 @@ export const onCallUpdated = onDocumentUpdated("calls/{callId}", async (event) =
   if (!token) return;
 
   const callId = event.params.callId;
+  console.log(
+    `[InAppCall][Backend] onCallUpdated: call ${callId} status changed (${prevStatus} -> ${nextStatus}) -> sending FCM update/dismiss to receiver ${receiverId}`
+  );
   try {
     await admin.messaging().send({
       token,

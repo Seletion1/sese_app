@@ -2588,6 +2588,9 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
   void _startInAppCall(BuildContext context) {
     final callId =
         'call_${widget.trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
+    debugPrint(
+      '[InAppCall] Customer initiated call -> callId: $callId, targetUserId: ${widget.driver.driverId}, tripId: ${widget.trip.tripId}',
+    );
     InAppCallScreen.start(
       context: context,
       callId: callId,

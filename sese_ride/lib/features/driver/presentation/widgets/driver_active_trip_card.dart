@@ -1421,6 +1421,9 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
       if (trip.customerId.isNotEmpty) {
         final callId =
             'call_${trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
+        debugPrint(
+          '[InAppCall] Driver initiated call -> callId: $callId, targetUserId: ${trip.customerId}, tripId: ${trip.tripId}',
+        );
         InAppCallScreen.start(
           context: context,
           callId: callId,

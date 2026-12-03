@@ -20,7 +20,7 @@ class WebRtcCallServiceImpl implements ICallService {
   @override
   final CallProviderType providerType = CallProviderType.webrtc;
 
-  final FirebaseFirestore? _firestore;
+  final FirebaseFirestore? _firestoreExplicit;
   final CallConfigRepository _configRepo;
 
   static FirebaseFirestore? get _safeFirestore {
@@ -30,6 +30,10 @@ class WebRtcCallServiceImpl implements ICallService {
       return null;
     }
   }
+
+  /// Dynamic runtime Firestore instance. Always evaluates at call runtime
+  /// (after Firebase initialization) rather than caching null at app launch.
+  FirebaseFirestore? get _db => _firestoreExplicit ?? _safeFirestore;
 
   static FirebaseFunctions? get _safeFunctions {
     try {
@@ -86,7 +90,7 @@ class WebRtcCallServiceImpl implements ICallService {
   WebRtcCallServiceImpl({
     FirebaseFirestore? firestore,
     CallConfigRepository? configRepo,
-  })  : _firestore = firestore ?? _safeFirestore,
+  })  : _firestoreExplicit = firestore,
         _configRepo = configRepo ?? CallConfigRepository.instance;
 
   @override
@@ -133,8 +137,10 @@ class WebRtcCallServiceImpl implements ICallService {
 
     // Cancel any prior listener before setting up the current user's listener
     await _incomingCallsSub?.cancel();
-    if (_firestore != null) {
-      _incomingCallsSub = _firestore
+    final db = _db;
+    if (db != null) {
+      debugPrint('[InAppCall] Subscribing to incoming ringing calls for receiverId: $currentUserId');
+      _incomingCallsSub = db
           .collection('calls')
           .where('receiverId', isEqualTo: currentUserId)
           .where('status', isEqualTo: 'ringing')
@@ -460,13 +466,12 @@ class WebRtcCallServiceImpl implements ICallService {
       }
 
       // 5. Stream ICE candidates to Firestore subcollection (buffered until parent callDoc commits)
-      if (_firestore == null) {
-        debugPrint('WebRtcCallServiceImpl: Firestore unavailable (mock/offline mode).');
-        _startCallTimer();
-        _setCallState(CallState.connected);
-        return;
+      final db = _db;
+      if (db == null) {
+        debugPrint('[InAppCall] Database unavailable (offline/mock mode). Cannot create call document.');
+        throw Exception('Database unavailable. Please check your network connection.');
       }
-      final callDocRef = _firestore.collection('calls').doc(callId);
+      final callDocRef = db.collection('calls').doc(callId);
       final callerCandidatesCol = callDocRef.collection('callerCandidates');
       final earlyCandidates = <RTCIceCandidate>[];
       bool callDocCreated = false;
@@ -495,6 +500,7 @@ class WebRtcCallServiceImpl implements ICallService {
 
       // 7. Publish call invitation document to Firestore
       final tripId = metadata?['tripId']?.toString();
+      debugPrint('[InAppCall] Publishing call invitation doc to Firestore -> calls/$callId (caller: $_currentUserId, receiver: $targetUserId, tripId: $tripId)');
       await callDocRef.set({
         'callId': callId,
         if (tripId != null && tripId.isNotEmpty) 'tripId': tripId,
@@ -605,13 +611,13 @@ class WebRtcCallServiceImpl implements ICallService {
     _setCallState(CallState.connecting);
 
     try {
-      if (_firestore == null) {
-        debugPrint('WebRtcCallServiceImpl: Firestore unavailable (mock/offline mode).');
-        _startCallTimer();
-        _setCallState(CallState.connected);
-        return;
+      final db = _db;
+      if (db == null) {
+        debugPrint('[InAppCall] Database unavailable (offline/mock mode). Cannot answer call.');
+        throw Exception('Database unavailable. Please check your network connection.');
       }
-      final callDocRef = _firestore.collection('calls').doc(callId);
+      final callDocRef = db.collection('calls').doc(callId);
+      debugPrint('[InAppCall] Answering call $callId -> fetching call document');
       final callDoc = await callDocRef.get();
       final data = callDoc.data();
 
@@ -839,9 +845,11 @@ class WebRtcCallServiceImpl implements ICallService {
     _candidatesSub = null;
 
     final session = _currentSession;
-    if (session != null && _firestore != null) {
+    final db = _db;
+    if (session != null && db != null) {
       try {
-        await _firestore.collection('calls').doc(session.callId).update({
+        debugPrint('[InAppCall] Ending call ${session.callId} in Firestore with reason: $reason');
+        await db.collection('calls').doc(session.callId).update({
           'status': 'ended',
           'endedAt': FieldValue.serverTimestamp(),
           'endReason': reason ?? 'normal',
@@ -960,16 +968,18 @@ class WebRtcCallServiceImpl implements ICallService {
     if (!_incomingCallController.isClosed) {
       _incomingCallController.add(null);
     }
-    if (_firestore == null) return;
+    final db = _db;
+    if (db == null) return;
     try {
-      await _firestore.collection('calls').doc(callId).update({
+      debugPrint('[InAppCall] Rejecting call $callId in Firestore with reason: $reason');
+      await db.collection('calls').doc(callId).update({
         'status': 'rejected',
         'endedAt': FieldValue.serverTimestamp(),
         'endReason': reason ?? 'declined_by_receiver',
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } catch (e) {
-      debugPrint('WebRtcCallServiceImpl: failed to reject call $callId: $e');
+      debugPrint('[InAppCall] Failed to reject call $callId: $e');
     }
   }
 
@@ -983,9 +993,10 @@ class WebRtcCallServiceImpl implements ICallService {
     if (!_incomingCallController.isClosed) {
       _incomingCallController.add(null);
     }
-    if (_firestore != null) {
+    final db = _db;
+    if (db != null) {
       try {
-        final snap = await _firestore
+        final snap = await db
             .collection('calls')
             .where('metadata.tripId', isEqualTo: tripId)
             .where('status', whereIn: ['ringing', 'connecting', 'connected', 'idle'])
