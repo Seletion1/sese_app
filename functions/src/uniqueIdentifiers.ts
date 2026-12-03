@@ -1415,6 +1415,8 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
 
 export interface SubmitCustomerKycData {
   userId?: string;
+  email?: string;
+  phoneNumber?: string;
   firstName: string;
   lastName: string;
   dateOfBirth: string;
@@ -1481,38 +1483,51 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
       const lastName = String(data.lastName ?? "").trim();
       const fullName = `${firstName} ${lastName}`.trim();
 
-      tx.set(
-        userRef,
-        {
+      const authEmail = String(request.auth?.token.email ?? "").trim();
+      const payloadEmail = String(data.email ?? "").trim();
+      const effectiveEmail = authEmail || payloadEmail || String(old.email ?? "").trim();
+
+      const payloadPhone = String(data.phoneNumber ?? "").trim();
+      const effectivePhone = payloadPhone || String(old.phoneNumber ?? old.phone ?? "").trim();
+
+      const updates: Record<string, any> = {
+        firstName,
+        lastName,
+        fullName,
+        verificationStatus: "pending_review",
+        customerVerificationStatus: "pending_review",
+        isVerifiedCustomer: false,
+        kycRejectionReason: "",
+        kycData: {
           firstName,
           lastName,
           fullName,
-          verificationStatus: "pending_review",
-          customerVerificationStatus: "pending_review",
-          isVerifiedCustomer: false,
-          kycRejectionReason: "",
-          kycData: {
-            firstName,
-            lastName,
-            fullName,
-            dateOfBirth: data.dateOfBirth,
-            gender: data.gender,
-            residentialAddress: data.address,
-            proofOfAddressUrl: data.proofOfAddressUrl ?? "",
-            occupation: data.occupation,
-            orgName: data.orgName,
-            orgAddress: data.orgAddress,
-            idType: data.idType,
-            idNumber: String(data.idNumber ?? "").trim(),
-            idFrontUrl: data.idFrontUrl ?? "",
-            idBackUrl: data.idBackUrl ?? "",
-            selfieUrl: data.selfieUrl,
-          },
-          submittedAt: admin.firestore.FieldValue.serverTimestamp(),
-          kycSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
+          dateOfBirth: data.dateOfBirth,
+          gender: data.gender,
+          residentialAddress: data.address,
+          proofOfAddressUrl: data.proofOfAddressUrl ?? "",
+          occupation: data.occupation,
+          orgName: data.orgName,
+          orgAddress: data.orgAddress,
+          idType: data.idType,
+          idNumber: String(data.idNumber ?? "").trim(),
+          idFrontUrl: data.idFrontUrl ?? "",
+          idBackUrl: data.idBackUrl ?? "",
+          selfieUrl: data.selfieUrl,
         },
-        { merge: true }
-      );
+        submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+        kycSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      if (effectiveEmail) {
+        updates.email = effectiveEmail;
+      }
+      if (effectivePhone) {
+        updates.phoneNumber = effectivePhone;
+        updates.phoneNumberE164 = effectivePhone;
+      }
+
+      tx.set(userRef, updates, { merge: true });
     });
 
     return { success: true };

@@ -892,6 +892,8 @@ class CustomerKycService {
             )
             .call<Map<String, dynamic>>({
           'userId': userId,
+          'email': user.email,
+          'phoneNumber': user.phoneNumber,
           'firstName': firstName,
           'lastName': lastName,
           'dateOfBirth': dateOfBirth,
@@ -931,35 +933,44 @@ class CustomerKycService {
       }
     }
 
-    await _db.collection('users').doc(userId).set(
-      {
+    final fallbackMap = <String, dynamic>{
+      'firstName': firstName,
+      'lastName': lastName,
+      'fullName': '$firstName $lastName'.trim(),
+      'verificationStatus': CustomerVerification.pendingReview,
+      CustomerVerification.fieldStatus: CustomerVerification.pendingReview,
+      CustomerVerification.fieldIsVerified: false,
+      CustomerVerification.fieldRejectionReason: '',
+      CustomerVerification.fieldKycData: {
         'firstName': firstName,
         'lastName': lastName,
         'fullName': '$firstName $lastName'.trim(),
-        'verificationStatus': CustomerVerification.pendingReview,
-        CustomerVerification.fieldStatus: CustomerVerification.pendingReview,
-        CustomerVerification.fieldIsVerified: false,
-        CustomerVerification.fieldRejectionReason: '',
-        CustomerVerification.fieldKycData: {
-          'firstName': firstName,
-          'lastName': lastName,
-          'fullName': '$firstName $lastName'.trim(),
-          'dateOfBirth': dateOfBirth,
-          'gender': gender,
-          'residentialAddress': address,
-          'proofOfAddressUrl': proofUrl,
-          'occupation': occupation,
-          'orgName': orgName,
-          'orgAddress': orgAddress,
-          'idType': idType,
-          'idNumber': idNumber,
-          'idFrontUrl': idFrontUrl,
-          'idBackUrl': idBackUrl,
-          'selfieUrl': selfieUrl,
-        },
-        'submittedAt': FieldValue.serverTimestamp(),
-        'kycSubmittedAt': FieldValue.serverTimestamp(),
+        'dateOfBirth': dateOfBirth,
+        'gender': gender,
+        'residentialAddress': address,
+        'proofOfAddressUrl': proofUrl,
+        'occupation': occupation,
+        'orgName': orgName,
+        'orgAddress': orgAddress,
+        'idType': idType,
+        'idNumber': idNumber,
+        'idFrontUrl': idFrontUrl,
+        'idBackUrl': idBackUrl,
+        'selfieUrl': selfieUrl,
       },
+      'submittedAt': FieldValue.serverTimestamp(),
+      'kycSubmittedAt': FieldValue.serverTimestamp(),
+    };
+    if (user.email.isNotEmpty) {
+      fallbackMap['email'] = user.email;
+    }
+    if (user.phoneNumber.isNotEmpty) {
+      fallbackMap['phoneNumber'] = user.phoneNumber;
+      fallbackMap['phoneNumberE164'] = user.phoneNumber;
+    }
+
+    await _db.collection('users').doc(userId).set(
+      fallbackMap,
       SetOptions(merge: true),
     );
   }

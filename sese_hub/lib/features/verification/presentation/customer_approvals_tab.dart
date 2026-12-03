@@ -195,12 +195,38 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
             final phone = (data['phoneNumber'] ??
                     data['phoneNumberE164'] ??
                     data['phone'] ??
+                    data['primaryPhone'] ??
+                    data['contactPhone'] ??
+                    kycMap['phone'] ??
+                    kycMap['phoneNumber'] ??
+                    kycMap['primaryPhone'] ??
                     '')
                 .toString()
                 .trim();
-            final email = (data['email'] ?? '').toString().trim();
-            final contactParts =
-                [phone, email].where((p) => p.isNotEmpty).toList();
+            final secondaryPhone = (data['secondaryPhone'] ??
+                    data['secondaryPhoneNumber'] ??
+                    kycMap['secondaryPhone'] ??
+                    '')
+                .toString()
+                .trim();
+            final email = (data['email'] ??
+                    data['userEmail'] ??
+                    data['contactEmail'] ??
+                    data['emailAddress'] ??
+                    kycMap['email'] ??
+                    kycMap['userEmail'] ??
+                    kycMap['contactEmail'] ??
+                    kycMap['emailAddress'] ??
+                    '')
+                .toString()
+                .trim();
+
+            final contactParts = <String>[];
+            if (phone.isNotEmpty) contactParts.add(phone);
+            if (secondaryPhone.isNotEmpty && secondaryPhone != phone) {
+              contactParts.add('Sec: $secondaryPhone');
+            }
+            if (email.isNotEmpty) contactParts.add(email);
 
             return Card(
               key: Key('customer_approval_${doc.id}'),

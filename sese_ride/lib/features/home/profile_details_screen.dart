@@ -51,6 +51,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   // ── State ────────────────────────────────────────────────────────────────
   String _kycStatus = '';
   bool _saving = false;
+  bool _isDirty = false;
+  bool _hasInitialDataLoaded = false;
 
   bool get _isVerified => CustomerVerification.isVerified(_kycStatus);
   bool get _locksActive => _isVerified;
@@ -73,6 +75,20 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         text: widget.user.sequentialId.isNotEmpty
             ? widget.user.sequentialId
             : 'Pending ID');
+
+    _firstName.addListener(_markDirty);
+    _lastName.addListener(_markDirty);
+    _phone.addListener(_markDirty);
+    _secondaryPhone.addListener(_markDirty);
+    _dob.addListener(_markDirty);
+    _address.addListener(_markDirty);
+    _orgName.addListener(_markDirty);
+  }
+
+  void _markDirty() {
+    if (!_isDirty) {
+      _isDirty = true;
+    }
   }
 
   @override
@@ -90,9 +106,6 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   }
 
   void _applyFirestoreData(Map<String, dynamic> data) {
-    final kyc = data[CustomerVerification.fieldKycData];
-    final kycMap = kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
-
     _kycStatus =
         (data[CustomerVerification.fieldStatus] ?? '').toString();
 
@@ -101,65 +114,121 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       _sequentialId.text = seq;
     }
 
-    if (kycMap.isNotEmpty) {
-      _firstName.text = (kycMap['firstName'] ?? _firstName.text).toString();
-      _lastName.text = (kycMap['lastName'] ?? _lastName.text).toString();
-      _dob.text = (kycMap['dateOfBirth'] ?? '').toString();
-      _address.text = (kycMap['residentialAddress'] ?? '').toString();
-      _orgName.text = (kycMap['orgName'] ?? '').toString();
+    if (!_hasInitialDataLoaded || !_isDirty) {
+      final kyc = data[CustomerVerification.fieldKycData];
+      final kycMap = kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
+
+      if (kycMap.isNotEmpty) {
+        if (!_locksActive || _firstName.text.isEmpty) {
+          _firstName.text = (kycMap['firstName'] ?? _firstName.text).toString();
+        }
+        if (!_locksActive || _lastName.text.isEmpty) {
+          _lastName.text = (kycMap['lastName'] ?? _lastName.text).toString();
+        }
+        _dob.text = (kycMap['dateOfBirth'] ?? _dob.text).toString();
+        _address.text = (kycMap['residentialAddress'] ?? _address.text).toString();
+        _orgName.text = (kycMap['orgName'] ?? _orgName.text).toString();
+      }
+      final incomingPhone = (data['phoneNumber'] ?? data['phone'] ?? data['primaryPhone'] ?? '').toString();
+      if (incomingPhone.isNotEmpty || _phone.text.isEmpty) {
+        _phone.text = incomingPhone.isNotEmpty ? incomingPhone : _phone.text;
+      }
+      final incomingSecPhone = (data['secondaryPhone'] ?? data['secondaryPhoneNumber'] ?? '').toString();
+      if (incomingSecPhone.isNotEmpty || _secondaryPhone.text.isEmpty) {
+        _secondaryPhone.text = incomingSecPhone;
+      }
+      _hasInitialDataLoaded = true;
     }
-    _phone.text = (data['phoneNumber'] ?? _phone.text).toString();
-    _secondaryPhone.text =
-        (data['secondaryPhone'] ?? '').toString();
   }
 
   Future<void> _saveChanges() async {
     if (_saving) return;
+    final rawPhone = _phone.text.trim();
+    final secPhone = _secondaryPhone.text.trim();
+
+    final phoneRegex = RegExp(r'^\+?[0-9\s\-]{7,16}$');
+    if (rawPhone.isNotEmpty && !phoneRegex.hasMatch(rawPhone)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid Primary Phone number (e.g. +234...)'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (secPhone.isNotEmpty && !phoneRegex.hasMatch(secPhone)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid Secondary Phone number (e.g. +234...)'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() => _saving = true);
     try {
-      final rawPhone = _phone.text.trim();
       final fullName = '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim();
 
-      if (widget.userStream == null) {
-        final payload = <String, dynamic>{
-          if (rawPhone.isNotEmpty) 'phoneNumber': rawPhone,
-          if (!_locksActive) ...{
-            if (fullName.isNotEmpty) 'fullName': fullName,
-            'address': _address.text.trim(),
+      final payload = <String, dynamic>{
+        if (rawPhone.isNotEmpty) 'phoneNumber': rawPhone,
+        if (!_locksActive) ...{
+          if (fullName.isNotEmpty) 'fullName': fullName,
+          'address': _address.text.trim(),
+          'dateOfBirth': _dob.text.trim(),
+          'orgName': _orgName.text.trim(),
+          'kycData': {
+            'firstName': _firstName.text.trim(),
+            'lastName': _lastName.text.trim(),
+            'fullName': fullName,
             'dateOfBirth': _dob.text.trim(),
+            'residentialAddress': _address.text.trim(),
             'orgName': _orgName.text.trim(),
-            'kycData': {
-              'firstName': _firstName.text.trim(),
-              'lastName': _lastName.text.trim(),
-              'fullName': fullName,
-              'dateOfBirth': _dob.text.trim(),
-              'residentialAddress': _address.text.trim(),
-              'orgName': _orgName.text.trim(),
-            },
           },
-        };
-        if (payload.isNotEmpty) {
-          await FirebaseFunctions.instance
-              .httpsCallable(
-                'updateProfile',
-                options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
-              )
-              .call<Map<String, dynamic>>(payload);
-        }
+        },
+      };
+
+      if (payload.isNotEmpty) {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'updateProfile',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+            )
+            .call<Map<String, dynamic>>(payload);
+      }
+
+      final docUpdates = <String, dynamic>{
+        'secondaryPhone': secPhone,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (rawPhone.isNotEmpty) {
+        docUpdates['phoneNumber'] = rawPhone;
+        docUpdates['phoneNumberE164'] = rawPhone;
+        docUpdates['phone'] = rawPhone;
+        docUpdates['primaryPhone'] = rawPhone;
+      }
+      if (widget.user.email.isNotEmpty) {
+        docUpdates['email'] = widget.user.email;
       }
 
       await FirebaseFirestore.instance
           .collection('users')
           .doc(widget.user.uid)
-          .set({
-        'secondaryPhone': _secondaryPhone.text.trim(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+          .set(docUpdates, SetOptions(merge: true));
+
+      if (widget.user.role == UserRole.driver || widget.user.role == UserRole.both) {
+        await FirebaseFirestore.instance
+            .collection('drivers')
+            .doc(widget.user.uid)
+            .set(docUpdates, SetOptions(merge: true));
+      }
+
+      _isDirty = false;
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Profile updated.'),
+          content: Text('Profile details saved successfully.'),
           backgroundColor: Colors.green,
         ),
       );
@@ -543,6 +612,26 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
               borderRadius: BorderRadius.circular(12),
               borderSide: BorderSide.none,
             ),
+          ),
+        ),
+
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          height: 48,
+          child: FilledButton.icon(
+            icon: _saving
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.save_outlined),
+            label: Text(_saving ? 'Saving...' : 'Save Profile Details'),
+            onPressed: _saving ? null : _saveChanges,
           ),
         ),
 
