@@ -25,22 +25,22 @@ class _ScriptedBackend implements PaymentsBackend {
 
 void main() {
   group('PaymentService top-up validation', () {
-    test('rejects amounts below ₦100 without calling backend', () async {
+    test('rejects amounts below ₦1,300 without calling backend', () async {
       final backend = _ScriptedBackend();
       final service = PaymentService(backend: backend);
       expect(
-        () => service.initializeTopUp(amountNaira: 50, email: 'a@b.co'),
+        () => service.initializeTopUp(amountNaira: 1200, email: 'a@b.co'),
         throwsA(isA<PaymentException>().having(
             (e) => e.code, 'code', 'amount-too-small')),
       );
       expect(backend.initCalled, isFalse);
     });
 
-    test('rejects amounts above ₦500,000 without calling backend', () async {
+    test('rejects amounts above ₦20,000 without calling backend', () async {
       final backend = _ScriptedBackend();
       final service = PaymentService(backend: backend);
       expect(
-        () => service.initializeTopUp(amountNaira: 600000, email: 'a@b.co'),
+        () => service.initializeTopUp(amountNaira: 25000, email: 'a@b.co'),
         throwsA(isA<PaymentException>().having(
             (e) => e.code, 'code', 'amount-too-large')),
       );
@@ -56,7 +56,7 @@ void main() {
         };
       final service = PaymentService(backend: backend);
       final auth = await service.initializeTopUp(
-          amountNaira: 1000, email: 'a@b.co');
+          amountNaira: 2000, email: 'a@b.co');
       expect(auth.reference, 'sese_ref_1');
       expect(auth.authorizationUrl, contains('paystack'));
       expect(auth.gateway, 'paystack');
@@ -85,7 +85,7 @@ void main() {
       final backend = _ScriptedBackend()..initResponse = {};
       final service = PaymentService(backend: backend);
       expect(
-        () => service.initializeTopUp(amountNaira: 1000, email: 'a@b.co'),
+        () => service.initializeTopUp(amountNaira: 2000, email: 'a@b.co'),
         throwsA(isA<PaymentException>().having(
             (e) => e.code, 'code', 'invalid-response')),
       );

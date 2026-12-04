@@ -41,20 +41,20 @@ class _UnreachableBackend implements PaymentsBackend {
 
 void main() {
   group('Wallet top-up (Paystack initializePayment)', () {
-    test('rejects amounts below ₦100 without calling the backend', () async {
+    test('rejects amounts below ₦1,300 without calling the backend', () async {
       final svc = PaymentService(backend: _UnreachableBackend());
       expect(
-        () => svc.initializeTopUp(amountNaira: 99, email: 'a@b.ng'),
+        () => svc.initializeTopUp(amountNaira: 1200, email: 'a@b.ng'),
         throwsA(isA<PaymentException>().having(
             (e) => e.code, 'code', 'amount-too-small')),
       );
     });
 
-    test('rejects amounts above ₦500,000 without calling the backend',
+    test('rejects amounts above ₦20,000 without calling the backend',
         () async {
       final svc = PaymentService(backend: _UnreachableBackend());
       expect(
-        () => svc.initializeTopUp(amountNaira: 500001, email: 'a@b.ng'),
+        () => svc.initializeTopUp(amountNaira: 20001, email: 'a@b.ng'),
         throwsA(isA<PaymentException>().having(
             (e) => e.code, 'code', 'amount-too-large')),
       );

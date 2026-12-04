@@ -336,20 +336,36 @@ void main() {
     test('FinancialConfig parses null, empty, and numeric types safely', () {
       final defaultConfig = FinancialConfig.fromMap(null);
       expect(defaultConfig.minWalletBalanceToOnline, 1.0);
-      expect(defaultConfig.minTopUpAmount, 1000.0);
+      expect(defaultConfig.minTopUpAmount, 1300.0);
+      expect(defaultConfig.maxTopUpAmount, 20000.0);
+      expect(defaultConfig.maxDailyTopUps, 3);
+      expect(defaultConfig.topUpCooldownMinutes, 60);
+      expect(defaultConfig.enforceTopUpFrequencyLimits, isTrue);
       expect(defaultConfig.userReferralCommissionRate, 0.01);
 
       final customConfig = FinancialConfig.fromMap({
         'minWalletBalanceToOnline': 100.0,
         'minTopUpAmount': 2000.0,
+        'maxTopUpAmount': 25000.0,
+        'maxDailyTopUps': 5,
+        'topUpCooldownMinutes': 30,
+        'enforceTopUpFrequencyLimits': false,
         'userReferralCommissionRate': 0.02,
       });
       expect(customConfig.minWalletBalanceToOnline, 100.0);
       expect(customConfig.minTopUpAmount, 2000.0);
+      expect(customConfig.maxTopUpAmount, 25000.0);
+      expect(customConfig.maxDailyTopUps, 5);
+      expect(customConfig.topUpCooldownMinutes, 30);
+      expect(customConfig.enforceTopUpFrequencyLimits, isFalse);
       expect(customConfig.userReferralCommissionRate, 0.02);
 
       final map = customConfig.toMap();
       expect(map['minTopUpAmount'], 2000.0);
+      expect(map['maxTopUpAmount'], 25000.0);
+      expect(map['maxDailyTopUps'], 5);
+      expect(map['topUpCooldownMinutes'], 30);
+      expect(map['enforceTopUpFrequencyLimits'], isFalse);
     });
 
     test('DispatchTuning handles null map, string coercion, and fallback alias keys', () {
