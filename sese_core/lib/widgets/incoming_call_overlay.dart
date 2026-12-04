@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../services/app_sound_service.dart';
 import '../services/call/call_service_manager.dart';
@@ -49,6 +50,7 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
   Timer? _ringTimer;
   Timer? _expiryTimer;
   bool _isAppForeground = true;
+  bool _pendingCallUiRebuild = false;
 
   @override
   void initState() {
@@ -261,7 +263,17 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
   }
 
   void _onCallUiExpandedChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      setState(() {});
+      return;
+    }
+    if (_pendingCallUiRebuild) return;
+    _pendingCallUiRebuild = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingCallUiRebuild = false;
+      if (mounted) setState(() {});
+    });
   }
 
   bool get _hasMinimizedActiveCall {

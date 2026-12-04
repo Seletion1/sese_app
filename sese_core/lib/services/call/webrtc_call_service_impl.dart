@@ -309,7 +309,10 @@ class WebRtcCallServiceImpl implements ICallService {
     return {
       'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
-      'iceCandidatePoolSize': 10,
+      // 1-on-1 bundled audio call uses a single ICE transport gathered immediately
+      // on setLocalDescription; pooling >0 pre-allocates redundant STUN/TURN/TCP
+      // port sets (e.g. 10x duplicate allocations & socket churn on mobile).
+      'iceCandidatePoolSize': 0,
       'bundlePolicy': 'max-bundle',
       'rtcpMuxPolicy': 'require',
     };

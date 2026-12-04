@@ -42,6 +42,7 @@ class MapMarkerIconCache extends ChangeNotifier {
   final LinkedHashMap<String, gmaps.BitmapDescriptor> _avatarCache =
       LinkedHashMap<String, gmaps.BitmapDescriptor>();
   final Set<String> _inFlightKeys = <String>{};
+  final Map<String, DateTime> _failedAvatarUntil = <String, DateTime>{};
 
   /// Maps raw vehicle category / marker label strings to a [MapVehicleKind].
   static MapVehicleKind? vehicleKindFromLabel(String? raw) {
@@ -179,19 +180,30 @@ class MapMarkerIconCache extends ChangeNotifier {
         _ensureVehicleIcon(key, kind, dpr);
       }
     }
-    _ensureAvatarFallback('avatar_fallback||$dprKey', '', dpr);
-    _ensureSpotPin(
-      'spot|pickup|${const Color(0xFF10B981).toARGB32()}|$dprKey',
-      const Color(0xFF10B981),
-      false,
-      dpr,
-    );
-    _ensureSpotPin(
-      'spot|dropoff|${const Color(0xFFEF4444).toARGB32()}|$dprKey',
-      const Color(0xFFEF4444),
-      true,
-      dpr,
-    );
+    final fallbackKey = 'avatar_fallback||$dprKey';
+    if (!_avatarCache.containsKey(fallbackKey)) {
+      _ensureAvatarFallback(fallbackKey, '', dpr);
+    }
+    final pickupKey =
+        'spot|pickup|${const Color(0xFF10B981).toARGB32()}|$dprKey';
+    if (!_staticCache.containsKey(pickupKey)) {
+      _ensureSpotPin(
+        pickupKey,
+        const Color(0xFF10B981),
+        false,
+        dpr,
+      );
+    }
+    final dropoffKey =
+        'spot|dropoff|${const Color(0xFFEF4444).toARGB32()}|$dprKey';
+    if (!_staticCache.containsKey(dropoffKey)) {
+      _ensureSpotPin(
+        dropoffKey,
+        const Color(0xFFEF4444),
+        true,
+        dpr,
+      );
+    }
   }
 
   gmaps.BitmapDescriptor? _touchAvatarCache(String key) {
@@ -295,6 +307,8 @@ class MapMarkerIconCache extends ChangeNotifier {
     double dpr,
   ) {
     if (_inFlightKeys.contains(key)) return;
+    final retryAfter = _failedAvatarUntil[key];
+    if (retryAfter != null && DateTime.now().isBefore(retryAfter)) return;
     _inFlightKeys.add(key);
     unawaited(() async {
       ui.Image? decoded;
@@ -302,10 +316,16 @@ class MapMarkerIconCache extends ChangeNotifier {
         final uri = Uri.tryParse(url);
         if (uri == null ||
             (uri.scheme != 'https' && uri.scheme != 'http')) {
+          _failedAvatarUntil[key] =
+              DateTime.now().add(const Duration(minutes: 5));
           return;
         }
         final res = await http.get(uri).timeout(const Duration(seconds: 6));
-        if (res.statusCode != 200 || res.bodyBytes.isEmpty) return;
+        if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
+          _failedAvatarUntil[key] =
+              DateTime.now().add(const Duration(minutes: 5));
+          return;
+        }
         final targetPx = (48 * dpr).round().clamp(48, 192);
         final codec = await ui.instantiateImageCodec(
           res.bodyBytes,
@@ -323,6 +343,7 @@ class MapMarkerIconCache extends ChangeNotifier {
           ),
         );
         if (bytes != null) {
+          _failedAvatarUntil.remove(key);
           _putAvatarCache(
             key,
             gmaps.BitmapDescriptor.bytes(bytes, imagePixelRatio: dpr),
@@ -330,6 +351,8 @@ class MapMarkerIconCache extends ChangeNotifier {
           notifyListeners();
         }
       } catch (e) {
+        _failedAvatarUntil[key] =
+            DateTime.now().add(const Duration(minutes: 5));
         debugPrint('MapMarkerIconCache avatar photo load failed: $e');
       } finally {
         decoded?.dispose();
