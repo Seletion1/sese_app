@@ -74,6 +74,7 @@ export interface OPayConfig {
   publicKey: string;
   merchantId: string;
   baseUrl: string;
+  baseUrlExplicit: boolean;
 }
 
 export async function opayConfig(): Promise<OPayConfig> {
@@ -81,6 +82,7 @@ export async function opayConfig(): Promise<OPayConfig> {
   let publicKey = "";
   let merchantId = "";
   let baseUrl = (process.env.OPAY_BASE_URL ?? "").trim();
+  let baseUrlExplicit = baseUrl.length > 0;
 
   // 1. Check Hub-managed system_config/opay_secrets and mirror docs first.
   if (admin.apps.length > 0) {
@@ -101,14 +103,19 @@ export async function opayConfig(): Promise<OPayConfig> {
         ).trim();
         if (p) publicKey = p;
         const explicitBase = String(d.baseUrl ?? d.opayBaseUrl ?? "").trim();
+        const modeRaw = String(d.mode ?? d.environment ?? "").trim().toLowerCase();
         if (!baseUrl && explicitBase) {
           baseUrl = explicitBase;
-        } else if (
-          !baseUrl &&
-          (d.sandboxMode === true ||
-            String(d.mode ?? d.environment ?? "").toLowerCase() === "sandbox")
-        ) {
+          baseUrlExplicit = true;
+        } else if (!baseUrl && typeof d.sandboxMode === "boolean") {
+          baseUrl = d.sandboxMode ? DEFAULT_OPAY_SANDBOX_BASE : DEFAULT_OPAY_LIVE_BASE;
+          baseUrlExplicit = true;
+        } else if (!baseUrl && (modeRaw === "sandbox" || modeRaw === "test")) {
           baseUrl = DEFAULT_OPAY_SANDBOX_BASE;
+          baseUrlExplicit = true;
+        } else if (!baseUrl && (modeRaw === "live" || modeRaw === "production")) {
+          baseUrl = DEFAULT_OPAY_LIVE_BASE;
+          baseUrlExplicit = true;
         }
       }
     } catch (e) {
@@ -117,7 +124,7 @@ export async function opayConfig(): Promise<OPayConfig> {
 
     const configDocs = ["system_config/remote_keys", "system_configs/global_default", "system_config/global_default"];
     for (const docPath of configDocs) {
-      if (secret && merchantId && publicKey) break;
+      if (secret && merchantId && publicKey && baseUrlExplicit) break;
       try {
         const [coll, docId] = docPath.split("/");
         const keySnap = await db().collection(coll).doc(docId).get();
@@ -134,6 +141,12 @@ export async function opayConfig(): Promise<OPayConfig> {
           if (!publicKey) {
             const p = String(d.opayPublicKey ?? d.opay_public_key ?? "").trim();
             if (p) publicKey = p;
+          }
+          if (!baseUrlExplicit && typeof d.opaySandboxMode === "boolean") {
+            baseUrl = d.opaySandboxMode
+              ? DEFAULT_OPAY_SANDBOX_BASE
+              : DEFAULT_OPAY_LIVE_BASE;
+            baseUrlExplicit = true;
           }
         }
       } catch (_) {}
@@ -163,6 +176,7 @@ export async function opayConfig(): Promise<OPayConfig> {
     publicKey,
     merchantId,
     baseUrl: baseUrl || DEFAULT_OPAY_LIVE_BASE,
+    baseUrlExplicit,
   };
 }
 
@@ -557,22 +571,65 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
 
       let orderNo = "";
       let authorizationUrl = "";
+      let resolvedBaseUrl = config.baseUrl;
       const callbackUrl =
-        process.env.OPAY_CALLBACK_URL ?? "https://sesetech.com/payment/callback";
+        process.env.OPAY_CALLBACK_URL ?? "https://sese-ride.web.app/payment/callback";
 
       try {
-        const data = await opayPost(
-          "/api/v1/international/cashier/create",
-          buildOpayCashierCreatePayload({
-            reference,
-            amountKobo: authoritativeAmountKobo,
-            callbackUrl,
-            email,
-            uid,
-            purpose,
-          }),
-          config
-        );
+        const payload = buildOpayCashierCreatePayload({
+          reference,
+          amountKobo: authoritativeAmountKobo,
+          callbackUrl,
+          email,
+          uid,
+          purpose,
+        });
+        let data: Record<string, unknown>;
+        try {
+          data = await opayPost(
+            "/api/v1/international/cashier/create",
+            payload,
+            config
+          );
+        } catch (firstErr) {
+          const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+          const isMerchantNull =
+            msg.includes("00003") || msg.toLowerCase().includes("merchant is null");
+          // If no explicit Live/Sandbox mode was set in Hub yet and OPay Live returned
+          // `00003: merchant is null`, automatically retry once against OPay Sandbox
+          // (`testapi.opaycheckout.com`) so sandbox credentials work immediately.
+          if (isMerchantNull && !config.baseUrlExplicit) {
+            const alternateBase =
+              config.baseUrl === DEFAULT_OPAY_LIVE_BASE
+                ? DEFAULT_OPAY_SANDBOX_BASE
+                : DEFAULT_OPAY_LIVE_BASE;
+            console.warn(
+              `initializePayment(opay): ${config.baseUrl} returned merchant-not-found; retrying on ${alternateBase}`
+            );
+            data = await opayPost(
+              "/api/v1/international/cashier/create",
+              payload,
+              { ...config, baseUrl: alternateBase, baseUrlExplicit: true }
+            );
+            resolvedBaseUrl = alternateBase;
+            const detectedSandbox = alternateBase === DEFAULT_OPAY_SANDBOX_BASE;
+            db()
+              .collection("system_config")
+              .doc("opay_secrets")
+              .set(
+                {
+                  sandboxMode: detectedSandbox,
+                  mode: detectedSandbox ? "sandbox" : "live",
+                  baseUrl: alternateBase,
+                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              )
+              .catch(() => {});
+          } else {
+            throw firstErr;
+          }
+        }
         orderNo = String(data["orderNo"] ?? "");
         authorizationUrl = String(data["cashierUrl"] ?? "");
         if (!authorizationUrl) {
@@ -581,6 +638,7 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
         await intentRef.update({
           status: "PENDING",
           opayOrderNo: orderNo,
+          opayBaseUrl: resolvedBaseUrl,
           authorizationUrl,
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
@@ -920,8 +978,12 @@ export const verifyPayment = guardedOnCall<VerifyPaymentData>(async (request) =>
 
   if (gateway === "opay") {
     const config = await opayConfig();
+    const intentBaseUrl = String(intentSnap.data()!["opayBaseUrl"] ?? "").trim();
+    const effectiveConfig: OPayConfig = intentBaseUrl
+      ? { ...config, baseUrl: intentBaseUrl, baseUrlExplicit: true }
+      : config;
     const orderNo = String(intentSnap.data()!["opayOrderNo"] ?? "");
-    const data = await opayGetStatus(reference, orderNo, config);
+    const data = await opayGetStatus(reference, orderNo, effectiveConfig);
     const opayStatus = String(data["status"] ?? "").toUpperCase();
 
     if (opayStatus !== "SUCCESS") {
@@ -1326,6 +1388,21 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
       ""
   ).trim();
 
+  const opayExplicitBase = String(
+    process.env.OPAY_BASE_URL ?? opaySecrets.baseUrl ?? opaySecrets.opayBaseUrl ?? ""
+  ).trim();
+  const opayModeRaw = String(opaySecrets.mode ?? opaySecrets.environment ?? "").trim().toLowerCase();
+  const opaySandboxMode =
+    opayExplicitBase.includes("testapi") ||
+    opayExplicitBase.includes("sandbox") ||
+    opaySecrets.sandboxMode === true ||
+    opayModeRaw === "sandbox" ||
+    opayModeRaw === "test" ||
+    (opaySecrets.sandboxMode === undefined && remote.opaySandboxMode === true);
+  const opayBaseUrl =
+    opayExplicitBase ||
+    (opaySandboxMode ? DEFAULT_OPAY_SANDBOX_BASE : DEFAULT_OPAY_LIVE_BASE);
+
   return {
     enablePaystack: remote.enablePaystack !== false,
     enableOpay: remote.enableOpay !== false,
@@ -1347,5 +1424,8 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
         ? "env"
         : "none",
     opaySecretPreview: maskKeyPreview(effectiveOpaySecret),
+    opaySandboxMode,
+    opayMode: opaySandboxMode ? "sandbox" : "live",
+    opayBaseUrl,
   };
 });

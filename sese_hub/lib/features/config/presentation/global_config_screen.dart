@@ -232,6 +232,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   String _paystackSecretSource = 'none';
   String _opaySecretSource = 'none';
   String _paystackMode = 'unknown';
+  bool _opaySandboxMode = false;
   bool _obscurePaystackPublic = true;
   bool _obscurePaystackSecret = true;
   bool _obscureOpayPublic = true;
@@ -440,6 +441,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
             ? remoteKeys.opaySecretMasked
             : backendOpayPreview;
         _opaySecretSource = backendOpaySource;
+        _opaySandboxMode = gw['opaySandboxMode'] == true;
 
         if (_paystackSecretConfigured) {
           _paystackSecretKeyCtrl.text = _paystackSecretMasked.isNotEmpty
@@ -866,8 +868,12 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
 
       if ((enteredOpaySecret.isNotEmpty && !isOpayMasked) ||
           opayMerchantId.isNotEmpty ||
-          opayPublicKey.isNotEmpty) {
+          opayPublicKey.isNotEmpty ||
+          _opaySecretConfigured) {
         try {
+          final opayBaseUrl = _opaySandboxMode
+              ? 'https://testapi.opaycheckout.com'
+              : 'https://liveapi.opaycheckout.com';
           final Map<String, dynamic> opayData = {
             if (opayMerchantId.isNotEmpty) 'merchantId': opayMerchantId,
             if (opayPublicKey.isNotEmpty) 'publicKey': opayPublicKey,
@@ -875,12 +881,22 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
               'secretKey': enteredOpaySecret,
             if (opayMaskedToSave.isNotEmpty)
               'secretMasked': opayMaskedToSave,
+            'sandboxMode': _opaySandboxMode,
+            'mode': _opaySandboxMode ? 'sandbox' : 'live',
+            'baseUrl': opayBaseUrl,
             'updatedAt': FieldValue.serverTimestamp(),
           };
           await FirebaseFirestore.instance
               .collection('system_config')
               .doc('opay_secrets')
               .set(opayData, SetOptions(merge: true));
+          await FirebaseFirestore.instance
+              .collection('system_config')
+              .doc('remote_keys')
+              .set({
+            'opaySandboxMode': _opaySandboxMode,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
           if (enteredOpaySecret.isNotEmpty && !isOpayMasked) {
             _opaySecretKeyCtrl.text = opayMaskedToSave;
             setState(() {
@@ -1113,6 +1129,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     required bool isConfigured,
     String? keyText,
     String? customLabel,
+    String notConfiguredLabel = 'Not Configured',
   }) {
     final val = (keyText ?? '').trim();
     if (!isConfigured && val.isEmpty) {
@@ -1123,14 +1140,14 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: Colors.grey.shade400),
         ),
-        child: const Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.remove_circle_outline, size: 12, color: Colors.grey),
-            SizedBox(width: 4),
+            const Icon(Icons.remove_circle_outline, size: 12, color: Colors.grey),
+            const SizedBox(width: 4),
             Text(
-              'Not Configured',
-              style: TextStyle(
+              notConfiguredLabel,
+              style: const TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.bold,
                 color: Colors.grey,
@@ -1148,21 +1165,23 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     IconData icon = Icons.check_circle_outline;
 
     if (val.startsWith('pk_live_') || val.startsWith('sk_live_')) {
-      label = 'Active (Live)';
+      label = customLabel ?? 'Active (Live)';
       bg = Colors.green.shade50;
       textCol = Colors.green.shade800;
       borderCol = Colors.green.shade300;
     } else if (val.startsWith('pk_test_') || val.startsWith('sk_test_')) {
-      label = 'Active (Test)';
+      label = customLabel ?? 'Active (Test)';
       bg = Colors.amber.shade50;
       textCol = Colors.amber.shade900;
       borderCol = Colors.amber.shade400;
     } else if (val.toUpperCase().startsWith('OPAYPRV') ||
         val.toUpperCase().startsWith('OPAYPUB')) {
-      label = 'Active (OPay)';
-      bg = Colors.teal.shade50;
-      textCol = Colors.teal.shade900;
-      borderCol = Colors.teal.shade300;
+      label = customLabel ??
+          (_opaySandboxMode ? 'Active (Sandbox)' : 'Active (Live)');
+      bg = _opaySandboxMode ? Colors.amber.shade50 : Colors.teal.shade50;
+      textCol = _opaySandboxMode ? Colors.amber.shade900 : Colors.teal.shade900;
+      borderCol =
+          _opaySandboxMode ? Colors.amber.shade400 : Colors.teal.shade300;
     }
 
     return Container(
@@ -1251,25 +1270,11 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty ||
-                                _paystackSecretConfigured,
-                            keyText: _paystackPublicKeyCtrl.text.trim().isNotEmpty
-                                ? _paystackPublicKeyCtrl.text.trim()
-                                : (_paystackSecretConfigured
-                                    ? (_paystackMode == 'live'
-                                        ? 'pk_live_hosted'
-                                        : _paystackMode == 'test'
-                                            ? 'pk_test_hosted'
-                                            : '')
-                                    : ''),
-                            customLabel: _paystackPublicKeyCtrl.text.trim().isEmpty &&
-                                    _paystackSecretConfigured
-                                ? (_paystackMode == 'live'
-                                    ? 'Hosted (Live)'
-                                    : _paystackMode == 'test'
-                                        ? 'Hosted (Test)'
-                                        : 'Hosted Ready')
-                                : null,
+                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty,
+                            keyText: _paystackPublicKeyCtrl.text.trim(),
+                            notConfiguredLabel: _paystackSecretConfigured
+                                ? 'Optional (Not Set)'
+                                : 'Not Configured',
                           ),
                         ],
                       ),
@@ -1280,10 +1285,11 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         onChanged: (_) => setState(() {}),
                         decoration: InputDecoration(
                           hintText: 'pk_live_... or pk_test_...',
-                          helperText: _paystackPublicKeyCtrl.text.trim().isEmpty &&
-                                  _paystackSecretConfigured
-                              ? 'Server-hosted Paystack checkout is active using your configured Secret Key. Add pk_ only for inline widgets.'
-                              : null,
+                          helperText: _paystackPublicKeyCtrl.text.trim().isEmpty
+                              ? (_paystackSecretConfigured
+                                  ? 'Optional — Paystack hosted checkout runs server-side with your Secret Key below. Paste pk_... to store it here.'
+                                  : 'Optional pk_test_... or pk_live_... key')
+                              : '✓ Saved Paystack Public Key',
                           helperMaxLines: 2,
                           border: const OutlineInputBorder(),
                           suffixIcon: IconButton(
@@ -1360,6 +1366,19 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 320,
+                  child: SwitchListTile(
+                    title: const Text('OPay Sandbox (Test Mode)'),
+                    subtitle: Text(
+                      _opaySandboxMode
+                          ? 'Using testapi.opaycheckout.com (Sandbox Merchant ID & Test Keys)'
+                          : 'Using liveapi.opaycheckout.com (Live Production Merchant ID & Keys)',
+                    ),
+                    value: _opaySandboxMode,
+                    onChanged: (val) => setState(() => _opaySandboxMode = val),
                   ),
                 ),
                 _CappedField(
