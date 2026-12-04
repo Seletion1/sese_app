@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../driver/services/driver_wake_service.dart';
+
 /// Driver onboarding status scenarios when a Customer attempts to switch to Driver Mode.
 enum DriverOnboardingScenario {
   /// Scenario A: Fully Onboarded.
@@ -65,8 +67,22 @@ class RoleController extends ChangeNotifier {
     }
   }
 
+  static UserRole _normalizeAppMode(UserRole role) =>
+      role == UserRole.driver ? UserRole.driver : UserRole.customer;
+
   /// Synchronous cache lookup for instantaneous 0ms frame-1 UI rendering.
   UserRole getCachedRoleSync(String userId, UserRole fallbackRole) {
+    final normalizedFallback = _normalizeAppMode(fallbackRole);
+    final isOnlineDriver = DriverSessionCache.instance.isOnline &&
+        (DriverSessionCache.instance.driverUid.isEmpty ||
+            DriverSessionCache.instance.driverUid == userId);
+    final hasPendingDriverOffer =
+        PushNotificationService.incomingOfferNotifier.value != null;
+    if (isOnlineDriver || hasPendingDriverOffer) {
+      _currentRole = UserRole.driver;
+      return UserRole.driver;
+    }
+
     final fallbackOwner =
         LocalCacheService.instance.getString(_fallbackLastUidKey);
     final cachedStr = LocalCacheService.instance.getString(_localModeKey(userId)) ??
@@ -78,8 +94,8 @@ class RoleController extends ChangeNotifier {
       _currentRole = role;
       return role;
     }
-    _currentRole = fallbackRole;
-    return fallbackRole;
+    _currentRole = normalizedFallback;
+    return normalizedFallback;
   }
 
   /// Clears active in-memory role state and persisted mode caches on sign-out
@@ -171,6 +187,7 @@ class RoleController extends ChangeNotifier {
       debugPrint('RoleController.restoreSession server state unavailable: $e');
     }
 
+    final normalizedFallback = _normalizeAppMode(fallbackRole);
     final parsedServerMode = _modeFromString(serverMode);
     // Allow server mode to override local mode only if the server update was
     // recorded distinctly after the local change (5s clock-skew tolerance)
@@ -178,7 +195,33 @@ class RoleController extends ChangeNotifier {
     final useServer = parsedServerMode != null &&
         (serverUpdatedAtMs > (localUpdatedAtMs + 5000) || initialLocalRole == null);
     final restoredRole =
-        useServer ? parsedServerMode : (initialLocalRole ?? fallbackRole);
+        useServer ? parsedServerMode : (initialLocalRole ?? normalizedFallback);
+
+    // Check Android native foreground-service/bubble online state and any
+    // pending wake intent so cold wakes (or sessions older than the 8h cache
+    // TTL) always preserve Driver Mode.
+    var isNativeOnlineDriver = false;
+    var hasNativePendingOrder = false;
+    final nativeWake = await DriverWakeService.instance.getNativeDriverWakeState();
+    if (nativeWake != null) {
+      final nativeUid = (nativeWake['driverUid'] ?? '').toString().trim();
+      final uidMatches = nativeUid.isEmpty || nativeUid == userId;
+      final nativeOnline = nativeWake['isOnline'] == true ||
+          nativeWake['hasActiveTrip'] == true;
+      final pendingOrderId =
+          (nativeWake['pendingOrderId'] ?? '').toString().trim();
+      final pendingOrderType =
+          (nativeWake['pendingOrderType'] ?? 'incoming_order').toString().trim();
+      isNativeOnlineDriver = uidMatches && nativeOnline;
+      hasNativePendingOrder = uidMatches && pendingOrderId.isNotEmpty;
+      if (hasNativePendingOrder &&
+          PushNotificationService.incomingOfferNotifier.value == null) {
+        PushNotificationService.incomingOfferNotifier.value = <String, String>{
+          'tripId': pendingOrderId,
+          'type': pendingOrderType.isEmpty ? 'incoming_order' : pendingOrderType,
+        };
+      }
+    }
 
     // If driver is actively online or receiving an incoming driver offer,
     // enforce Driver Mode so the app restores directly into Driver View.
@@ -188,9 +231,20 @@ class RoleController extends ChangeNotifier {
     final hasPendingDriverOffer =
         PushNotificationService.incomingOfferNotifier.value != null;
 
-    final effectiveRole = (isOnlineDriver || hasPendingDriverOffer)
+    final effectiveRole = (isOnlineDriver ||
+            isNativeOnlineDriver ||
+            hasPendingDriverOffer ||
+            hasNativePendingOrder)
         ? UserRole.driver
         : restoredRole;
+
+    debugPrint(
+      'RoleController.restoreSession(uid=$userId): '
+      'local=$initialLocalRole server=$parsedServerMode fallback=$normalizedFallback '
+      'onlineCache=$isOnlineDriver nativeOnline=$isNativeOnlineDriver '
+      'pendingOffer=$hasPendingDriverOffer nativeWakeOrder=$hasNativePendingOrder '
+      '-> effective=$effectiveRole',
+    );
 
     setCurrentRole(effectiveRole);
 
@@ -226,10 +280,11 @@ class RoleController extends ChangeNotifier {
   /// Updates the active mode in memory and writes it to both local storage
   /// and the user's server session snapshot.
   Future<void> activateMode(String userId, UserRole role) async {
-    setCurrentRole(role);
+    final normalizedRole = _normalizeAppMode(role);
+    setCurrentRole(normalizedRole);
     if (userId.isEmpty) return;
 
-    if (role == UserRole.driver) {
+    if (normalizedRole == UserRole.driver) {
       _cancelCountdownTimer();
       _hasActiveTripProtection = false;
       _remainingCountdownSeconds = 600;
@@ -240,17 +295,17 @@ class RoleController extends ChangeNotifier {
     }
 
     final updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-    LocalCacheService.instance.setString(_localModeKey(userId), role.name);
-    LocalCacheService.instance.setString(_fallbackLocalModeKey, role.name);
+    LocalCacheService.instance.setString(_localModeKey(userId), normalizedRole.name);
+    LocalCacheService.instance.setString(_fallbackLocalModeKey, normalizedRole.name);
     LocalCacheService.instance.setString(_fallbackLastUidKey, userId);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_localModeKey(userId), role.name);
+      await prefs.setString(_localModeKey(userId), normalizedRole.name);
       await prefs.setInt(_localModeUpdatedAtKey(userId), updatedAtMs);
-      await prefs.setString(_fallbackLocalModeKey, role.name);
+      await prefs.setString(_fallbackLocalModeKey, normalizedRole.name);
       await prefs.setInt(_fallbackLocalModeUpdatedAtKey, updatedAtMs);
       await prefs.setString(_fallbackLastUidKey, userId);
-      if (role == UserRole.driver) {
+      if (normalizedRole == UserRole.driver) {
         await prefs.remove(_localProtectionExpiryKey(userId));
       }
     } catch (e) {
@@ -258,9 +313,9 @@ class RoleController extends ChangeNotifier {
     }
 
     final sessionState = <String, dynamic>{
-      _activeModeField: role.name,
+      _activeModeField: normalizedRole.name,
       _activeModeUpdatedAtField: updatedAtMs,
-      if (role == UserRole.driver) _activeTripProtectionExpiryField: null,
+      if (normalizedRole == UserRole.driver) _activeTripProtectionExpiryField: null,
     };
     try {
       await FirebaseFirestore.instance

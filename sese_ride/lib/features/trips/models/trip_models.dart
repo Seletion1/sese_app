@@ -863,7 +863,16 @@ class ActiveTrip {
       durationMins: n(map['durationMins'])?.toDouble() ?? 0.0,
       declineCount: n(map['declineCount'])?.toInt() ?? 0,
       reassignmentCount: n(map['reassignmentCount'])?.toInt() ?? 0,
-      driver: driverMap.isEmpty ? null : DriverInfo.fromMap(driverMap),
+      driver: driverMap.isNotEmpty
+          ? DriverInfo.fromMap(driverMap)
+          : ((map['driverId'] ?? '').toString().trim().isNotEmpty
+              ? DriverInfo(
+                  driverId: map['driverId'].toString().trim(),
+                  fullName: (map['driverName'] ?? 'Driver').toString(),
+                  phone: (map['driverPhone'] ?? '').toString(),
+                  plateNumber: (map['vehiclePlate'] ?? map['plateNumber'] ?? '').toString(),
+                )
+              : null),
       driverLat: n(loc['lat'])?.toDouble(),
       driverLng: n(loc['lng'])?.toDouble(),
       pingDriverId: (map['pingDriverId'] ?? '').toString(),

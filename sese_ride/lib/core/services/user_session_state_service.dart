@@ -23,6 +23,7 @@ class UserSessionStateService {
   static const Duration _maxAge = Duration(hours: 12);
 
   String? _inMemoryActiveUid;
+  int _sessionEpoch = 0;
 
   String _tabKey(String uid, UserRole role) => '$_prefix${uid}_tab_${role.name}';
   String _routeKey(String uid) => '$_prefix${uid}_route';
@@ -36,6 +37,7 @@ class UserSessionStateService {
   /// immediately before proceeding.
   Future<void> bindActiveUser(String userId) async {
     if (userId.isEmpty) return;
+    final epoch = ++_sessionEpoch;
     final previousUid = _inMemoryActiveUid ??
         LocalCacheService.instance.getString(_activeUidKey) ??
         await _readPrefString(_activeUidKey);
@@ -46,9 +48,14 @@ class UserSessionStateService {
       debugPrint(
         'UserSessionStateService: account switched ($previousUid -> $userId); clearing prior session state.',
       );
-      await _clearSessionInternal(userId: previousUid, stopServices: true);
+      await _clearSessionInternal(
+        userId: previousUid,
+        stopServices: true,
+        epoch: epoch,
+      );
     }
 
+    if (_sessionEpoch != epoch) return;
     _inMemoryActiveUid = userId;
     await LocalCacheService.instance.setString(_activeUidKey, userId);
     try {
@@ -161,18 +168,24 @@ class UserSessionStateService {
 
   /// Clears all saved navigation/tab/route/draft/driver/role caches on logout.
   Future<void> clearAllOnSignOut({String? userId}) async {
+    final epoch = ++_sessionEpoch;
     final targetUid = (userId != null && userId.isNotEmpty)
         ? userId
         : (_inMemoryActiveUid ??
             LocalCacheService.instance.getString(_activeUidKey) ??
             await _readPrefString(_activeUidKey));
     _inMemoryActiveUid = null;
-    await _clearSessionInternal(userId: targetUid, stopServices: true);
+    await _clearSessionInternal(
+      userId: targetUid,
+      stopServices: true,
+      epoch: epoch,
+    );
   }
 
   Future<void> _clearSessionInternal({
     String? userId,
     required bool stopServices,
+    required int epoch,
   }) async {
     if (stopServices) {
       try {
@@ -181,9 +194,13 @@ class UserSessionStateService {
       try {
         await DriverWakeService.instance.clearSession();
       } catch (_) {}
-      try {
-        await CallServiceManager.instance.clearUserSession();
-      } catch (_) {}
+      // Only tear down the call session if no newer sign-in/bindActiveUser
+      // has already taken ownership during the awaits above.
+      if (_sessionEpoch == epoch) {
+        try {
+          await CallServiceManager.instance.clearUserSession();
+        } catch (_) {}
+      }
       AwarenessTooltipService.instance.resetSession();
       PushNotificationService.incomingOfferNotifier.value = null;
       LocationService.clearRouteCache();

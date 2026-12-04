@@ -603,11 +603,15 @@ class _SeseUniversalMapState extends State<SeseUniversalMap>
           _triggerCredentialsRefresh(force: true);
         }
       }
-      // ignore: discarded_futures
-      widget.mapController.recenterTo(
-        widget.userLocation ?? widget.initialCenter,
-        widget.initialZoom,
-      );
+      // Defer recenterTo until after build/didUpdateWidget so onFollowingChanged
+      // listeners never call setState() during the build phase.
+      final recenterTarget = widget.userLocation ?? widget.initialCenter;
+      final recenterZoom = widget.initialZoom;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // ignore: discarded_futures
+        widget.mapController.recenterTo(recenterTarget, recenterZoom);
+      });
     }
     // GPS follow: while the user hasn't grabbed the map, each fresh fix
     // re-centers the camera on the live dot (zoom untouched). A manual pan

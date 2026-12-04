@@ -186,6 +186,20 @@ class MainActivity : FlutterActivity() {
                         pendingWakeOrder = null
                         result.success(payload)
                     }
+                    "getNativeDriverWakeState" -> {
+                        val prefs = getSharedPreferences(
+                            SeseLocationForegroundService.PREFS_NAME,
+                            Context.MODE_PRIVATE,
+                        )
+                        val state = mapOf(
+                            "isOnline" to prefs.getBoolean(SeseLocationForegroundService.KEY_IS_ONLINE, false),
+                            "hasActiveTrip" to prefs.getBoolean(SeseLocationForegroundService.KEY_HAS_ACTIVE_TRIP, false),
+                            "driverUid" to (prefs.getString(SeseLocationForegroundService.KEY_DRIVER_UID, "") ?: ""),
+                            "pendingOrderId" to (pendingWakeOrder?.get("orderId") ?: ""),
+                            "pendingOrderType" to (pendingWakeOrder?.get("type") ?: ""),
+                        )
+                        result.success(state)
+                    }
                     "getInitialCallAction" -> {
                         val payload = pendingCallAction
                         pendingCallAction = null

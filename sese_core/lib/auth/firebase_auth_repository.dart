@@ -1381,10 +1381,11 @@ class FirebaseAuthRepository implements AuthRepository {
         }
       }
 
-      // 4. Role-aware lookup: Customer-selected sign-in checks users/{uid} first
-      final requestedRole = selectedRole ?? _pendingSelectedRole;
-
-      if (requestedRole == UserRole.customer && !isHubApp) {
+      // 4. Role-aware lookup: Explicit Customer-selected sign-in checks users/{uid} first.
+      // On cold-start session restore (selectedRole == null), fall through to drivers/{uid}
+      // first so stub users/{uid} docs written for FCM tokens or sessionState never shadow
+      // a driver account's fallback role. Pure customers still resolve via step 5 below.
+      if (selectedRole == UserRole.customer && !isHubApp) {
         try {
           final userDoc =
               await firestore.collection('users').doc(firebaseUser.uid).get();

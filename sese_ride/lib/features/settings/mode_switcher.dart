@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../driver/presentation/driver_fleet_screen.dart';
 import '../driver/presentation/driver_onboarding_screen.dart';
 import '../driver/services/driver_fleet_service.dart';
+import '../driver/services/driver_wake_service.dart';
 import '../home/customer_home_shell.dart';
 import '../home/driver_home_shell.dart';
 import '../permissions/permission_onboarding_gate.dart';
@@ -76,6 +79,25 @@ abstract final class ModeSwitcher {
       );
     } else {
       RoleController.instance.cancelActiveTripCountdown(userId: user.uid);
+      // Cleanly clear native/cached driver-online state and driver dispatch topic
+      // when switching to Customer Mode without an active trip so background
+      // driver wake pushes do not conflict with Customer Mode.
+      DriverSessionCache.instance.saveSessionState(
+        isOnline: false,
+        driverUid: user.uid,
+        sessionId: '',
+        activeTripId: '',
+      );
+      unawaited(
+        DriverWakeService.instance.syncForegroundServiceState(
+          isOnline: false,
+          hasActiveTrip: false,
+          driverUid: user.uid,
+        ),
+      );
+      unawaited(
+        PushNotificationService.unsubscribe('driver_${user.uid}'),
+      );
     }
 
     rootNavigator.pushAndRemoveUntil(

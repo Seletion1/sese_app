@@ -1076,6 +1076,10 @@ class PushNotificationService {
   static Future<Map<String, String>?> consumePendingOfferPayload() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Reload so writes committed by the separate background FCM isolate are visible.
+      try {
+        await prefs.reload();
+      } catch (_) {}
       final raw = prefs.getString(_pendingOfferKey);
       if (raw == null || raw.isEmpty) return null;
       await prefs.remove(_pendingOfferKey);

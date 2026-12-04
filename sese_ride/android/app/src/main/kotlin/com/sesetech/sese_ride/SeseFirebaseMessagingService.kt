@@ -32,8 +32,8 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         if (INCOMING_ORDER_TYPES.contains(type)) {
             handleIncomingOrderDataPush(data, type)
         } else if (INCOMING_CALL_TYPES.contains(type)) {
-            handleIncomingCallDataPush(data)
-            return
+            val handledNatively = handleIncomingCallDataPush(data)
+            if (handledNatively) return
         } else if (CALL_END_TYPES.contains(type)) {
             handleCallEndedPush(data)
             return
@@ -200,14 +200,14 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         }
     }
 
-    private fun handleIncomingCallDataPush(data: Map<String, String>) {
+    private fun handleIncomingCallDataPush(data: Map<String, String>): Boolean {
         val callId = (data["callId"] ?: "").trim()
-        if (callId.isEmpty()) return
+        if (callId.isEmpty()) return true
 
         // Ignore expired ringing notifications if expiresAtMs was supplied.
         val expiresAtMs = (data["expiresAtMs"] ?: "").toLongOrNull()
         if (expiresAtMs != null && expiresAtMs > 0L && System.currentTimeMillis() > expiresAtMs) {
-            return
+            return true
         }
 
         val now = System.currentTimeMillis()
@@ -215,7 +215,7 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
             val lastSeen = recentCallTimestamps[callId]
             if (lastSeen != null && (now - lastSeen) < CALL_DEDUP_WINDOW_MS) {
                 Log.d(TAG, "Ignoring duplicate incoming call push: $callId")
-                return
+                return true
             }
             if (recentCallTimestamps.size >= 64) {
                 val oldestKey = recentCallTimestamps.keys.firstOrNull()
@@ -228,7 +228,7 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         val callerName = (data["callerName"] ?: "Incoming Call").trim().ifEmpty { "Incoming Call" }
         val callerAvatar = (data["callerAvatar"] ?: "").trim()
 
-        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return true
         val notificationId = CALL_NOTIFICATION_ID_BASE + (callId.hashCode() and 0x0FFF)
 
         val prefs = getSharedPreferences(SeseLocationForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
@@ -236,11 +236,12 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
         val inForeground = prefForeground && isProcessInForeground()
         val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
 
-        // 1. App already in foreground: IncomingCallOverlay renders the single in-app
-        //    call UI. Cancel any lingering banner and avoid overlapping notifications.
+        // 1. App already in foreground: cancel any OS banner, and return false so
+        //    super.onMessageReceived forwards the data message to Flutter's
+        //    onMessage stream as an instant fallback for IncomingCallOverlay.
         if (inForeground) {
             mgr.cancel(notificationId)
-            return
+            return false
         }
 
         val openCallIntent = Intent(this, MainActivity::class.java).apply {
@@ -262,7 +263,7 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
                 FloatingBubbleService.hide(applicationContext)
                 startActivity(openCallIntent)
                 mgr.cancel(notificationId)
-                return
+                return true
             } catch (e: Exception) {
                 Log.w(TAG, "Overlay call wake startActivity failed; falling back to notification: ${e.message}")
             }
@@ -322,6 +323,7 @@ class SeseFirebaseMessagingService : FlutterFirebaseMessagingService() {
             .addAction(0, "Reject", rejectPendingIntent)
 
         mgr.notify(notificationId, builder.build())
+        return true
     }
 
     private fun handleCallEndedPush(data: Map<String, String>) {

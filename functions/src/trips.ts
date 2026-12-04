@@ -1880,24 +1880,6 @@ async function advanceSequentialDispatch(
   const offerBody = `Pickup: ${offerExtras.pickupAddress}\nDrop-off: ${offerExtras.dropoffAddress}`;
 
   await Promise.allSettled([
-    notifyCustomer(
-      targetDriver.id,
-      tripRef.id,
-      offerTitle,
-      offerBody,
-      "new_trip_offer",
-      offerExtras,
-      `driver_${targetDriver.id}`
-    ),
-    notifyCustomer(
-      targetDriver.id,
-      tripRef.id,
-      offerTitle,
-      offerBody,
-      "new_trip_offer",
-      offerExtras,
-      `user_${targetDriver.id}`
-    ),
     notifyDriver(
       targetDriver.id,
       tripRef.id,
@@ -4146,6 +4128,17 @@ export const acceptBid = guardedOnCall(async (request) => {
       }),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
+
+    const driverStatusRef = db().collection("driver_status").doc(driverId);
+    tx.set(
+      driverStatusRef,
+      {
+        activeTripId: String(tripId),
+        activeTripStatus: "DRIVER_ACCEPTED",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
 
     for (const b of otherBids.docs) {
       if (b.id !== driverId) {

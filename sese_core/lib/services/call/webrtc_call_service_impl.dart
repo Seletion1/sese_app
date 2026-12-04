@@ -63,6 +63,8 @@ class WebRtcCallServiceImpl implements ICallService {
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingCallsSub;
   Timer? _durationTimer;
   Timer? _iceRecoveryTimer;
+  Timer? _incomingRetryTimer;
+  int _incomingRetryAttempts = 0;
   DateTime? _connectedAt;
 
   bool _isMuted = false;
@@ -136,91 +138,133 @@ class WebRtcCallServiceImpl implements ICallService {
     }
 
     // Cancel any prior listener before setting up the current user's listener
+    _incomingRetryTimer?.cancel();
+    _incomingRetryTimer = null;
+    _incomingRetryAttempts = 0;
     await _incomingCallsSub?.cancel();
+    _incomingCallsSub = null;
+    _subscribeIncomingCalls(currentUserId);
+  }
+
+  void _subscribeIncomingCalls(String currentUserId) {
     final db = _db;
-    if (db != null) {
-      debugPrint('[InAppCall] Subscribing to incoming ringing calls for receiverId: $currentUserId');
-      _incomingCallsSub = db
-          .collection('calls')
-          .where('receiverId', isEqualTo: currentUserId)
-          .where('status', isEqualTo: 'ringing')
-          .snapshots()
-          .listen(
-        (snapshot) {
-          if (snapshot.docs.isEmpty) {
-            if (!_incomingCallController.isClosed) {
-              _incomingCallController.add(null);
-            }
-            return;
-          }
+    if (db == null || _currentUserId != currentUserId) return;
 
-          final now = DateTime.now();
-          QueryDocumentSnapshot<Map<String, dynamic>>? activeDoc;
-          Map<String, dynamic>? activeData;
-          DateTime? activeStartedAt;
-
-          // Scan ringing call documents:
-          // 1. Mark zombie calls (> 35s old) as missed so they never ring again
-          // 2. Locate the newest valid unexpired ringing call
-          for (final doc in snapshot.docs) {
-            final data = doc.data();
-            DateTime docCreatedAt = now;
-            if (data['createdAt'] is Timestamp) {
-              docCreatedAt = (data['createdAt'] as Timestamp).toDate();
-            }
-
-            final ageSeconds = now.difference(docCreatedAt).inSeconds;
-            if (ageSeconds > 35) {
-              // Silently expire zombie call document in Firestore
-              doc.reference.update({
-                'status': 'missed',
-                'endedAt': FieldValue.serverTimestamp(),
-                'endReason': 'ringing_timeout',
-                'updatedAt': FieldValue.serverTimestamp(),
-              }).catchError((_) {});
-              continue;
-            }
-
-            // Pick the newest unexpired call
-            if (activeStartedAt == null || docCreatedAt.isAfter(activeStartedAt)) {
-              activeDoc = doc;
-              activeData = data;
-              activeStartedAt = docCreatedAt;
-            }
-          }
-
-          if (activeDoc == null || activeData == null) {
-            if (!_incomingCallController.isClosed) {
-              _incomingCallController.add(null);
-            }
-            return;
-          }
-
-          final session = CallSession(
-            callId: activeDoc.id,
-            callerId: activeData['callerId']?.toString() ?? '',
-            callerName: activeData['callerName']?.toString() ?? 'Caller',
-            callerAvatar: activeData['callerAvatar']?.toString(),
-            receiverId: currentUserId,
-            receiverName: activeData['receiverName']?.toString() ?? 'Receiver',
-            receiverAvatar: activeData['receiverAvatar']?.toString(),
-            provider: CallProviderType.webrtc,
-            state: CallState.incoming,
-            startedAt: activeStartedAt ?? now,
-            metadata: activeData['metadata'] is Map
-                ? Map<String, dynamic>.from(activeData['metadata'] as Map)
-                : <String, dynamic>{},
-          );
-
+    debugPrint('[InAppCall] Subscribing to incoming ringing calls for receiverId: $currentUserId');
+    _incomingCallsSub = db
+        .collection('calls')
+        .where('receiverId', isEqualTo: currentUserId)
+        .where('status', isEqualTo: 'ringing')
+        .snapshots()
+        .listen(
+      (snapshot) {
+        _incomingRetryAttempts = 0;
+        if (snapshot.docs.isEmpty) {
           if (!_incomingCallController.isClosed) {
-            _incomingCallController.add(session);
+            _incomingCallController.add(null);
           }
-        },
-        onError: (e) {
-          debugPrint('WebRtcCallServiceImpl: error in incoming calls stream: $e');
-        },
-      );
+          return;
+        }
+
+        final now = DateTime.now();
+        QueryDocumentSnapshot<Map<String, dynamic>>? activeDoc;
+        Map<String, dynamic>? activeData;
+        DateTime? activeStartedAt;
+
+        // Scan ringing call documents:
+        // 1. Mark zombie calls (> 45s old, ignoring clock-skew negatives) as missed
+        // 2. Locate the newest valid unexpired ringing call
+        for (final doc in snapshot.docs) {
+          final data = doc.data();
+          DateTime docCreatedAt = now;
+          if (data['createdAt'] is Timestamp) {
+            docCreatedAt = (data['createdAt'] as Timestamp).toDate();
+          }
+
+          final ageSeconds = now.difference(docCreatedAt).inSeconds;
+          if (ageSeconds > 45) {
+            debugPrint(
+              '[InAppCall] Expiring stale ringing call ${doc.id} (age=${ageSeconds}s)',
+            );
+            // Silently expire zombie call document in Firestore
+            doc.reference.update({
+              'status': 'missed',
+              'endedAt': FieldValue.serverTimestamp(),
+              'endReason': 'ringing_timeout',
+              'updatedAt': FieldValue.serverTimestamp(),
+            }).catchError((_) {});
+            continue;
+          }
+
+          // Pick the newest unexpired call
+          if (activeStartedAt == null || docCreatedAt.isAfter(activeStartedAt)) {
+            activeDoc = doc;
+            activeData = data;
+            activeStartedAt = docCreatedAt;
+          }
+        }
+
+        if (activeDoc == null || activeData == null) {
+          if (!_incomingCallController.isClosed) {
+            _incomingCallController.add(null);
+          }
+          return;
+        }
+
+        debugPrint(
+          '[InAppCall] Driver received incoming call snapshot -> callId=${activeDoc.id}, callerId=${activeData['callerId']}, receiverId=$currentUserId',
+        );
+
+        final session = CallSession(
+          callId: activeDoc.id,
+          callerId: activeData['callerId']?.toString() ?? '',
+          callerName: activeData['callerName']?.toString() ?? 'Caller',
+          callerAvatar: activeData['callerAvatar']?.toString(),
+          receiverId: currentUserId,
+          receiverName: activeData['receiverName']?.toString() ?? 'Receiver',
+          receiverAvatar: activeData['receiverAvatar']?.toString(),
+          provider: CallProviderType.webrtc,
+          state: CallState.incoming,
+          startedAt: activeStartedAt ?? now,
+          metadata: activeData['metadata'] is Map
+              ? Map<String, dynamic>.from(activeData['metadata'] as Map)
+              : <String, dynamic>{},
+        );
+
+        if (!_incomingCallController.isClosed) {
+          _incomingCallController.add(session);
+        }
+      },
+      onError: (e) {
+        debugPrint('[InAppCall] Incoming calls stream error for $currentUserId: $e');
+        _incomingCallsSub = null;
+        _scheduleIncomingCallsResubscribe(currentUserId);
+      },
+      onDone: () {
+        if (_currentUserId == currentUserId && _incomingCallsSub != null) {
+          debugPrint('[InAppCall] Incoming calls stream closed unexpectedly for $currentUserId; scheduling resubscribe.');
+          _incomingCallsSub = null;
+          _scheduleIncomingCallsResubscribe(currentUserId);
+        }
+      },
+    );
+  }
+
+  void _scheduleIncomingCallsResubscribe(String currentUserId) {
+    if (_currentUserId != currentUserId || _incomingRetryTimer?.isActive == true) {
+      return;
     }
+    final delaySecs = (2 << _incomingRetryAttempts.clamp(0, 4)).clamp(2, 30);
+    _incomingRetryAttempts++;
+    debugPrint(
+      '[InAppCall] Resubscribing incoming calls listener for $currentUserId in ${delaySecs}s (attempt $_incomingRetryAttempts)',
+    );
+    _incomingRetryTimer = Timer(Duration(seconds: delaySecs), () {
+      _incomingRetryTimer = null;
+      if (_currentUserId == currentUserId && _incomingCallsSub == null) {
+        _subscribeIncomingCalls(currentUserId);
+      }
+    });
   }
 
   void _setCallState(CallState state) {
@@ -331,6 +375,7 @@ class WebRtcCallServiceImpl implements ICallService {
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
         if (_currentState != CallState.connected && _currentState != CallState.ended) {
+          debugPrint('[InAppCall] ICE connected -> starting call duration timer for callId=${_currentSession?.callId}');
           _startCallTimer();
           _setCallState(CallState.connected);
         }
@@ -365,6 +410,7 @@ class WebRtcCallServiceImpl implements ICallService {
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
         if (_currentState != CallState.connected && _currentState != CallState.ended) {
+          debugPrint('[InAppCall] ICE connected -> starting call duration timer for callId=${_currentSession?.callId}');
           _startCallTimer();
           _setCallState(CallState.connected);
         }
@@ -994,27 +1040,38 @@ class WebRtcCallServiceImpl implements ICallService {
       _incomingCallController.add(null);
     }
     final db = _db;
-    if (db != null) {
-      try {
-        final snap = await db
-            .collection('calls')
-            .where('metadata.tripId', isEqualTo: tripId)
-            .where('status', whereIn: ['ringing', 'connecting', 'connected', 'idle'])
-            .get();
-        for (final doc in snap.docs) {
-          doc.reference.update({
-            'status': 'ended',
-            'endedAt': FieldValue.serverTimestamp(),
-            'endReason': reason ?? 'trip_completed',
-            'updatedAt': FieldValue.serverTimestamp(),
-          }).catchError((_) {});
+    final uid = _currentUserId;
+    if (db != null && uid != null && uid.isNotEmpty) {
+      // Scope queries by callerId / receiverId so Firestore security rules
+      // statically satisfy isCallParticipant().
+      for (final field in const ['callerId', 'receiverId']) {
+        try {
+          final snap = await db
+              .collection('calls')
+              .where(field, isEqualTo: uid)
+              .where('metadata.tripId', isEqualTo: tripId)
+              .where('status', whereIn: ['ringing', 'connecting', 'connected', 'idle'])
+              .get();
+          for (final doc in snap.docs) {
+            doc.reference.update({
+              'status': 'ended',
+              'endedAt': FieldValue.serverTimestamp(),
+              'endReason': reason ?? 'trip_completed',
+              'updatedAt': FieldValue.serverTimestamp(),
+            }).catchError((_) {});
+          }
+        } catch (e) {
+          debugPrint('[InAppCall] endTripCalls($field) non-fatal error: $e');
         }
-      } catch (_) {}
+      }
     }
   }
 
   @override
   Future<void> clearUserSession() async {
+    _incomingRetryTimer?.cancel();
+    _incomingRetryTimer = null;
+    _incomingRetryAttempts = 0;
     await _incomingCallsSub?.cancel();
     _incomingCallsSub = null;
     await _callDocSub?.cancel();

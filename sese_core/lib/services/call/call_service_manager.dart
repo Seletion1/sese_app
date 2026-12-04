@@ -34,6 +34,8 @@ class CallServiceManager implements ICallService {
   String? _displayName;
   String? _avatarUrl;
   bool _initialized = false;
+  Future<void>? _initializingFuture;
+  String? _initializingUid;
 
   StreamSubscription<CallState>? _serviceStateSub;
   StreamSubscription<Duration>? _serviceDurationSub;
@@ -166,6 +168,16 @@ class CallServiceManager implements ICallService {
     String? displayName,
     String? avatarUrl,
   }) async {
+    if (currentUserId.isEmpty) return;
+
+    // Coalesce overlapping initialize() calls for the same user (e.g. rapid _AuthGate rebuilds).
+    if (_initializingFuture != null && _initializingUid == currentUserId) {
+      _displayName = displayName;
+      _avatarUrl = avatarUrl;
+      await _initializingFuture;
+      return;
+    }
+
     if (_initialized && _currentUserId == currentUserId) {
       _displayName = displayName;
       _avatarUrl = avatarUrl;
@@ -177,30 +189,53 @@ class CallServiceManager implements ICallService {
       return;
     }
 
-    _currentUserId = currentUserId;
-    _displayName = displayName;
-    _avatarUrl = avatarUrl;
+    _initializingUid = currentUserId;
+    final completer = Completer<void>();
+    _initializingFuture = completer.future;
 
-    await _configRepo.loadConfig();
+    try {
+      _currentUserId = currentUserId;
+      _displayName = displayName;
+      _avatarUrl = avatarUrl;
 
-    await _webrtcService.initialize(
-      currentUserId: currentUserId,
-      displayName: displayName,
-      avatarUrl: avatarUrl,
-    );
+      await _configRepo.loadConfig();
 
-    await _serviceIncomingSub?.cancel();
-    _serviceIncomingSub = _webrtcService.incomingCallStream.listen((session) {
-      if (session != null && _terminalCallIds.contains(session.callId)) {
-        return; // Ignore calls already rejected or ended
+      // Attach broadcast stream listeners BEFORE initializing WebRtcCallServiceImpl
+      // so initial Firestore snapshots emitted during subscribe are never dropped.
+      await _serviceIncomingSub?.cancel();
+      _serviceIncomingSub = _webrtcService.incomingCallStream.listen((session) {
+        if (session != null && _terminalCallIds.contains(session.callId)) {
+          return; // Ignore calls already rejected or ended
+        }
+        if (session != null) {
+          debugPrint(
+            '[InAppCall] Manager forwarding incoming call -> callId=${session.callId}, caller=${session.callerId}, receiver=${session.receiverId}',
+          );
+        }
+        if (!_incomingCallController.isClosed) {
+          _incomingCallController.add(session);
+        }
+      });
+
+      _pipeServiceEvents(_webrtcService);
+
+      await _webrtcService.initialize(
+        currentUserId: currentUserId,
+        displayName: displayName,
+        avatarUrl: avatarUrl,
+      );
+
+      _initialized = true;
+      debugPrint('[InAppCall] CallServiceManager initialized for uid=$currentUserId');
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete();
       }
-      if (!_incomingCallController.isClosed) {
-        _incomingCallController.add(session);
+      if (_initializingUid == currentUserId) {
+        _initializingFuture = null;
+        _initializingUid = null;
       }
-    });
-
-    _pipeServiceEvents(_webrtcService);
-    _initialized = true;
+    }
   }
 
   void _pipeServiceEvents(ICallService service) {

@@ -84,9 +84,25 @@ void main() async {
   if (stashedOffer != null && stashedOffer.isNotEmpty) {
     PushNotificationService.incomingOfferNotifier.value = stashedOffer;
   }
+  final nativeWakeState =
+      await DriverWakeService.instance.getNativeDriverWakeState();
+  final nativePendingOrderId =
+      (nativeWakeState?['pendingOrderId'] ?? '').toString().trim();
+  final nativePendingOrderType =
+      (nativeWakeState?['pendingOrderType'] ?? 'incoming_order').toString().trim();
+  if (nativePendingOrderId.isNotEmpty &&
+      PushNotificationService.incomingOfferNotifier.value == null) {
+    PushNotificationService.incomingOfferNotifier.value = <String, String>{
+      'tripId': nativePendingOrderId,
+      'type': nativePendingOrderType.isEmpty ? 'incoming_order' : nativePendingOrderType,
+    };
+  }
+  final hasNativeOnlineSession = nativeWakeState?['isOnline'] == true ||
+      nativeWakeState?['hasActiveTrip'] == true;
   final hasPendingOffer = PushNotificationService.incomingOfferNotifier.value != null;
-  final hasCachedOnlineSession = DriverSessionCache.instance.isOnline &&
-      DriverSessionCache.instance.driverUid.isNotEmpty;
+  final hasCachedOnlineSession = (DriverSessionCache.instance.isOnline &&
+          DriverSessionCache.instance.driverUid.isNotEmpty) ||
+      hasNativeOnlineSession;
 
   // Skip animated splash hold ONLY when an urgent incoming order woke the app.
   final showSplash = !hasPendingOffer && !hasCachedOnlineSession;
@@ -336,6 +352,15 @@ Future<void> _handlePushTap(Map<String, String> data) async {
           callerName: callerName,
           callerAvatar: callerAvatar,
         );
+      } else {
+        // Notification body tapped: immediately surface the in-app incoming call
+        // overlay so the user can accept/decline even if the Firestore listener lags.
+        CallServiceManager.instance.presentIncomingCallHint(
+          callId: callId,
+          callerId: callerId,
+          callerName: callerName,
+          callerAvatar: callerAvatar,
+        );
       }
     }
     return;
@@ -385,9 +410,7 @@ Future<void> _handlePushTap(Map<String, String> data) async {
     } catch (_) {}
     final currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser != null && currentUser.uid.isNotEmpty) {
-      unawaited(
-        RoleController.instance.activateMode(currentUser.uid, UserRole.driver),
-      );
+      _ensureDriverShellVisibleForIncomingOffer(currentUser.uid);
     }
     unawaited(AppLauncher().bringToForeground());
     return;
@@ -447,7 +470,46 @@ Future<void> _injectNativeMapCredentials(GlobalMapConfig cfg) async {
 }
 
 StreamSubscription<Map<String, String>>? _nativeCallActionSub;
+StreamSubscription<String>? _nativeOrderWakeSub;
+StreamSubscription<Map<String, String>>? _foregroundCallPushSub;
 final Set<String> _handledNativeCallActionKeys = <String>{};
+AppUser? _activeAuthUser;
+AuthRepository? _activeAuthRepo;
+bool _authGateMounted = false;
+
+void _ensureDriverShellVisibleForIncomingOffer(String userId) {
+  if (userId.isEmpty) return;
+  final wasCustomer = RoleController.instance.currentRole != UserRole.driver;
+  unawaited(RoleController.instance.activateMode(userId, UserRole.driver));
+
+  final navState = IncomingCallOverlay.navigatorKey.currentState;
+  if (navState == null) return;
+
+  // If _AuthGate was detached (e.g. ModeSwitcher used pushAndRemoveUntil) and
+  // the user was currently on CustomerHomeShell, explicitly switch back to
+  // DriverHomeShell so _PingListener is mounted to display the incoming offer.
+  if (!_authGateMounted &&
+      wasCustomer &&
+      _activeAuthUser != null &&
+      _activeAuthUser!.uid == userId &&
+      _activeAuthRepo != null) {
+    final user = _activeAuthUser!;
+    final auth = _activeAuthRepo!;
+    navState.pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => PermissionOnboardingGate.wrap(
+          user: user,
+          role: UserRole.driver,
+          auth: auth,
+          child: DriverHomeShell(user: user, auth: auth),
+        ),
+      ),
+      (route) => false,
+    );
+  } else if (wasCustomer && navState.canPop()) {
+    navState.popUntil((route) => route.isFirst);
+  }
+}
 
 void _ensureNativeCallActionListener() {
   DriverWakeService.instance.initialize();
@@ -459,6 +521,45 @@ void _ensureNativeCallActionListener() {
       DriverWakeService.instance.bringAppToForeground;
   _nativeCallActionSub ??= DriverWakeService.instance.incomingCallActionStream
       .listen(_handleNativeCallAction);
+  _foregroundCallPushSub ??=
+      PushNotificationService.onMessageDataStream.stream.listen((data) async {
+    final type = (data['type'] ?? '').trim();
+    if (type != 'incoming_call' && type != 'call' && type != 'voip_call') return;
+    final callId = (data['callId'] ?? '').trim();
+    if (callId.isEmpty) return;
+    final receiverId = (data['receiverId'] ?? '').trim();
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (currentUid.isEmpty) return;
+    if (receiverId.isNotEmpty && receiverId != currentUid) return;
+    debugPrint(
+      '[InAppCall] Foreground FCM hint received -> callId=$callId, receiver=$currentUid',
+    );
+    await _ensureCallManagerInitializedForCurrentUser();
+    CallServiceManager.instance.presentIncomingCallHint(
+      callId: callId,
+      callerId: (data['callerId'] ?? '').trim(),
+      callerName: ((data['callerName'] ?? '').trim().isEmpty)
+          ? 'Caller'
+          : data['callerName']!.trim(),
+      callerAvatar: data['callerAvatar'],
+    );
+  });
+  _nativeOrderWakeSub ??= DriverWakeService.instance.incomingOrderIdStream
+      .listen((orderId) {
+    if (orderId.isEmpty) return;
+    final payload = <String, String>{
+      'tripId': orderId,
+      'type': 'incoming_order',
+    };
+    PushNotificationService.incomingOfferNotifier.value = payload;
+    try {
+      PushNotificationService.onMessageDataStream.add(payload);
+    } catch (_) {}
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser != null && currentUser.uid.isNotEmpty) {
+      _ensureDriverShellVisibleForIncomingOffer(currentUser.uid);
+    }
+  });
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     final initial = await DriverWakeService.instance.consumeInitialCallAction();
     if (initial != null) {
@@ -704,9 +805,7 @@ Future<void> _consumeKilledStateOffer() async {
     } catch (_) {}
     final currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser != null && currentUser.uid.isNotEmpty) {
-      unawaited(
-        RoleController.instance.activateMode(currentUser.uid, UserRole.driver),
-      );
+      _ensureDriverShellVisibleForIncomingOffer(currentUser.uid);
     }
   } catch (e) {
     debugPrint('_consumeKilledStateOffer failed (non-fatal): $e');
@@ -951,15 +1050,24 @@ class _AuthGateState extends State<_AuthGate> {
   String? _credentialsSyncedUid;
   String? _lastAuthUid;
   Future<UserRole>? _modeRestoreFuture;
+  UserRole? _initialCachedMode;
 
   @override
   void initState() {
     super.initState();
+    _authGateMounted = true;
     _auth = widget.authRepository ?? FirebaseAuthRepository();
+    _activeAuthRepo = _auth;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(UpdatePromptService.checkUsingRemoteConfig(context: context));
     });
+  }
+
+  @override
+  void dispose() {
+    _authGateMounted = false;
+    super.dispose();
   }
 
   @override
@@ -983,10 +1091,12 @@ class _AuthGateState extends State<_AuthGate> {
 
         if (user == null) {
           final previousUid = _lastAuthUid;
+          _activeAuthUser = null;
           _lastAuthUid = null;
           _modeRestoreUid = null;
           _credentialsSyncedUid = null;
           _modeRestoreFuture = null;
+          _initialCachedMode = null;
           unawaited(_apiKeysSub?.cancel());
           _apiKeysSub = null;
           unawaited(_remoteKeysSub?.cancel());
@@ -1002,18 +1112,32 @@ class _AuthGateState extends State<_AuthGate> {
           return LoginPage(auth: _auth);
         }
 
+        _activeAuthUser = user;
+        _activeAuthRepo = _auth;
+
         if (_lastAuthUid != user.uid) {
           _lastAuthUid = user.uid;
-          unawaited(UserSessionStateService.instance.bindActiveUser(user.uid));
+          // Chain CallServiceManager.initialize AFTER bindActiveUser finishes so
+          // any prior-account clearUserSession() completes BEFORE subscribing the
+          // new user's incoming-call listener.
+          unawaited(
+            UserSessionStateService.instance.bindActiveUser(user.uid).then((_) async {
+              if (_lastAuthUid != user.uid) return;
+              await CallServiceManager.instance.initialize(
+                currentUserId: user.uid,
+                displayName: user.fullName,
+                avatarUrl: user.photoUrl,
+              );
+            }),
+          );
+        } else if (!CallServiceManager.instance.isInitialized) {
+          // ignore: discarded_futures
+          CallServiceManager.instance.initialize(
+            currentUserId: user.uid,
+            displayName: user.fullName,
+            avatarUrl: user.photoUrl,
+          );
         }
-
-        // Initialize in-app VoIP calling subsystem with the authenticated user credentials
-        // ignore: discarded_futures
-        CallServiceManager.instance.initialize(
-          currentUserId: user.uid,
-          displayName: user.fullName,
-          avatarUrl: user.photoUrl,
-        );
         _ensureNativeCallActionListener();
 
         // /system_config/api_keys requires an authenticated session in Firestore rules.
@@ -1034,103 +1158,71 @@ class _AuthGateState extends State<_AuthGate> {
           return DriverOnboardingScreen(user: user, auth: _auth);
         }
 
-        if (user.role == UserRole.customer || user.role == UserRole.driver) {
-          if (_modeRestoreUid != user.uid || _modeRestoreFuture == null) {
-            _modeRestoreUid = user.uid;
-            _modeRestoreFuture = RoleController.instance.restoreSession(
-              userId: user.uid,
-              fallbackRole: user.role,
-              onProtectionExpired: () {
-                final navigator = IncomingCallOverlay.navigatorKey.currentState;
-                if (navigator == null) return;
-                navigator.pushAndRemoveUntil(
-                  MaterialPageRoute(
-                    builder: (_) => PermissionOnboardingGate.wrap(
-                      user: user,
-                      role: UserRole.driver,
-                      auth: _auth,
-                      child: DriverHomeShell(user: user, auth: _auth),
-                    ),
+        // All authenticated sese_ride accounts (including admin/superRole/agent
+        // accounts using dual-role Driver Mode) resolve their active shell via
+        // RoleController so online drivers and incoming order wakes always
+        // restore cleanly into Driver Mode instead of falling back to Customer.
+        final fallbackMode =
+            user.role == UserRole.driver ? UserRole.driver : UserRole.customer;
+        if (_modeRestoreUid != user.uid || _modeRestoreFuture == null) {
+          _modeRestoreUid = user.uid;
+          _initialCachedMode = RoleController.instance
+              .getCachedRoleSync(user.uid, fallbackMode);
+          _modeRestoreFuture = RoleController.instance.restoreSession(
+            userId: user.uid,
+            fallbackRole: fallbackMode,
+            onProtectionExpired: () {
+              final navigator = IncomingCallOverlay.navigatorKey.currentState;
+              if (navigator == null) return;
+              navigator.pushAndRemoveUntil(
+                MaterialPageRoute(
+                  builder: (_) => PermissionOnboardingGate.wrap(
+                    user: user,
+                    role: UserRole.driver,
+                    auth: _auth,
+                    child: DriverHomeShell(user: user, auth: _auth),
                   ),
-                  (route) => false,
-                );
-              },
-            );
-          }
-          final cachedMode = RoleController.instance
-              .getCachedRoleSync(user.uid, user.role);
-          return FutureBuilder<UserRole>(
-            future: _modeRestoreFuture,
-            initialData: cachedMode,
-            builder: (context, modeSnapshot) {
-              if (modeSnapshot.connectionState != ConnectionState.done &&
-                  !modeSnapshot.hasData) {
-                return const _BrandedWaitingScaffold();
-              }
-              return ListenableBuilder(
-                listenable: RoleController.instance,
-                builder: (context, _) {
-                  final activeRole = RoleController.instance.currentRole;
-                  switch (activeRole) {
-                    case UserRole.customer:
-                      return PermissionOnboardingGate.wrap(
-                        user: user,
-                        role: UserRole.customer,
-                        auth: _auth,
-                        child: CustomerHomeShell(user: user, auth: _auth),
-                      );
-                    case UserRole.driver:
-                      return PermissionOnboardingGate.wrap(
-                        user: user,
-                        role: UserRole.driver,
-                        auth: _auth,
-                        child: DriverHomeShell(user: user, auth: _auth),
-                      );
-                    case UserRole.admin:
-                    case UserRole.superRole:
-                    case UserRole.agent:
-                      return PermissionOnboardingGate.wrap(
-                        user: user,
-                        role: UserRole.customer,
-                        auth: _auth,
-                        child: CustomerHomeShell(user: user, auth: _auth),
-                      );
-                  }
-                },
+                ),
+                (route) => false,
               );
             },
           );
         }
-
-        switch (user.role) {
-          case UserRole.customer:
-            return PermissionOnboardingGate.wrap(
-              user: user,
-              role: UserRole.customer,
-              auth: _auth,
-              child: CustomerHomeShell(user: user, auth: _auth),
+        return FutureBuilder<UserRole>(
+          future: _modeRestoreFuture,
+          initialData: _initialCachedMode,
+          builder: (context, modeSnapshot) {
+            if (modeSnapshot.connectionState != ConnectionState.done &&
+                !modeSnapshot.hasData) {
+              return const _BrandedWaitingScaffold();
+            }
+            return ListenableBuilder(
+              listenable: RoleController.instance,
+              builder: (context, _) {
+                final activeRole = RoleController.instance.currentRole;
+                switch (activeRole) {
+                  case UserRole.customer:
+                  case UserRole.admin:
+                  case UserRole.superRole:
+                  case UserRole.agent:
+                    return PermissionOnboardingGate.wrap(
+                      user: user,
+                      role: UserRole.customer,
+                      auth: _auth,
+                      child: CustomerHomeShell(user: user, auth: _auth),
+                    );
+                  case UserRole.driver:
+                    return PermissionOnboardingGate.wrap(
+                      user: user,
+                      role: UserRole.driver,
+                      auth: _auth,
+                      child: DriverHomeShell(user: user, auth: _auth),
+                    );
+                }
+              },
             );
-          case UserRole.driver:
-            return PermissionOnboardingGate.wrap(
-              user: user,
-              role: UserRole.driver,
-              auth: _auth,
-              child: DriverHomeShell(user: user, auth: _auth),
-            );
-          case UserRole.admin:
-          case UserRole.superRole:
-          case UserRole.agent:
-            // Admin/super/agent accounts are permitted to use customer
-            // features in sese_ride (unified wallet & account access).
-            // Route to CustomerHomeShell so the owner can book rides and
-            // monitor the platform while staying logged in.
-            return PermissionOnboardingGate.wrap(
-              user: user,
-              role: UserRole.customer,
-              auth: _auth,
-              child: CustomerHomeShell(user: user, auth: _auth),
-            );
-        }
+          },
+        );
       },
     );
   }

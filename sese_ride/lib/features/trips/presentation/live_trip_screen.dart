@@ -2586,15 +2586,30 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
   }
 
   void _startInAppCall(BuildContext context) {
+    final resolvedDriverId = widget.driver.driverId.trim().isNotEmpty &&
+            widget.driver.driverId.trim() != 'driver'
+        ? widget.driver.driverId.trim()
+        : widget.trip.driverId.trim();
+    if (resolvedDriverId.isEmpty || resolvedDriverId == 'driver') {
+      debugPrint(
+        '[InAppCall] Aborting customer call: assigned driverId unavailable for tripId=${widget.trip.tripId}',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Driver details are still syncing. Please try calling again in a moment.'),
+        ),
+      );
+      return;
+    }
     final callId =
         'call_${widget.trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
     debugPrint(
-      '[InAppCall] Customer initiated call -> callId: $callId, targetUserId: ${widget.driver.driverId}, tripId: ${widget.trip.tripId}',
+      '[InAppCall] Customer initiated call -> callId: $callId, targetUserId: $resolvedDriverId, tripId: ${widget.trip.tripId}',
     );
     InAppCallScreen.start(
       context: context,
       callId: callId,
-      targetUserId: widget.driver.driverId,
+      targetUserId: resolvedDriverId,
       targetUserName: widget.driver.fullName.isNotEmpty
           ? widget.driver.fullName
           : 'Driver',

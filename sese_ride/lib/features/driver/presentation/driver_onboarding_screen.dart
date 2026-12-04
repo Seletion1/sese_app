@@ -595,6 +595,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
         ),
       );
       if (!mounted) return;
+      unawaited(RoleController.instance.activateMode(widget.user.uid, UserRole.driver));
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => PermissionOnboardingGate.wrap(

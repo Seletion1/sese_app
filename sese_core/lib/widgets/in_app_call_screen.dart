@@ -162,17 +162,24 @@ class _InAppCallScreenState extends State<InAppCallScreen>
       setState(() => _duration = duration);
     });
 
-    // Connection watchdog: if connection hangs for > 22 seconds, terminate cleanly
+    // Connection watchdog: align with 35-45s ringing TTL so ringing is not cut short prematurely
     if (_state != CallState.connected) {
-      _watchdogTimer = Timer(const Duration(seconds: 22), () {
+      _watchdogTimer = Timer(const Duration(seconds: 40), () {
         if (!mounted || _isDismissed) return;
         if (_state == CallState.outgoing || _state == CallState.connecting) {
+          final wasRinging = _state == CallState.outgoing;
           _pulseController.stop();
           setState(() {
             _state = CallState.error;
-            _errorMessage = 'Call connection timed out.';
+            _errorMessage = wasRinging
+                ? 'No answer. Please try again.'
+                : 'Call connection timed out.';
           });
-          unawaited(_service.endCall(reason: 'Connection watchdog timeout'));
+          unawaited(
+            _service.endCall(
+              reason: wasRinging ? 'No answer timeout' : 'Connection watchdog timeout',
+            ),
+          );
           Future.delayed(const Duration(seconds: 2), () {
             _dismissScreen();
           });

@@ -101,6 +101,22 @@ class DriverWakeService {
     return null;
   }
 
+  /// Non-destructively reads native Android driver online/active-trip state and
+  /// any pending wake order stashed in [MainActivity], so startup/mode restore
+  /// can enforce Driver Mode before `_PingListener` consumes the wake order.
+  Future<Map<String, dynamic>?> getNativeDriverWakeState() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final res = await _channel
+          .invokeMethod<dynamic>('getNativeDriverWakeState')
+          .timeout(const Duration(seconds: 1));
+      if (res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Synchronizes persistent foreground location service state with native
   /// `SharedPreferences` and starts/stops `SeseLocationForegroundService`.
   Future<void> syncForegroundServiceState({

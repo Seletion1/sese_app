@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sese_core/sese_core.dart';
@@ -382,12 +383,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   late final DriverStreakService _streaks =
       widget.streakService ?? DriverStreakService(driverId: widget.driverId);
 
+  late Stream<ActiveTrip?> _activeTripStream;
+
   String get _currencySymbol => widget.config?.currencySymbol ?? '₦';
 
   @override
   void initState() {
     super.initState();
     _streaks.driverId ??= widget.driverId;
+    _activeTripStream = _streaks.activeTripStream(widget.driverId);
     WidgetsBinding.instance.addObserver(this);
     final fast = LocationService.lastKnownPosition;
     // Fall back to last GPS fix persisted by [DriverSessionCache] so the map
@@ -422,7 +426,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     _initSessionControl();
     _activeTripSheetController.addListener(_onActiveTripSheetChanged);
     _mapController.onFollowingChanged = () {
-      if (mounted) {
+      if (!mounted) return;
+      void applyFollowingChange() {
+        if (!mounted) return;
         setState(() {
           _isFollowingUser = _mapController.isFollowingUser;
           if (!_isFollowingUser) {
@@ -431,6 +437,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
             _handleMapGestureStarted();
           }
         });
+      }
+
+      final phase = SchedulerBinding.instance.schedulerPhase;
+      if (phase == SchedulerPhase.idle ||
+          phase == SchedulerPhase.postFrameCallbacks) {
+        applyFollowingChange();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) => applyFollowingChange());
       }
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2241,7 +2255,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   ///   superseded by the pool sheet and is no longer mounted here.
   Widget _buildMapStack() {
     return StreamBuilder<ActiveTrip?>(
-      stream: _streaks.activeTripStream(widget.driverId),
+      stream: _activeTripStream,
       builder: (context, tripSnap) {
         final active = tripSnap.data;
         _currentActiveTrip = active;
@@ -2284,17 +2298,30 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 active.status == TripStatus.driverAccepted ||
                 active.status == TripStatus.driverArriving;
 
+            _trackedTripId = active.tripId;
+            _lastTrackedStatus = active.status;
+
             if (isNewTrip || isJustStarted || isNav) {
               _hasAutoCollapsedForTrip = true;
               _tripStartLocation = _driverPosition;
-              _autoCollapseSheetOnActiveTrip();
-              if (isNav && _driverPosition.latitude != 0.0) {
+              final shouldRecenter = isNav && _driverPosition.latitude != 0.0;
+              if (shouldRecenter) {
                 _isFollowingUser = true;
-                _mapController.recenterTo(_driverPosition, 16.5);
               }
-              // Dismiss any open modal bottom sheets, dialogs, or sub-overlays (e.g. pool sheets/counter-offer dialogs)
+              final targetPos = _driverPosition;
+              // Run sheet collapse, map recenter, and modal dismissal safely after
+              // build completes so setState()/controller calls never fire mid-build.
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && Navigator.of(context).canPop()) {
+                if (!mounted) return;
+                _autoCollapseSheetOnActiveTrip();
+                if (shouldRecenter) {
+                  try {
+                    _mapController.recenterTo(targetPos, 16.5);
+                  } catch (e) {
+                    debugPrint('DriverDashboardScreen: recenterTo error: $e');
+                  }
+                }
+                if (Navigator.of(context).canPop()) {
                   try {
                     Navigator.of(context).popUntil((route) => route.isFirst);
                   } catch (e) {
@@ -2303,10 +2330,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 }
               });
             } else if (active.status == TripStatus.cancelledWaitingCashSettlement) {
-              _expandActiveTripSheetToStandard();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _expandActiveTripSheetToStandard();
+              });
             }
-            _trackedTripId = active.tripId;
-            _lastTrackedStatus = active.status;
           }
         } else {
           if (_lastActiveTripForRating != null) {
@@ -3294,6 +3321,7 @@ class _PingListenerState extends State<_PingListener>
   StreamSubscription? _pushOfferSub;
   StreamSubscription<String>? _nativeWakeSub;
   VoidCallback? _offerNotifierListener;
+  bool _wasOnline = false;
 
   void _closeActiveOfferSheetIfAny() {
     final route = _activeOfferRoute;
@@ -3305,17 +3333,57 @@ class _PingListenerState extends State<_PingListener>
     }
   }
 
+  Future<void> _checkPendingWakeAndStashedOffers() async {
+    if (!mounted || !widget.isOnline() || _sheetOpen) return;
+    final nativeWakeOrderId =
+        await DriverWakeService.instance.consumeInitialWakeOrderId();
+    if (nativeWakeOrderId != null &&
+        nativeWakeOrderId.isNotEmpty &&
+        nativeWakeOrderId != _sheetForTrip) {
+      await _fetchAndShowOffer(nativeWakeOrderId);
+      return;
+    }
+    final initialData = PushNotificationService.incomingOfferNotifier.value;
+    if (initialData != null) {
+      final tripId = initialData['tripId'] ?? '';
+      final actionId = initialData['actionId'] ?? '';
+      if (tripId.isNotEmpty && tripId != _sheetForTrip) {
+        await _fetchAndShowOffer(
+          tripId,
+          autoAccept: actionId == 'accept_offer',
+        );
+        return;
+      }
+    }
+    try {
+      final stashed = await PushNotificationService.consumePendingOfferPayload();
+      if (stashed != null && stashed.isNotEmpty) {
+        final tripId = stashed['tripId'] ?? '';
+        if (tripId.isNotEmpty && tripId != _sheetForTrip) {
+          await _fetchAndShowOffer(tripId);
+        }
+      }
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(_PingListener oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.isOnline() && (_sheetOpen || _activeOfferRoute != null)) {
+    final isNowOnline = widget.isOnline();
+    if (!isNowOnline && (_sheetOpen || _activeOfferRoute != null)) {
       _closeActiveOfferSheetIfAny();
+    } else if (isNowOnline && !_wasOnline) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_checkPendingWakeAndStashedOffers());
+      });
     }
+    _wasOnline = isNowOnline;
   }
 
   @override
   void initState() {
     super.initState();
+    _wasOnline = widget.isOnline();
     WidgetsBinding.instance.addObserver(this);
     DriverWakeService.instance.initialize();
     _nativeWakeSub =
@@ -3376,35 +3444,8 @@ class _PingListenerState extends State<_PingListener>
     };
     PushNotificationService.incomingOfferNotifier.addListener(_offerNotifierListener!);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!widget.isOnline()) return;
-      final nativeWakeOrderId =
-          await DriverWakeService.instance.consumeInitialWakeOrderId();
-      if (nativeWakeOrderId != null && nativeWakeOrderId.isNotEmpty) {
-        await _fetchAndShowOffer(nativeWakeOrderId);
-        return;
-      }
-      final initialData = PushNotificationService.incomingOfferNotifier.value;
-      if (initialData != null) {
-        final tripId = initialData['tripId'] ?? '';
-        final actionId = initialData['actionId'] ?? '';
-        if (tripId.isNotEmpty) {
-          await _fetchAndShowOffer(
-            tripId,
-            autoAccept: actionId == 'accept_offer',
-          );
-          return;
-        }
-      }
-      try {
-        final stashed = await PushNotificationService.consumePendingOfferPayload();
-        if (stashed != null && stashed.isNotEmpty) {
-          final tripId = stashed['tripId'] ?? '';
-          if (tripId.isNotEmpty) {
-            await _fetchAndShowOffer(tripId);
-          }
-        }
-      } catch (_) {}
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_checkPendingWakeAndStashedOffers());
     });
   }
 

@@ -385,11 +385,21 @@ export const getIceServers = guardedOnCall(async (request) => {
 async function resolveUserFcmToken(uid: string): Promise<string> {
   if (!uid) return "";
   try {
+    // Check driver_status.activeFcmToken first: goOnline updates it for the
+    // driver's currently active device, preventing stale-device pushes.
+    const statusSnap = await db().collection("driver_status").doc(uid).get();
+    const statusData = statusSnap.data();
+    const activeDriverToken = String(statusData?.activeFcmToken || "").trim();
+    if (activeDriverToken && statusData?.isOnline === true) {
+      return activeDriverToken;
+    }
     const userSnap = await db().collection("users").doc(uid).get();
     const userToken = String(userSnap.data()?.fcmToken || "").trim();
     if (userToken) return userToken;
     const driverSnap = await db().collection("drivers").doc(uid).get();
-    return String(driverSnap.data()?.fcmToken || "").trim();
+    const driverToken = String(driverSnap.data()?.fcmToken || "").trim();
+    if (driverToken) return driverToken;
+    return activeDriverToken;
   } catch {
     return "";
   }

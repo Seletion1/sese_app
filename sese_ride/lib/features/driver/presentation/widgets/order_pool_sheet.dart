@@ -165,6 +165,9 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
   /// Runs only while the sheet is rendered; automatically freed on dispose.
   late final AnimationController _breathe;
   ScaffoldMessengerState? _messenger;
+  bool _hasDismissed = false;
+  late final Stream<ActiveTrip?> _activeTripStream;
+  late final Stream<List<ActiveTrip>> _marketplaceStream;
 
   @override
   void initState() {
@@ -173,6 +176,18 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat(reverse: true);
+    final effectiveDriverId =
+        widget.driverId ?? widget.streakService.driverId ?? '';
+    Stream<ActiveTrip?>? activeStream;
+    try {
+      if (effectiveDriverId.isNotEmpty) {
+        activeStream =
+            widget.streakService.activeTripStream(effectiveDriverId);
+      }
+    } catch (_) {}
+    _activeTripStream = activeStream ?? Stream<ActiveTrip?>.value(null);
+    _marketplaceStream =
+        widget.streakService.marketplaceStream(driverId: widget.driverId);
   }
 
   @override
@@ -234,46 +249,49 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
         driverId: effectiveDriverId,
         tripRepository: widget.tripRepository,
         onAccepted: (tripId) {
-          if (ctx.mounted) Navigator.of(ctx).pop(tripId);
+          if (!ctx.mounted) return;
+          final route = ModalRoute.of(ctx);
+          if (route != null && route.isCurrent && !route.isFirst) {
+            Navigator.of(ctx).pop(tripId);
+          } else if (route != null && route.isActive && !route.isFirst) {
+            Navigator.of(ctx).popUntil((r) => r.isFirst);
+          }
         },
       ),
     );
-    if (result != null && mounted) {
-      Navigator.of(context).pop(result);
+    if (result != null && mounted && !_hasDismissed) {
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive && !route.isFirst) {
+        _hasDismissed = true;
+        Navigator.of(context).popUntil((r) => r.isFirst);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final effectiveDriverId =
-        widget.driverId ?? widget.streakService.driverId ?? '';
-    Stream<ActiveTrip?>? activeStream;
-    try {
-      if (effectiveDriverId.isNotEmpty) {
-        activeStream =
-            widget.streakService.activeTripStream(effectiveDriverId);
-      }
-    } catch (_) {}
-
     return StreamBuilder<ActiveTrip?>(
-      stream: activeStream ?? Stream<ActiveTrip?>.value(null),
+      stream: _activeTripStream,
       builder: (context, activeSnap) {
         final activeTrip = activeSnap.data;
-        if (activeTrip != null &&
+        if (!_hasDismissed &&
+            activeTrip != null &&
             (activeTrip.status == TripStatus.driverAccepted ||
                 activeTrip.status == TripStatus.driverArriving ||
                 activeTrip.status == TripStatus.driverArrived ||
                 activeTrip.status == TripStatus.inProgress)) {
+          _hasDismissed = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              Navigator.of(context).pop(activeTrip.tripId);
+            if (!mounted) return;
+            final route = ModalRoute.of(context);
+            if (route != null && route.isActive && !route.isFirst) {
+              Navigator.of(context).popUntil((r) => r.isFirst);
             }
           });
         }
 
         return StreamBuilder<List<ActiveTrip>>(
-          stream: widget.streakService
-              .marketplaceStream(driverId: widget.driverId),
+          stream: _marketplaceStream,
           builder: (context, snap) {
         final trips = (snap.data ?? const <ActiveTrip>[])
             .where((t) =>
@@ -731,6 +749,10 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
   bool _hasShownTimeoutToast = false;
   bool _hasShownRejectToast = false;
   bool _isBidPending = false;
+  bool _hasPoppedOnAccept = false;
+  late final Stream<ActiveTrip?> _tripStream;
+  late final Stream<BidModel?> _bidStream;
+  late final Stream<DispatchTuning> _tuningStream;
 
   LatLng get _pickup => LatLng(widget.trip.pickupLat, widget.trip.pickupLng);
   LatLng get _dropoff => LatLng(widget.trip.dropoffLat, widget.trip.dropoffLng);
@@ -832,6 +854,11 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
   @override
   void initState() {
     super.initState();
+    final repo = widget.tripRepository ?? FirestoreTripRepository();
+    final driverId = _effectiveDriverId;
+    _tripStream = repo.tripStream(widget.trip.tripId);
+    _bidStream = repo.driverBidForTripStream(widget.trip.tripId, driverId);
+    _tuningStream = _dispatchTuningStream();
     final baseline = widget.trip.fareAmount;
     _bidCtrl = TextEditingController(text: baseline.round().toString());
     _selectedSuggestionPct = null;
@@ -1124,11 +1151,10 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final repo = widget.tripRepository ?? FirestoreTripRepository();
     final driverId = _effectiveDriverId;
 
     return StreamBuilder<ActiveTrip?>(
-      stream: repo.tripStream(widget.trip.tripId),
+      stream: _tripStream,
       builder: (context, snap) {
         final trip = snap.data ?? widget.trip;
         final scheme = Theme.of(context).colorScheme;
@@ -1143,7 +1169,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
             : '${widget.currencySymbol}${_formatAmount(baseline)}';
 
         return StreamBuilder<BidModel?>(
-          stream: repo.driverBidForTripStream(trip.tripId, driverId),
+          stream: _bidStream,
           builder: (context, bidSnap) {
             final activeBid = bidSnap.data;
             _syncBidCountdown(activeBid);
@@ -1158,10 +1184,15 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                         trip.status == TripStatus.driverArrived ||
                         trip.status == TripStatus.inProgress));
 
-            if (isAccepted) {
+            if (isAccepted && !_hasPoppedOnAccept) {
+              _hasPoppedOnAccept = true;
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) {
+                if (!mounted) return;
+                final route = ModalRoute.of(context);
+                if (route != null && route.isCurrent && !route.isFirst) {
                   widget.onAccepted(trip.tripId);
+                } else if (route != null && route.isActive && !route.isFirst) {
+                  Navigator.of(context).popUntil((r) => r.isFirst);
                 }
               });
             }
@@ -1204,7 +1235,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                 }
               },
               child: StreamBuilder<DispatchTuning>(
-                stream: _dispatchTuningStream(),
+                stream: _tuningStream,
                 builder: (context, tuningSnap) {
                   return SizedBox(
                     height: MediaQuery.of(context).size.height,
