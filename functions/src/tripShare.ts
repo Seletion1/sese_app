@@ -6,8 +6,12 @@ import { guardedOnCall, requireAccountActive } from "./accountGuard";
 
 const db = () => admin.firestore();
 
-const SHARE_BASE_URL = (process.env.TRIP_SHARE_BASE_URL ?? "https://sesetech.com").replace(/\/+$/, "");
-const SHARE_FALLBACK_URL = "https://sese-ride.web.app";
+// Default to the live `sese-ride` Firebase Hosting origin where `/track/**`
+// and `/api/shared-trip` are deployed (`sesetech.com` is hosted separately by
+// the `sesetech-web` corporate site). Override via `TRIP_SHARE_BASE_URL` if a
+// custom domain is later bound directly to Firebase project `sese-ride`.
+const SHARE_BASE_URL = (process.env.TRIP_SHARE_BASE_URL ?? "https://sese-ride.web.app").replace(/\/+$/, "");
+const SHARE_FALLBACK_URL = "https://sese-ride.firebaseapp.com";
 const SHARE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours max ceiling
 const TOKEN_REGEX = /^[A-Za-z0-9_-]{16,64}$/;
 

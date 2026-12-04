@@ -4,9 +4,16 @@ import android.animation.ValueAnimator
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -39,6 +46,7 @@ class FloatingBubbleService : Service() {
 
     private var windowManager: WindowManager? = null
     private var bubbleView: View? = null
+    private var bubbleBitmap: Bitmap? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isBubbleAttached = false
     private var edgeAnimator: ValueAnimator? = null
@@ -86,12 +94,12 @@ class FloatingBubbleService : Service() {
         val screenHeight = resources.displayMetrics.heightPixels
 
         val container = FrameLayout(this).apply {
-            val bg = GradientDrawable().apply {
+            // Solid oval background ensures Android renders a clean circular elevation shadow
+            // across all OEMs (including Huawei EMUI, where AdaptiveIconDrawable masks to a squircle).
+            background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#111111"))
-                setStroke((3 * density).toInt(), Color.WHITE)
+                setColor(Color.WHITE)
             }
-            background = bg
             elevation = 8 * density
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
@@ -101,11 +109,13 @@ class FloatingBubbleService : Service() {
             }
         }
 
+        val renderedBitmap = buildCircularBubbleBitmap(sizePx, density)
+        bubbleBitmap?.recycle()
+        bubbleBitmap = renderedBitmap
+
         val iconView = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            val pad = (4 * density).toInt()
-            setPadding(pad, pad, pad, pad)
+            setImageBitmap(renderedBitmap)
+            scaleType = ImageView.ScaleType.FIT_XY
         }
         container.addView(
             iconView,
@@ -245,6 +255,77 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    /**
+     * Renders a pixel-exact, OEM-independent circular SeSe bubble directly onto an
+     * anti-aliased ARGB_8888 bitmap using the raw transparent adaptive foreground
+     * (`ic_launcher_foreground`) instead of `R.mipmap.ic_launcher`. This prevents
+     * OEM launcher masks (such as Huawei EMUI's rounded-square/squircle mask) from
+     * cutting corners or distorting the circular white ring.
+     */
+    private fun buildCircularBubbleBitmap(sizePx: Int, density: Float): Bitmap {
+        val safeSize = sizePx.coerceAtLeast(1)
+        val output = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val cx = safeSize / 2f
+        val cy = safeSize / 2f
+        val strokePx = (2.5f * density).coerceAtLeast(2f)
+        val fillRadius = (safeSize / 2f) - strokePx * 0.5f
+        val innerRadius = (safeSize / 2f) - strokePx
+
+        // 1. Dark circular background matching ic_launcher_background (#121212)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#121212")
+        }
+        canvas.drawCircle(cx, cy, fillRadius, bgPaint)
+
+        // 2. Draw raw SeSe foreground artwork clipped strictly inside the inner circle
+        val fgBitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_launcher_foreground)
+        if (fgBitmap != null) {
+            try {
+                canvas.save()
+                val clipPath = Path().apply {
+                    addCircle(cx, cy, innerRadius, Path.Direction.CW)
+                }
+                canvas.clipPath(clipPath)
+
+                // Crop standard adaptive-icon safe zone (center ~71%) so the bright orange
+                // arc and "SeSe" wordmark fill the circle cleanly with balanced dark breathing room.
+                val srcW = fgBitmap.width
+                val srcH = fgBitmap.height
+                val insetX = (srcW * 0.145f).toInt()
+                val insetY = (srcH * 0.145f).toInt()
+                val srcRect = Rect(
+                    insetX,
+                    insetY,
+                    (srcW - insetX).coerceAtLeast(insetX + 1),
+                    (srcH - insetY).coerceAtLeast(insetY + 1),
+                )
+                val dstRect = RectF(
+                    cx - innerRadius,
+                    cy - innerRadius,
+                    cx + innerRadius,
+                    cy + innerRadius,
+                )
+                val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(fgBitmap, srcRect, dstRect, bitmapPaint)
+                canvas.restore()
+            } finally {
+                fgBitmap.recycle()
+            }
+        }
+
+        // 3. Crisp anti-aliased white circular border ring drawn cleanly on top
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+            strokeWidth = strokePx
+        }
+        canvas.drawCircle(cx, cy, fillRadius, strokePaint)
+
+        return output
+    }
+
     private fun removeBubble() {
         edgeAnimator?.cancel()
         edgeAnimator = null
@@ -257,6 +338,8 @@ class FloatingBubbleService : Service() {
             }
         }
         bubbleView = null
+        bubbleBitmap?.recycle()
+        bubbleBitmap = null
         layoutParams = null
         isBubbleAttached = false
     }

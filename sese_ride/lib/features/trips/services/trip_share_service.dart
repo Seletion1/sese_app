@@ -158,7 +158,9 @@ class TripShareService {
     final plate = trip.driver?.plateNumber.trim() ?? '';
     final vehicle = trip.driver?.vehicleLabel.trim() ?? '';
     if (vehicle.isNotEmpty || plate.isNotEmpty) {
-      final vehicleLine = [vehicle, if (plate.isNotEmpty) '($plate)']
+      final includePlate = plate.isNotEmpty &&
+          !vehicle.toLowerCase().contains(plate.toLowerCase());
+      final vehicleLine = [vehicle, if (includePlate) '($plate)']
           .where((s) => s.isNotEmpty)
           .join(' ');
       details.add('Vehicle: $vehicleLine');
