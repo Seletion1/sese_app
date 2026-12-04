@@ -1276,182 +1276,201 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
               child: StreamBuilder<DispatchTuning>(
                 stream: _tuningStream,
                 builder: (context, tuningSnap) {
-                  return SizedBox(
-                    height: MediaQuery.of(context).size.height,
-                    width: MediaQuery.of(context).size.width,
-                    child: Stack(
-                      children: [
-                        // ── Layer 0: Full-Screen Interactive Map with Tap Auto-Collapse ──
-                        Positioned.fill(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.translucent,
-                            onTap: () {
-                              _mapController.fitPoints(_pickup, _dropoff,
-                                  padding: 88);
-                            },
-                            child: ListenableBuilder(
-                              listenable: PublicProfileAvatarService.instance,
-                              builder: (context, _) {
-                                final resolvedCustomerAvatar =
-                                    PublicProfileAvatarService.instance
-                                        .resolveOrTrigger(
-                                  trip.customerId,
-                                  directUrl: trip.customerPhotoUrl,
-                                );
-                                return SeSeMapView(
-                                  // Use the policy-aware resolver so that
-                                  // embedded maps use Mapbox or Google Maps.
-                                  preferredProvider:
-                                      MapProviderPolicy.resolveEmbedded(),
-                                  mapController: _mapController,
-                                  initialCenter: _pickup,
-                                  initialZoom: 13.0,
-                                  showMyLocation: false,
-                                  markers: [
-                                    SeSeMapView.pin(
-                                      id: 'pool_pickup_customer',
-                                      point: _pickup,
-                                      color: const Color(0xFF10B981),
-                                      label: 'CUSTOMER',
-                                      avatarUrl: resolvedCustomerAvatar,
-                                      avatarName: trip.customerName,
-                                    ),
-                                    SeSeMapView.pin(
-                                      id: 'pool_dropoff',
-                                      point: _dropoff,
-                                      color: const Color(0xFFEF4444),
-                                      label: 'B',
-                                    ),
-                                    if (_hasValidDriverPos)
-                                      SeSeMapView.pin(
-                                        id: 'pool_driver_self',
-                                        point: widget.driverPosition,
-                                        color: AppColors.seseGold,
-                                        label: MapMarkerIconCache
-                                            .markerLabelForVehicle(
-                                          trip.vehicleCategory,
-                                          serviceType: trip.serviceType,
-                                        ),
-                                      ),
-                                  ],
-                                  polylines: [
-                                    if (_routePoints.isNotEmpty)
-                                      SeSeMapView.route(
-                                        points: _routePoints,
-                                        color: Colors.green.shade700,
-                                        width: 4,
-                                        id: 'pool-trip-route',
-                                        isDashed: _routeIsFallback,
-                                      ),
-                                    if (_driverLegPoints.isNotEmpty)
-                                      SeSeMapView.route(
-                                        points: _driverLegPoints,
-                                        color: Colors.blue,
-                                        width: 3,
-                                        id: 'pool-driver-route',
-                                        isDashed: _driverLegIsFallback,
-                                      ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                        ),
+                  final mq = MediaQuery.of(context);
+                  final keyboardInset = mq.viewInsets.bottom;
+                  final availableHeight =
+                      (mq.size.height - keyboardInset).clamp(240.0, mq.size.height);
+                  final maxSheetHeight = keyboardInset > 0
+                      ? (availableHeight * 0.78).clamp(220.0, availableHeight - 80)
+                      : (mq.size.height * 0.62);
 
-                        // ── Layer 1: Top Navigation Controls (Back & Zoom) ──
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          child: SafeArea(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 8),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  CircleAvatar(
-                                    backgroundColor: scheme.surface.withValues(
-                                        alpha: isBidPending ? 0.5 : 0.95),
-                                    child: IconButton(
-                                      icon: Icon(
-                                        Icons.arrow_back,
-                                        color: isBidPending
-                                            ? scheme.onSurface
-                                                .withValues(alpha: 0.3)
-                                            : null,
-                                      ),
-                                      tooltip: isBidPending
-                                          ? 'Bidding in progress'
-                                          : 'Back to pool',
-                                      onPressed: isBidPending
-                                          ? null
-                                          : () =>
-                                              Navigator.of(context).pop(),
+                  return AnimatedPadding(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    padding: EdgeInsets.only(bottom: keyboardInset),
+                    child: SizedBox(
+                      height: availableHeight,
+                      width: mq.size.width,
+                      child: Column(
+                        children: [
+                          // ── Top Flexible Map Area (always sits ABOVE the bidding sheet so
+                          // Point A → Point B never hides underneath the sheet) ──
+                          Expanded(
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onTap: () {
+                                      _mapController.fitPoints(_pickup, _dropoff,
+                                          padding: 56);
+                                    },
+                                    child: ListenableBuilder(
+                                      listenable: PublicProfileAvatarService.instance,
+                                      builder: (context, _) {
+                                        final resolvedCustomerAvatar =
+                                            PublicProfileAvatarService.instance
+                                                .resolveOrTrigger(
+                                          trip.customerId,
+                                          directUrl: trip.customerPhotoUrl,
+                                        );
+                                        return SeSeMapView(
+                                          // Use the policy-aware resolver so that
+                                          // embedded maps use Mapbox or Google Maps.
+                                          preferredProvider:
+                                              MapProviderPolicy.resolveEmbedded(),
+                                          mapController: _mapController,
+                                          initialCenter: _pickup,
+                                          initialZoom: 13.0,
+                                          showMyLocation: false,
+                                          markers: [
+                                            SeSeMapView.pin(
+                                              id: 'pool_pickup_customer',
+                                              point: _pickup,
+                                              color: const Color(0xFF10B981),
+                                              label: 'CUSTOMER',
+                                              avatarUrl: resolvedCustomerAvatar,
+                                              avatarName: trip.customerName,
+                                            ),
+                                            SeSeMapView.pin(
+                                              id: 'pool_dropoff',
+                                              point: _dropoff,
+                                              color: const Color(0xFFEF4444),
+                                              label: 'B',
+                                            ),
+                                            if (_hasValidDriverPos)
+                                              SeSeMapView.pin(
+                                                id: 'pool_driver_self',
+                                                point: widget.driverPosition,
+                                                color: AppColors.seseGold,
+                                                label: MapMarkerIconCache
+                                                    .markerLabelForVehicle(
+                                                  trip.vehicleCategory,
+                                                  serviceType: trip.serviceType,
+                                                ),
+                                              ),
+                                          ],
+                                          polylines: [
+                                            if (_routePoints.isNotEmpty)
+                                              SeSeMapView.route(
+                                                points: _routePoints,
+                                                color: Colors.green.shade700,
+                                                width: 4,
+                                                id: 'pool-trip-route',
+                                                isDashed: _routeIsFallback,
+                                              ),
+                                            if (_driverLegPoints.isNotEmpty)
+                                              SeSeMapView.route(
+                                                points: _driverLegPoints,
+                                                color: Colors.blue,
+                                                width: 3,
+                                                id: 'pool-driver-route',
+                                                isDashed: _driverLegIsFallback,
+                                              ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ),
-                                Row(
-                                  children: [
-                                    _MapMiniButton(
-                                      icon: Icons.add,
-                                      onTap: () => _mapController.zoomBy(1),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    _MapMiniButton(
-                                      icon: Icons.remove,
-                                      onTap: () => _mapController.zoomBy(-1),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    _MapMiniButton(
-                                      icon: Icons.my_location,
-                                      onTap: () => _mapController.fitPoints(
-                                        _pickup,
-                                        _dropoff,
-                                        padding: 64,
+                                ),
+
+                                // ── Top Navigation Controls (Back & Zoom) ──
+                                Positioned(
+                                  top: 0,
+                                  left: 0,
+                                  right: 0,
+                                  child: SafeArea(
+                                    bottom: false,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 16, vertical: 8),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          CircleAvatar(
+                                            backgroundColor: scheme.surface
+                                                .withValues(
+                                                    alpha: isBidPending
+                                                        ? 0.5
+                                                        : 0.95),
+                                            child: IconButton(
+                                              icon: Icon(
+                                                Icons.arrow_back,
+                                                color: isBidPending
+                                                    ? scheme.onSurface
+                                                        .withValues(alpha: 0.3)
+                                                    : null,
+                                              ),
+                                              tooltip: isBidPending
+                                                  ? 'Bidding in progress'
+                                                  : 'Back to pool',
+                                              onPressed: isBidPending
+                                                  ? null
+                                                  : () => Navigator.of(context)
+                                                      .pop(),
+                                            ),
+                                          ),
+                                          Row(
+                                            children: [
+                                              _MapMiniButton(
+                                                icon: Icons.add,
+                                                onTap: () =>
+                                                    _mapController.zoomBy(1),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              _MapMiniButton(
+                                                icon: Icons.remove,
+                                                onTap: () =>
+                                                    _mapController.zoomBy(-1),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              _MapMiniButton(
+                                                icon: Icons.my_location,
+                                                onTap: () =>
+                                                    _mapController.fitPoints(
+                                                  _pickup,
+                                                  _dropoff,
+                                                  padding: 56,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                        ),
-                      ),
 
-                      // ── Layer 2: Dynamically Sized Bottom Sheet with Dynamic Bidding & Zero Dead Space ──
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(24)),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.25),
-                                blurRadius: 16,
-                                offset: const Offset(0, -4),
-                              ),
-                            ],
-                          ),
-                          child: ConstrainedBox(
-                            // Cap the sheet at 78 % of the screen so the map
-                            // canvas above is always reachable; content
-                            // shorter than this height wraps naturally and
-                            // leaves zero dead white space.
-                            constraints: BoxConstraints(
-                              maxHeight:
-                                  MediaQuery.of(context).size.height * 0.78,
+                          // ── Bottom Sheet (shifts upward cleanly above keyboard) ──
+                          Container(
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(24)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.25),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, -4),
+                                ),
+                              ],
                             ),
-                            child: SafeArea(
-                              top: false,
-                              child: SingleChildScrollView(
-                                physics: const ClampingScrollPhysics(),
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 10, 16, 14),
-                                child: Column(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: maxSheetHeight,
+                              ),
+                              child: SafeArea(
+                                top: false,
+                                bottom: keyboardInset == 0,
+                                child: SingleChildScrollView(
+                                  physics: const ClampingScrollPhysics(),
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                                  child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
@@ -1823,6 +1842,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                           controller: _bidCtrl,
                                           focusNode: _bidFocusNode,
                                           enabled: !isBidPending,
+                                          scrollPadding:
+                                              const EdgeInsets.only(bottom: 120),
                                           keyboardType: const TextInputType
                                               .numberWithOptions(decimal: false),
                                           inputFormatters: [
@@ -1980,8 +2001,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 );
               },

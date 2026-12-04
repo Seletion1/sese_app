@@ -1070,6 +1070,11 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   DispatchTuning _dispatchTuning = const DispatchTuning();
   StreamSubscription? _dispatchTuningSub;
 
+  /// Live fractional extent (0.0–1.0) of the active draggable bottom sheet so
+  /// the map viewport dynamically withdraws upward above the sheet without
+  /// hiding the Point A → Point B route underneath it.
+  final ValueNotifier<double> _sheetExtentNotifier = ValueNotifier<double>(0.36);
+
   /// Nearby drivers within the active dispatch stage radius belonging to the trip's vehicle category.
   List<_NearbyDriverMarker> _nearbyDrivers = [];
   StreamSubscription? _nearbyDriversSub;
@@ -1341,6 +1346,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
       }
     } catch (_) {}
     _mapInteractionController.dispose();
+    _sheetExtentNotifier.dispose();
     _cameraLoopInitTimer?.cancel();
     _stopCameraLoop();
     _nearbyDriversSub?.cancel();
@@ -1637,90 +1643,122 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
         trip.status == TripStatus.pendingCustomerApproval ||
         trip.dropoffApprovalStatus == 'EXPIRED';
 
-    final double recenterBottom = hasApprovalPrompt
-        ? (screenHeight * 0.60 + 12)
+    final double defaultSheetExtent = hasApprovalPrompt
+        ? 0.58
         : (_mapInteractionController.isImmersive
-            ? (screenHeight * 0.20 + 12)
-            : (_isSearching ? (screenHeight * 0.32 + 12) : (screenHeight * 0.42 + 12)));
+            ? 0.18
+            : (_isSearching ? 0.30 : 0.38));
 
-    return Stack(
-      children: [
-        // 1. Edge-to-edge Live Map View (zero top status banners or floating pills)
-        Positioned.fill(
-          child: SeSeMapView(
-            mapContext: MapContext.realtimeTracking,
-            mapController: _mapController,
-            interactionController: _mapInteractionController,
-            onInteractionStarted: () {
-              // When drop-off approval is pending, lock sheet open and avoid collapsing map into immersive mode
-              if (!trip.isDropoffApprovalPending &&
-                  trip.status != TripStatus.pendingCustomerApproval &&
-                  trip.dropoffApprovalStatus != 'EXPIRED') {
-                _mapInteractionController.notifyInteractionStarted(
-                  currentLat: focus.latitude,
-                  currentLng: focus.longitude,
-                );
-              }
-            },
-            onInteractionEnded: () =>
-                _mapInteractionController.notifyInteractionEnded(),
-            initialCenter: focus,
-            initialZoom: 15.0,
-            showMyLocation: false,
-            markers: markers,
-            polylines: polylines,
-          ),
-        ),
-
-        // 2. Map Share & Recenter FABs (anchored above bottom sheet)
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          right: 16,
-          bottom: recenterBottom + 56,
-          child: Tooltip(
-            message: 'Share Live Trip',
-            child: Material(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF1E1E24)
-                  : Colors.white,
-              elevation: 4,
-              shape: const CircleBorder(),
-              child: InkWell(
-                key: const Key('live_trip_share_fab'),
-                customBorder: const CircleBorder(),
-                onTap: () => ShareTripSheet.show(
-                  context,
-                  trip: trip,
-                  isDriver: false,
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.all(11),
-                  child: Icon(
-                    Icons.share_location_rounded,
-                    size: 22,
-                    color: Color(0xFFD97706),
-                  ),
-                ),
-              ),
+    return NotificationListener<DraggableScrollableNotification>(
+      onNotification: (notification) {
+        if ((_sheetExtentNotifier.value - notification.extent).abs() > 0.002) {
+          _sheetExtentNotifier.value = notification.extent;
+        }
+        return false;
+      },
+      child: Stack(
+        children: [
+          // 1. Flexible Live Map View — withdraws upward dynamically as the
+          // bottom sheet drags up so Point A → Point B never hides underneath.
+          ValueListenableBuilder<double>(
+            valueListenable: _sheetExtentNotifier,
+            child: SeSeMapView(
+              mapContext: MapContext.realtimeTracking,
+              mapController: _mapController,
+              interactionController: _mapInteractionController,
+              onInteractionStarted: () {
+                // When drop-off approval is pending, lock sheet open and avoid collapsing map into immersive mode
+                if (!trip.isDropoffApprovalPending &&
+                    trip.status != TripStatus.pendingCustomerApproval &&
+                    trip.dropoffApprovalStatus != 'EXPIRED') {
+                  _mapInteractionController.notifyInteractionStarted(
+                    currentLat: focus.latitude,
+                    currentLng: focus.longitude,
+                  );
+                }
+              },
+              onInteractionEnded: () =>
+                  _mapInteractionController.notifyInteractionEnded(),
+              initialCenter: focus,
+              initialZoom: 15.0,
+              showMyLocation: false,
+              markers: markers,
+              polylines: polylines,
             ),
-          ),
-        ),
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          right: 16,
-          bottom: recenterBottom,
-          child: MapRecenterButton(
-            key: const Key('live_trip_recenter'),
-            icon: Icons.my_location,
-            onTap: () {
-              _mapInteractionController.restoreUI();
-              _pauseCameraLoopForUser();
-              _fitRoute();
+            builder: (context, extent, mapChild) {
+              final double activeExtent =
+                  (extent > 0.05 ? extent : defaultSheetExtent)
+                      .clamp(0.0, 0.72);
+              final double mapBottomInset =
+                  (screenHeight * activeExtent).clamp(0.0, screenHeight * 0.72);
+              return Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: mapBottomInset,
+                child: mapChild!,
+              );
             },
           ),
-        ),
+
+          // 2. Map Share & Recenter FABs (glide dynamically above bottom sheet)
+          ValueListenableBuilder<double>(
+            valueListenable: _sheetExtentNotifier,
+            builder: (context, extent, _) {
+              final double activeExtent =
+                  (extent > 0.05 ? extent : defaultSheetExtent)
+                      .clamp(0.0, 0.72);
+              final double liveBottom =
+                  (screenHeight * activeExtent).clamp(0.0, screenHeight * 0.72) +
+                      12;
+              return Positioned(
+                right: 16,
+                bottom: liveBottom,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Tooltip(
+                      message: 'Share Live Trip',
+                      child: Material(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF1E1E24)
+                            : Colors.white,
+                        elevation: 4,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          key: const Key('live_trip_share_fab'),
+                          customBorder: const CircleBorder(),
+                          onTap: () => ShareTripSheet.show(
+                            context,
+                            trip: trip,
+                            isDriver: false,
+                          ),
+                          child: const Padding(
+                            padding: EdgeInsets.all(11),
+                            child: Icon(
+                              Icons.share_location_rounded,
+                              size: 22,
+                              color: Color(0xFFD97706),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    MapRecenterButton(
+                      key: const Key('live_trip_recenter'),
+                      icon: Icons.my_location,
+                      onTap: () {
+                        _mapInteractionController.restoreUI();
+                        _pauseCameraLoopForUser();
+                        _fitRoute();
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
 
         // 3. Draggable Bottom Sheet for Searching & Matchmaking
         if (_isSearching)
@@ -1775,7 +1813,8 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
               );
             },
           ),
-      ],
+        ],
+      ),
     );
   }
 

@@ -267,6 +267,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: const Text('SeSe Assistant'),
         actions: [
@@ -437,6 +438,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                   // ── Input bar ──────────────────────────────────────────────
                   SafeArea(
                     top: false,
+                    bottom: MediaQuery.of(context).viewInsets.bottom == 0,
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                       child: isLocked

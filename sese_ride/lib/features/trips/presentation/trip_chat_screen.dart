@@ -326,8 +326,10 @@ class _TripChatScreenState extends State<TripChatScreen>
 
   /// Compose bar with photo and send actions.
   Widget _buildInputBar() {
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
     return SafeArea(
       top: false,
+      bottom: !keyboardOpen,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
         child: Row(
@@ -398,6 +400,7 @@ class _TripChatScreenState extends State<TripChatScreen>
     // Two-tab layout when the drop-off receiver is known.
     if (_hasReceiver && _tabCtrl != null) {
       return Scaffold(
+        resizeToAvoidBottomInset: true,
         appBar: AppBar(
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -550,6 +553,7 @@ class _TripChatScreenState extends State<TripChatScreen>
 
     // Single-party layout (no receiver contact) — identical to original.
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

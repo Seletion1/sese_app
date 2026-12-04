@@ -2383,11 +2383,21 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           }
         }
         final isDark = Theme.of(context).brightness == Brightness.dark;
+        final double screenH = MediaQuery.sizeOf(context).height;
+        final double mapBottomInset = active != null
+            ? (screenH * _activeSheetExtent).clamp(0.0, screenH * 0.70)
+            : 0.0;
         return Stack(
           fit: StackFit.expand,
           children: [
-            // 0. Map canvas base wrapped in gesture listener to toggle immersive full-screen map mode.
-            Positioned.fill(
+            // 0. Flexible map canvas — dynamically withdraws upward above the
+            // active trip bottom sheet so the Point A → Point B route never
+            // hides underneath the sheet.
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: mapBottomInset,
               child: Listener(
                 onPointerDown: (_) => _handleMapGestureStarted(),
                 onPointerMove: (_) => _handleMapGestureStarted(),
@@ -2862,18 +2872,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           : 0.0,
       markers: markers,
       polylines: polylines,
-      // Viewport padding ensures camera operations treat the visible strip
-      // between the top turn banner and the bottom sheet as the usable canvas.
-      mapBottomPadding: () {
-        final screenH = MediaQuery.sizeOf(context).height;
-        if (hasActiveTrip) {
-          final sheetFraction = _activeTripSheetController.isAttached
-              ? _activeTripSheetController.size
-              : _sheetCollapsedSize;
-          return screenH * sheetFraction + 20.0;
-        }
-        return 0.0;
-      }(),
+      // The map widget itself is now positioned strictly above the bottom
+      // sheet, so only a small visual breathing margin is needed at the bottom.
+      mapBottomPadding: hasActiveTrip ? 16.0 : 0.0,
     );
 
     if (!_hasLocationPermission &&
