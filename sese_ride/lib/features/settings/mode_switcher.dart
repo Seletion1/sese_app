@@ -11,6 +11,7 @@ import '../home/customer_home_shell.dart';
 import '../home/driver_home_shell.dart';
 import '../permissions/permission_onboarding_gate.dart';
 import '../permissions/permission_onboarding_service.dart';
+import '../trips/presentation/live_trip_screen.dart';
 import 'role_controller.dart';
 
 /// Dual-role mode switching, launched from Settings ("App Mode").
@@ -57,6 +58,7 @@ abstract final class ModeSwitcher {
         await RoleController.instance.checkDriverHasActiveTrip(user.uid);
 
     await RoleController.instance.activateMode(user.uid, UserRole.customer);
+    LiveTripScreen.activeTripIdNotifier.value = null;
 
     if (hasActiveTrip) {
       RoleController.instance.startActiveTripCountdown(
@@ -156,6 +158,8 @@ abstract final class ModeSwitcher {
         // Reset cached flag so PermissionOnboardingGate dynamically validates
         // that all driver-specific permissions (Background Location, Storage)
         // are granted at the OS level. If missing, the permission board displays.
+        // Reset Customer-mode active trip tracker before entering Driver Mode.
+        LiveTripScreen.activeTripIdNotifier.value = null;
         await PermissionOnboardingService.resetCompletionFlag(
           userId: user.uid,
           role: UserRole.driver,

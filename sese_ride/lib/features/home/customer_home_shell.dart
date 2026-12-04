@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sese_core/sese_core.dart';
@@ -496,6 +497,19 @@ class _MultiBookingBannerState extends State<_MultiBookingBanner> {
   final _pageController = PageController();
 
   @override
+  void didUpdateWidget(covariant _MultiBookingBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.activeTrips.isEmpty) {
+      _currentPage = 0;
+    } else if (_currentPage >= widget.activeTrips.length) {
+      _currentPage = widget.activeTrips.length - 1;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(_currentPage);
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _pageController.dispose();
     super.dispose();
@@ -603,32 +617,41 @@ class _ActiveTripCardBanner extends StatelessWidget {
             ? Colors.black
             : Theme.of(context).colorScheme.onPrimaryContainer;
 
-    final String statusText;
+    String? currentUid;
+    try {
+      currentUid = FirebaseAuth.instance.currentUser?.uid;
+    } catch (_) {}
+    final bool isLinked = trip.isLinkedParticipant(currentUid);
+
+    final String baseStatusText;
     if (isConfirmationPending) {
-      statusText = 'Confirmation Needed • Drop-off approval';
+      baseStatusText = 'Confirmation Needed • Drop-off approval';
     } else if (trip.dropoffApprovalStatus == 'EXPIRED') {
-      statusText = 'Confirmation Timed Out • In Progress';
+      baseStatusText = 'Confirmation Timed Out • In Progress';
     } else if (trip.dropoffApprovalStatus == 'REJECTED') {
-      statusText = 'Drop-off Declined • In Progress';
+      baseStatusText = 'Drop-off Declined • In Progress';
     } else if (trip.status == TripStatus.driverAccepted ||
         trip.status == TripStatus.driverArriving) {
-      statusText = 'Driver is on the way';
+      baseStatusText = 'Driver is on the way';
     } else if (trip.status == TripStatus.driverArrived) {
-      statusText = 'Driver has arrived';
+      baseStatusText = 'Driver has arrived';
     } else if (trip.status == TripStatus.inProgress) {
-      statusText = 'Trip in progress';
+      baseStatusText = 'Trip in progress';
     } else if (trip.status == TripStatus.returnedToCustomer ||
         trip.status == TripStatus.expired) {
-      statusText = 'Order Returned • Tap to recover';
+      baseStatusText = 'Order Returned • Tap to recover';
     } else if (trip.status == TripStatus.needsCustomerAction) {
-      statusText = 'Action Needed: Boost Fare';
+      baseStatusText = 'Action Needed: Boost Fare';
     } else if (trip.status == TripStatus.cancelledWaitingCashSettlement) {
-      statusText = 'Trip cancelled • Cash settlement';
+      baseStatusText = 'Trip cancelled • Cash settlement';
     } else if (trip.hasActiveBids || trip.status == TripStatus.bidding) {
-      statusText = 'New driver offers available • Tap to review';
+      baseStatusText = 'New driver offers available • Tap to review';
     } else {
-      statusText = 'Searching for driver...';
+      baseStatusText = 'Searching for driver...';
     }
+    final String statusText = isLinked
+        ? '${trip.linkedRoleLabel(currentUid)} Delivery • $baseStatusText'
+        : baseStatusText;
 
     return Material(
       elevation: 6,

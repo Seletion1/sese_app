@@ -2522,23 +2522,35 @@ export const acceptTrip = guardedOnCall(async (request) => {
           "This session is no longer active. You went online on another device."
         );
       }
-      // Cross-trip double-booking guard: prevent assigning the same driver to
-      // two concurrent active trips simultaneously.
+      // Cross-trip double-booking guard: verify the LIVE trip document before
+      // blocking so a stale/orphaned driver_status.activeTripId from an older
+      // cancelled/completed/reassigned trip (or a customer-side trip) NEVER
+      // blocks the driver from accepting a new external order.
       const existingActiveTripId = String(sData.activeTripId ?? "").trim();
-      const existingActiveStatus = String(sData.activeTripStatus ?? "").toUpperCase();
-      if (
-        existingActiveTripId &&
-        existingActiveTripId !== tripId &&
-        (existingActiveStatus === "DRIVER_ACCEPTED" ||
-          existingActiveStatus === "DRIVER_ARRIVING" ||
-          existingActiveStatus === "DRIVER_ARRIVED" ||
-          existingActiveStatus === "IN_PROGRESS" ||
-          existingActiveStatus === "PENDING_CUSTOMER_APPROVAL")
-      ) {
-        throw new HttpsError(
-          "failed-precondition",
-          "You already have an active trip in progress. Complete it before accepting another order."
+      if (existingActiveTripId && existingActiveTripId !== tripId) {
+        const existingTripSnap = await tx.get(
+          db().collection("trips").doc(existingActiveTripId)
         );
+        if (existingTripSnap.exists) {
+          const ex = existingTripSnap.data() ?? {};
+          const exStatus = String(ex.status ?? "").toUpperCase();
+          const exDriverId = String(ex.driverId ?? ex.driver?.driverId ?? "").trim();
+          const exCustomerId = String(ex.customerId ?? "").trim();
+          const isTrulyActiveDriverTrip =
+            exDriverId === driverId &&
+            exCustomerId !== driverId &&
+            (exStatus === "DRIVER_ACCEPTED" ||
+              exStatus === "DRIVER_ARRIVING" ||
+              exStatus === "DRIVER_ARRIVED" ||
+              exStatus === "IN_PROGRESS" ||
+              exStatus === "PENDING_CUSTOMER_APPROVAL");
+          if (isTrulyActiveDriverTrip) {
+            throw new HttpsError(
+              "failed-precondition",
+              "You already have an active trip in progress. Complete it before accepting another order."
+            );
+          }
+        }
       }
     }
 
@@ -4503,21 +4515,33 @@ export const acceptBid = guardedOnCall(async (request) => {
         "This driver is no longer online. Please choose another offer."
       );
     }
+    // Cross-trip double-booking guard: verify the LIVE trip document so a stale
+    // driver_status.activeTripId never blocks assigning a free driver.
     const existingDriverTripId = String(dsData.activeTripId ?? "").trim();
-    const existingDriverTripStatus = String(dsData.activeTripStatus ?? "").toUpperCase();
-    if (
-      existingDriverTripId &&
-      existingDriverTripId !== String(tripId) &&
-      (existingDriverTripStatus === "DRIVER_ACCEPTED" ||
-        existingDriverTripStatus === "DRIVER_ARRIVING" ||
-        existingDriverTripStatus === "DRIVER_ARRIVED" ||
-        existingDriverTripStatus === "IN_PROGRESS" ||
-        existingDriverTripStatus === "PENDING_CUSTOMER_APPROVAL")
-    ) {
-      throw new HttpsError(
-        "failed-precondition",
-        "This driver has already accepted another trip. Please choose another offer."
+    if (existingDriverTripId && existingDriverTripId !== String(tripId)) {
+      const existingTripSnap = await tx.get(
+        db().collection("trips").doc(existingDriverTripId)
       );
+      if (existingTripSnap.exists) {
+        const ex = existingTripSnap.data() ?? {};
+        const exStatus = String(ex.status ?? "").toUpperCase();
+        const exDriverId = String(ex.driverId ?? ex.driver?.driverId ?? "").trim();
+        const exCustomerId = String(ex.customerId ?? "").trim();
+        const isTrulyActiveDriverTrip =
+          exDriverId === String(driverId) &&
+          exCustomerId !== String(driverId) &&
+          (exStatus === "DRIVER_ACCEPTED" ||
+            exStatus === "DRIVER_ARRIVING" ||
+            exStatus === "DRIVER_ARRIVED" ||
+            exStatus === "IN_PROGRESS" ||
+            exStatus === "PENDING_CUSTOMER_APPROVAL");
+        if (isTrulyActiveDriverTrip) {
+          throw new HttpsError(
+            "failed-precondition",
+            "This driver has already accepted another trip. Please choose another offer."
+          );
+        }
+      }
     }
 
     const resolvedDriverPhoto =
@@ -6298,6 +6322,18 @@ export const hubReassignTrip = hubAdminOnCall(async (request) => {
       );
     }
     tripSnapshotData = data;
+    const prevDriverId = String(data.driverId ?? data.driver?.driverId ?? "").trim();
+    if (prevDriverId) {
+      tx.set(
+        db().collection("driver_status").doc(prevDriverId),
+        {
+          activeTripId: null,
+          activeTripStatus: null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
     tx.update(ref, {
       status: "WAITING_FOR_ACCEPTANCE",
       pingDriverId: driverIds[0],

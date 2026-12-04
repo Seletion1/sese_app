@@ -36,20 +36,35 @@ import { guardedOnCall } from "./accountGuard";
 
 const db = () => admin.firestore();
 
-/** All driver ids the given trip document involved (assigned ∪ attempted). */
+/** All driver ids the given trip document involved (assigned ∪ attempted),
+ * strictly excluding the trip's customer/booker and linked customer participants
+ * so customer-side bookings NEVER leak into Driver Trips History. */
 function collectDriverIds(data: Record<string, unknown> | undefined): string[] {
   if (!data) return [];
-  const ids = new Set<string>();
+  const customerId = typeof data.customerId === "string" ? data.customerId.trim() : "";
+  const participantSet = new Set<string>();
+  if (customerId) participantSet.add(customerId);
+  if (Array.isArray(data.participantUids)) {
+    for (const p of data.participantUids) {
+      const v = String(p ?? "").trim();
+      if (v) participantSet.add(v);
+    }
+  }
 
+  const ids = new Set<string>();
   const nested = (data.driver as Record<string, unknown> | undefined)?.driverId;
-  if (typeof nested === "string" && nested.trim()) ids.add(nested.trim());
-  if (typeof data.driverId === "string" && data.driverId.trim()) ids.add(data.driverId.trim());
+  if (typeof nested === "string" && nested.trim() && !participantSet.has(nested.trim())) {
+    ids.add(nested.trim());
+  }
+  if (typeof data.driverId === "string" && data.driverId.trim() && !participantSet.has(data.driverId.trim())) {
+    ids.add(data.driverId.trim());
+  }
 
   const attempted = data.attemptedDriverIds;
   if (Array.isArray(attempted)) {
     for (const d of attempted) {
       const v = String(d ?? "").trim();
-      if (v) ids.add(v);
+      if (v && !participantSet.has(v)) ids.add(v);
     }
   }
   return [...ids];
@@ -89,12 +104,34 @@ export const onTripWrittenForDriverHistory = onDocumentWritten(
     const ids = collectDriverIds(after);
     if (ids.length === 0) return;
     const assigned = collectAssignedDriverIds(after);
-    const isTripCompleted = String(after.status ?? "").toUpperCase() === "COMPLETED";
+    const upperStatus = String(after.status ?? "").toUpperCase();
+    const isTripCompleted = upperStatus === "COMPLETED";
+    const isOpenSearchingStatus =
+      upperStatus === "SEARCHING_DRIVER" ||
+      upperStatus === "SEARCHING" ||
+      upperStatus === "WAITING_FOR_ACCEPTANCE" ||
+      upperStatus === "WAITING_ACCEPTANCE" ||
+      upperStatus === "DRIVER_PINGED" ||
+      upperStatus === "MARKETPLACE_OPEN" ||
+      upperStatus === "MARKETPLACE_LIST" ||
+      upperStatus === "BIDDING" ||
+      upperStatus === "PENDING_PAYMENT" ||
+      upperStatus === "NEEDS_CUSTOMER_ACTION";
 
     const batch = db().batch();
+    let writeCount = 0;
     for (const uid of ids) {
       const isAssigned = assigned.has(uid);
       const ref = db().collection("drivers").doc(uid).collection(HISTORY_COLLECTION).doc(tripId);
+
+      // Never mirror still-open/searching unassigned trips into Driver Trips
+      // History — a driver who was merely pinged must not see "Searching for Driver"
+      // orders polluting their Driver Trips History.
+      if (!isAssigned && isOpenSearchingStatus) {
+        batch.delete(ref);
+        writeCount++;
+        continue;
+      }
 
       const mirrorData: Record<string, unknown> = {
         ...after,
@@ -126,8 +163,11 @@ export const onTripWrittenForDriverHistory = onDocumentWritten(
       }
 
       batch.set(ref, mirrorData);
+      writeCount++;
     }
-    await batch.commit();
+    if (writeCount > 0) {
+      await batch.commit();
+    }
   }
 );
 

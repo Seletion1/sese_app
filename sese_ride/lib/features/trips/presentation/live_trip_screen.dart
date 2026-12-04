@@ -1729,6 +1729,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
             repository: widget.repository,
             nearbyDriversCount: _nearbyDrivers.length,
             stageRadius: _activeStageRadiusKm,
+            isLinkedParticipant: widget.isLinkedParticipant,
             onCancel: widget.isLinkedParticipant
                 ? () {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -1903,6 +1904,7 @@ class _LiveTripSearchingSheet extends StatefulWidget {
   final int nearbyDriversCount;
   final double stageRadius;
   final VoidCallback onCancel;
+  final bool isLinkedParticipant;
   final DispatchTuning dispatchTuning;
   final MapInteractionController? interactionController;
 
@@ -1912,6 +1914,7 @@ class _LiveTripSearchingSheet extends StatefulWidget {
     required this.nearbyDriversCount,
     required this.stageRadius,
     required this.onCancel,
+    this.isLinkedParticipant = false,
     this.dispatchTuning = const DispatchTuning(),
     this.interactionController,
   });
@@ -2233,22 +2236,36 @@ class _LiveTripSearchingSheetState extends State<_LiveTripSearchingSheet> {
               ),
               const SizedBox(height: 6),
               Center(
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: cs.error,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 8),
-                  ),
-                  onPressed: widget.onCancel,
-                  child: const Text(
-                    'Cancel trip',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      decoration: TextDecoration.underline,
-                    ),
-                  ),
-                ),
+                child: widget.isLinkedParticipant
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        child: Text(
+                          'Incoming delivery booked by ${widget.trip.customerName.isNotEmpty ? widget.trip.customerName : 'the sender'} • Only the booker can cancel.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade600,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      )
+                    : TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: cs.error,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
+                        ),
+                        onPressed: widget.onCancel,
+                        child: const Text(
+                          'Cancel trip',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
               ),
               const SizedBox(height: 16),
             ],

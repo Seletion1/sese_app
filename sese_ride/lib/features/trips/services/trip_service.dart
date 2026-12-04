@@ -322,15 +322,32 @@ class FirestoreTripRepository implements TripRepository {
           try {
             final trip = ActiveTrip.fromMap(doc.id, doc.data());
 
-            // 1. Customer-booked trips created by this user MUST NOT leak
-            // into driver history.
-            if (trip.customerId == userId) continue;
+            // 1. Strict role isolation: customer-booked trips and linked
+            // customer-side deliveries MUST NEVER leak into Driver Trips History.
+            if (trip.customerId == userId ||
+                trip.participantUids.contains(userId)) {
+              continue;
+            }
 
             // 2. Completed trips must be fulfilled by this driver, not another.
             final isAssignedDriver =
                 trip.driver?.driverId == userId || trip.driverId == userId;
 
             if (trip.status == TripStatus.completed && !isAssignedDriver) {
+              continue;
+            }
+
+            // 3. Open/searching unassigned orders (e.g. a driver who was merely
+            // pinged or viewed the pool) must NEVER appear as "Searching for Driver"
+            // inside Driver Trips History.
+            final isOpenSearching =
+                trip.status == TripStatus.searchingDriver ||
+                trip.status == TripStatus.waitingForAcceptance ||
+                trip.status == TripStatus.marketplaceOpen ||
+                trip.status == TripStatus.bidding ||
+                trip.status == TripStatus.pendingPayment ||
+                trip.status == TripStatus.needsCustomerAction;
+            if (isOpenSearching && !isAssignedDriver) {
               continue;
             }
 
