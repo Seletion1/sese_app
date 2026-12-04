@@ -208,6 +208,15 @@ class PermissionOnboardingService {
       return PermissionStatus.denied;
     }
     try {
+      if (item.id == 'foreground_location_service') {
+        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        final locStatus = await Permission.locationWhenInUse.status;
+        final notifStatus = await Permission.notification.status;
+        return _combineStatuses(locStatus, notifStatus);
+      }
+
       if (item.id == 'background_popups') {
         if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
           return PermissionStatus.granted;
@@ -312,6 +321,27 @@ class PermissionOnboardingService {
       return PermissionStatus.granted;
     }
     try {
+      if (item.id == 'foreground_location_service') {
+        if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        var locStatus = await Permission.locationWhenInUse.status;
+        if (!isGrantedStatus(locStatus) && !locStatus.isPermanentlyDenied) {
+          locStatus = await Permission.locationWhenInUse.request();
+          unawaited(refreshLocationStatus());
+        }
+        var notifStatus = await Permission.notification.status;
+        if (!isGrantedStatus(notifStatus) && !notifStatus.isPermanentlyDenied) {
+          await PushNotificationService.requestNotificationPermission();
+          notifStatus = await Permission.notification.status;
+          if (!isGrantedStatus(notifStatus) &&
+              !notifStatus.isPermanentlyDenied) {
+            notifStatus = await Permission.notification.request();
+          }
+        }
+        return _combineStatuses(locStatus, notifStatus);
+      }
+
       if (item.id == 'background_popups') {
         if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
           return PermissionStatus.granted;

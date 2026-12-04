@@ -44,11 +44,12 @@ void main() {
       expect(customerBundle[4].isMandatory, isFalse);
     });
 
-    test('bundleForDriver includes Precise & Background Location, Notifications, Camera, Microphone, Overlay, and Background Pop-ups', () {
+    test('bundleForDriver includes Precise & Background Location, Foreground Location Service, Notifications, Camera, Microphone, Overlay, and Background Pop-ups', () {
       final driverBundle = PermissionItem.bundleForDriver();
       expect(driverBundle.map((e) => e.id).toList(), [
         'precise_location',
         'background_location',
+        'foreground_location_service',
         'notifications',
         'photos_storage',
         'microphone',
@@ -60,20 +61,22 @@ void main() {
       expect(driverBundle[1].title, 'Background Location');
       expect(driverBundle[1].kind, PermissionKind.backgroundLocation);
       expect(driverBundle[1].isMandatory, isFalse);
-      expect(driverBundle[2].title, 'Notifications');
-      expect(driverBundle[3].title, 'Camera & Documents');
-      expect(driverBundle[4].title, 'Microphone (Calls & Voice)');
-      expect(driverBundle[5].title, 'Display Over Other Apps');
-      expect(driverBundle[5].kind, PermissionKind.systemSettings);
-      expect(driverBundle[5].isMandatory, isTrue);
-      expect(driverBundle[6].title, 'Background Pop-ups');
+      expect(driverBundle[2].title, 'Foreground Location Service');
+      expect(driverBundle[2].isMandatory, isTrue);
+      expect(driverBundle[3].title, 'Notifications');
+      expect(driverBundle[4].title, 'Camera & Documents');
+      expect(driverBundle[5].title, 'Microphone (Calls & Voice)');
+      expect(driverBundle[6].title, 'Display Over Other Apps');
       expect(driverBundle[6].kind, PermissionKind.systemSettings);
-      expect(driverBundle[6].isMandatory, isFalse);
+      expect(driverBundle[6].isMandatory, isTrue);
+      expect(driverBundle[7].title, 'Background Pop-ups & Full-Screen Alerts');
+      expect(driverBundle[7].kind, PermissionKind.systemSettings);
+      expect(driverBundle[7].isMandatory, isFalse);
     });
 
     test('bundleForRole routes correct bundle for UserRole', () {
       expect(PermissionItem.bundleForRole(UserRole.customer).length, 5);
-      expect(PermissionItem.bundleForRole(UserRole.driver).length, 7);
+      expect(PermissionItem.bundleForRole(UserRole.driver).length, 8);
     });
   });
 

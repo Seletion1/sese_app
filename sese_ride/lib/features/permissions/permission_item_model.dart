@@ -132,6 +132,19 @@ class PermissionItem {
         isMandatory: false,
         kind: PermissionKind.backgroundLocation,
       ),
+      if (_isAndroidPlatform)
+        const PermissionItem(
+          id: 'foreground_location_service',
+          title: 'Foreground Location Service',
+          description:
+              'Runs a visible "SeSe Driver Online / Active Trip" notification while you are online or on a trip so customers and dispatch receive live GPS updates even when using Google Maps or Waze.',
+          limitedFeatureNote:
+              'Persistent online tracking notification and uninterrupted live GPS updates during trips.',
+          icon: Icons.navigation_rounded,
+          permission: Permission.locationWhenInUse,
+          isMandatory: true,
+          kind: PermissionKind.runtime,
+        ),
       const PermissionItem(
         id: 'notifications',
         title: 'Notifications',
@@ -180,11 +193,11 @@ class PermissionItem {
         ),
         PermissionItem(
           id: 'background_popups',
-          title: 'Background Pop-ups',
+          title: 'Background Pop-ups & Full-Screen Alerts',
           description:
-              'Allows urgent incoming ride and delivery alerts to pop up from the background or wake the lock screen on devices with separate pop-up controls.',
+              'Allows incoming in-app voice calls and urgent ride or delivery alerts to pop up from the background or wake the lock screen.',
           limitedFeatureNote:
-              'Waking the screen and launching incoming order cards from the background.',
+              'Waking the screen for incoming voice calls and urgent ride or delivery cards.',
           icon: Icons.open_in_new_rounded,
           permission: Permission.systemAlertWindow,
           isMandatory: false,

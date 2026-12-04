@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -30,6 +31,8 @@ class MainActivity : FlutterActivity() {
         captureWakeIntent(intent)
         captureCallIntent(intent)
         super.onCreate(savedInstanceState)
+        // Android 15+ edge-to-edge backward compatibility for Google Play SDK 35 compliance
+        WindowCompat.setDecorFitsSystemWindows(window, false)
     }
 
     private fun warmUpMapsRenderer() {
