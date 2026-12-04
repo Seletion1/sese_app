@@ -231,8 +231,8 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
         SeseUniversalMap.debugTileProviderOverride != null;
     if (driverId.isNotEmpty && !inTest) {
       final hasBal = await PaymentService().hasSufficientDriverBalance(driverId);
+      if (!mounted) return;
       if (!hasBal) {
-        if (!mounted) return;
         await showLowBalanceAcceptancePrompt(
           context,
           driverId: driverId,
@@ -241,6 +241,7 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
         return;
       }
     }
+    if (!mounted) return;
 
     _expiryHandled = true;
     setState(() {
@@ -355,7 +356,13 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
     return StreamBuilder<ActiveTrip?>(
       stream: _tripStream(),
       builder: (context, snap) {
-        if (snap.hasData) {
+        if (snap.hasError) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _dismissOnCancellationOrUnavailable(
+              'This trip is no longer available.',
+            );
+          });
+        } else if (snap.hasData) {
           final liveTrip = snap.data;
           final isUnavailable = liveTrip == null ||
               liveTrip.status == TripStatus.cancelled ||

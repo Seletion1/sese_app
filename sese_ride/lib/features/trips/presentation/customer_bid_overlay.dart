@@ -152,12 +152,22 @@ class _CustomerBidOverlayState extends State<CustomerBidOverlay> {
 
     bool hasNewIncomingBid = false;
     for (final bid in pending) {
-      final alreadyPresent =
-          _pendingBids.any((p) => p.bid.bidId == bid.bidId);
-      if (!alreadyPresent) {
+      final existingIdx =
+          _pendingBids.indexWhere((p) => p.bid.bidId == bid.bidId);
+      if (existingIdx < 0) {
         hasNewIncomingBid = true;
         _pendingBids.add(_TripBidPair(tripId: tripId, bid: bid));
         _armExpiryTimer(bid);
+      } else {
+        // Driver updated / re-submitted their bid on the same trip: refresh
+        // fare & expiry timer so the customer immediately sees the new offer.
+        final prev = _pendingBids[existingIdx].bid;
+        if (prev.offeredFare != bid.offeredFare ||
+            prev.expiresAt != bid.expiresAt ||
+            prev.etaMinutes != bid.etaMinutes) {
+          _pendingBids[existingIdx] = _TripBidPair(tripId: tripId, bid: bid);
+          _armExpiryTimer(bid);
+        }
       }
     }
 
@@ -168,11 +178,16 @@ class _CustomerBidOverlayState extends State<CustomerBidOverlay> {
       } catch (_) {}
     }
 
-    // Sort: soonest-expiring first so the most urgent offer is shown at the top.
+    // Deterministic sort: soonest-expiring first (null last), then lowest fare,
+    // then bidId tie-breaker so rapid concurrent bids never jump or flicker.
     _pendingBids.sort((a, b) {
-      final aMs = a.bid.expiresAt?.millisecondsSinceEpoch ?? 0;
-      final bMs = b.bid.expiresAt?.millisecondsSinceEpoch ?? 0;
-      return aMs.compareTo(bMs);
+      final aMs = a.bid.expiresAt?.millisecondsSinceEpoch ?? 0x7FFFFFFFFFFFFFFF;
+      final bMs = b.bid.expiresAt?.millisecondsSinceEpoch ?? 0x7FFFFFFFFFFFFFFF;
+      final expCmp = aMs.compareTo(bMs);
+      if (expCmp != 0) return expCmp;
+      final fareCmp = a.bid.offeredFare.compareTo(b.bid.offeredFare);
+      if (fareCmp != 0) return fareCmp;
+      return a.bid.bidId.compareTo(b.bid.bidId);
     });
 
     setState(() {});
@@ -307,17 +322,57 @@ class _CustomerBidOverlayState extends State<CustomerBidOverlay> {
                   constraints: BoxConstraints(
                     maxHeight: MediaQuery.sizeOf(context).height * 0.45,
                   ),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: _pendingBids.length,
-                    itemBuilder: (context, i) => _BidBannerCard(
-                      key: ValueKey('bid_banner_${_pendingBids[i].bid.bidId}'),
-                      pair: _pendingBids[i],
-                      isBusy: _actionBusy,
-                      onAccept: () => _acceptBid(_pendingBids[i]),
-                      onReject: () => _rejectBid(_pendingBids[i]),
-                    ),
+                  child: Builder(
+                    builder: (context) {
+                      const maxVisible = 5;
+                      final visibleBids = _pendingBids.length > maxVisible
+                          ? _pendingBids.sublist(0, maxVisible)
+                          : _pendingBids;
+                      final hiddenCount =
+                          _pendingBids.length - visibleBids.length;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              padding: EdgeInsets.zero,
+                              itemCount: visibleBids.length,
+                              itemBuilder: (context, i) {
+                                final pair = visibleBids[i];
+                                return _BidBannerCard(
+                                  key: ValueKey('bid_banner_${pair.bid.bidId}'),
+                                  pair: pair,
+                                  isBusy: _actionBusy,
+                                  onAccept: () => _acceptBid(pair),
+                                  onReject: () => _rejectBid(pair),
+                                );
+                              },
+                            ),
+                          ),
+                          if (hiddenCount > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.black87,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '+$hiddenCount more driver offer${hiddenCount == 1 ? '' : 's'} queued',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

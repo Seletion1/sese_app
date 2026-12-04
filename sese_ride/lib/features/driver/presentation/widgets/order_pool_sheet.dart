@@ -305,7 +305,13 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
                 t, widget.driverPosition))
             .where((t) => !OrderPoolSession.isDismissed(t.tripId, t))
             .where((t) => _matchesActiveVehicleCategory(t))
-            .toList();
+            .toList()
+          ..sort((a, b) {
+            final aMs = a.createdAt?.millisecondsSinceEpoch ?? 0;
+            final bMs = b.createdAt?.millisecondsSinceEpoch ?? 0;
+            final cmp = bMs.compareTo(aMs);
+            return cmp != 0 ? cmp : a.tripId.compareTo(b.tripId);
+          });
 
         final bool isEmpty = trips.isEmpty;
         return DraggableScrollableSheet(
@@ -777,7 +783,10 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
     }
   }
 
+  BidModel? _activeCountdownBid;
+
   void _syncBidCountdown(BidModel? bid) {
+    _activeCountdownBid = bid;
     if (bid != null) {
       final isNewBid = _lastTrackedBidId != bid.bidId;
       if (isNewBid) {
@@ -829,7 +838,10 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
             t.cancel();
             return;
           }
-          if (bid.isExpired) {
+          final current = _activeCountdownBid;
+          if (current == null ||
+              current.status != BidStatus.pending ||
+              current.isExpired) {
             t.cancel();
           }
           setState(() {});
@@ -939,8 +951,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         SeseUniversalMap.debugTileProviderOverride != null;
     if (driverId.isNotEmpty && !inTest) {
       final hasBal = await PaymentService().hasSufficientDriverBalance(driverId);
+      if (!mounted) return;
       if (!hasBal) {
-        if (!mounted) return;
         await showLowBalanceAcceptancePrompt(
           context,
           driverId: driverId,
@@ -948,6 +960,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         return;
       }
     }
+    if (!mounted) return;
     setState(() {
       _selectedSuggestionPct = pct;
       _isCustomBidActive = false;
@@ -963,8 +976,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
           SeseUniversalMap.debugTileProviderOverride != null;
       if (driverId.isNotEmpty && !inTest) {
         final hasBal = await PaymentService().hasSufficientDriverBalance(driverId);
+        if (!mounted) return;
         if (!hasBal) {
-          if (!mounted) return;
           await showLowBalanceAcceptancePrompt(
             context,
             driverId: driverId,
@@ -973,6 +986,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         }
       }
     }
+    if (!mounted) return;
     setState(() {
       _isCustomBidActive = !_isCustomBidActive;
       if (_isCustomBidActive) {
@@ -1019,8 +1033,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         SeseUniversalMap.debugTileProviderOverride != null;
     if (driverId.isNotEmpty && !inTest) {
       final hasBal = await PaymentService().hasSufficientDriverBalance(driverId);
+      if (!mounted) return;
       if (!hasBal) {
-        if (!mounted) return;
         await showLowBalanceAcceptancePrompt(
           context,
           driverId: driverId,
@@ -1028,11 +1042,13 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         return;
       }
     }
+    if (!mounted) return;
 
     setState(() => _accepting = true);
     try {
       await widget.streakService.acceptTrip(widget.trip.tripId);
       if (!mounted) return;
+      _hasPoppedOnAccept = true;
       widget.onAccepted(widget.trip.tripId);
     } on DriverStreakException catch (e) {
       if (!mounted) return;
@@ -1040,7 +1056,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
           e.userMessage.toLowerCase().contains('top up')) {
         await showLowBalanceAcceptancePrompt(
           context,
-          driverId: widget.streakService.driverId ?? '',
+          driverId: driverId,
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1087,8 +1103,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         SeseUniversalMap.debugTileProviderOverride != null;
     if (driverId.isNotEmpty && !inTest) {
       final hasBal = await PaymentService().hasSufficientDriverBalance(driverId);
+      if (!mounted) return;
       if (!hasBal) {
-        if (!mounted) return;
         await showLowBalanceAcceptancePrompt(
           context,
           driverId: driverId,
@@ -1096,6 +1112,7 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         return;
       }
     }
+    if (!mounted) return;
 
     setState(() => _submittingBid = true);
     try {
@@ -1220,15 +1237,25 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
               });
             }
 
-            final bool isClaimedByAnotherDriver = driverId.isNotEmpty &&
-                trip.driverId.isNotEmpty &&
-                trip.driverId != driverId &&
-                trip.status != TripStatus.marketplaceOpen &&
-                trip.status != TripStatus.bidding &&
-                trip.status != TripStatus.searchingDriver;
-            final bool isTripExpired = trip.status == TripStatus.returnedToCustomer ||
-                trip.status == TripStatus.expired;
-            final bool isTripCancelled = trip.status == TripStatus.cancelled || isTripExpired;
+            // If Firestore revokes read permission on _tripStream while the
+            // detail sheet is open, another driver just claimed the pool order.
+            final bool streamAccessLost = snap.hasError;
+            final bool isClaimedByAnotherDriver = streamAccessLost ||
+                (driverId.isNotEmpty &&
+                    trip.driverId.isNotEmpty &&
+                    trip.driverId != driverId &&
+                    trip.status != TripStatus.marketplaceOpen &&
+                    trip.status != TripStatus.bidding &&
+                    trip.status != TripStatus.searchingDriver);
+            final bool isTripExpired =
+                trip.status == TripStatus.returnedToCustomer ||
+                trip.status == TripStatus.expired ||
+                trip.status == TripStatus.needsCustomerAction ||
+                trip.status == TripStatus.completed;
+            final bool isTripCancelled =
+                trip.status == TripStatus.cancelled ||
+                trip.status == TripStatus.cancelledWaitingCashSettlement ||
+                isTripExpired;
 
             return PopScope(
               canPop: !isBidPending ||
@@ -1669,8 +1696,11 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                     ],
 
                                     // ── Counter-Offer Suggestion Pills + Edit Pen Icon ──
-                                    // Rendered ONLY when customer enabled bidding for this trip
-                                    if (widget.trip.allowBidding) ...[
+                                    // Rendered ONLY when customer enabled bidding and order is still open
+                                    if (widget.trip.allowBidding &&
+                                        !isClaimedByAnotherDriver &&
+                                        !isTripCancelled &&
+                                        !isAccepted) ...[
                                       Row(
                                         children: [
                                           // Edit pen icon neatly in front of suggestion options

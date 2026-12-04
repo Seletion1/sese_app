@@ -122,11 +122,14 @@ async function getDispatchTuning(): Promise<DispatchTuning> {
     if (tuningCache && Date.now() - tuningCache.at < 60 * 1000) {
       return tuningCache.value;
     }
-    const snap = await db()
-      .collection("system_settings")
-      .doc("dispatch")
-      .get();
+    const [snap, globalSnap] = await Promise.all([
+      db().collection("system_settings").doc("dispatch").get(),
+      db().collection("system_configs").doc("global_default").get().catch(() => null),
+    ]);
     const d = snap.exists ? snap.data()! : {};
+    const dailyStreak = (globalSnap?.exists
+      ? (globalSnap.data()?.dailyStreakConfig as Record<string, unknown> | undefined)
+      : undefined) ?? {};
     const num = (v: unknown, fb: number, min: number, max: number) =>
       typeof v === "number" && Number.isFinite(v)
         ? Math.min(max, Math.max(min, v))
@@ -138,7 +141,7 @@ async function getDispatchTuning(): Promise<DispatchTuning> {
       50
     );
     const bidCountdownSec = Math.round(
-      num(d.bidCountdownSec ?? d.bidCountdownSeconds, 60, 15, 180)
+      num(d.bidCountdownSec ?? d.bidCountdownSeconds, 60, 5, 180)
     );
     const tier1Radius = Math.min(
       num(d.tier1RadiusKm ?? d.searchRadiusKm, DEFAULT_TIER1_RADIUS_KM, 0.5, 50),
@@ -155,10 +158,27 @@ async function getDispatchTuning(): Promise<DispatchTuning> {
     const maxDistanceToDropoffKm = num(d.maxDistanceToDropoffKm, 2.0, 0.1, 10.0);
     const maxRemainingTimeMinutes = Math.round(num(d.maxRemainingTimeMinutes, 10, 1, 60));
     const maxSequentialDrivers = Math.round(num(d.maxSequentialDrivers ?? d.sequentialAttemptsBeforePool, 1, 1, 10));
-    const enableCancellationLock = typeof d.enableCancellationLock === "boolean" ? d.enableCancellationLock : true;
-    const enableWaitingTimeBilling = typeof d.enableWaitingTimeBilling === "boolean" ? d.enableWaitingTimeBilling : true;
-    const freeWaitingMinutes = Math.round(num(d.freeWaitingMinutes, 10, 0, 60));
-    const waitingRatePerMinute = num(d.waitingRatePerMinute, 20, 0, 500);
+    const enableCancellationLock =
+      typeof d.enableCancellationLock === "boolean"
+        ? d.enableCancellationLock
+        : typeof dailyStreak["enableCancellationLock"] === "boolean"
+          ? (dailyStreak["enableCancellationLock"] as boolean)
+          : true;
+    const enableWaitingTimeBilling =
+      typeof d.enableWaitingTimeBilling === "boolean"
+        ? d.enableWaitingTimeBilling
+        : typeof dailyStreak["enableWaitingTimeBilling"] === "boolean"
+          ? (dailyStreak["enableWaitingTimeBilling"] as boolean)
+          : true;
+    const freeWaitingMinutes = Math.round(
+      num(d.freeWaitingMinutes ?? dailyStreak["freeWaitingMinutes"], 10, 0, 60)
+    );
+    const waitingRatePerMinute = num(
+      d.waitingRatePerMinute ?? dailyStreak["waitingRatePerMinute"],
+      20,
+      0,
+      500
+    );
 
     const value: DispatchTuning = {
       dispatchRadiusKm: tier3Radius,
@@ -2502,6 +2522,24 @@ export const acceptTrip = guardedOnCall(async (request) => {
           "This session is no longer active. You went online on another device."
         );
       }
+      // Cross-trip double-booking guard: prevent assigning the same driver to
+      // two concurrent active trips simultaneously.
+      const existingActiveTripId = String(sData.activeTripId ?? "").trim();
+      const existingActiveStatus = String(sData.activeTripStatus ?? "").toUpperCase();
+      if (
+        existingActiveTripId &&
+        existingActiveTripId !== tripId &&
+        (existingActiveStatus === "DRIVER_ACCEPTED" ||
+          existingActiveStatus === "DRIVER_ARRIVING" ||
+          existingActiveStatus === "DRIVER_ARRIVED" ||
+          existingActiveStatus === "IN_PROGRESS" ||
+          existingActiveStatus === "PENDING_CUSTOMER_APPROVAL")
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "You already have an active trip in progress. Complete it before accepting another order."
+        );
+      }
     }
 
     // Low balance guard: Drivers with balance below minWalletBalanceToOnline (< 1.00) cannot accept trips.
@@ -3128,20 +3166,21 @@ export const advanceTripStatus = guardedOnCall(async (request) => {
       update["dropoffApprovalReason"] = reason;
     }
     // Keep driver_status/{driverId}.activeTripStatus & activeTripId synchronized
-    // throughout DRIVER_ARRIVING / DRIVER_ARRIVED / IN_PROGRESS so customer live
-    // tracking rules stay authorized across the entire active trip lifecycle.
+    // throughout DRIVER_ARRIVING / DRIVER_ARRIVED / IN_PROGRESS, and clear them
+    // immediately on COMPLETED so the driver is free for their next trip.
     if (driverId) {
       const driverStatusRef = db().collection("driver_status").doc(driverId);
       tx.set(
         driverStatusRef,
         {
-          activeTripId: String(tripId),
-          activeTripStatus: String(status),
+          activeTripId: status === "COMPLETED" ? null : String(tripId),
+          activeTripStatus: status === "COMPLETED" ? null : String(status),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
-    } else if (status === "COMPLETED") {
+    }
+    if (status === "COMPLETED") {
       update["completedAt"] = admin.firestore.FieldValue.serverTimestamp();
       update["cancellationSource"] = null;
       update["cancellationReason"] = null;
@@ -3710,6 +3749,24 @@ export const cancelTrip = guardedOnCall(async (request) => {
       console.warn(`cancelTrip: stale bid cleanup failed for ${tripId}: ${e}`);
     }
 
+    // Clear the cancelling driver's activeTripId so they are immediately free
+    // to accept another order (or re-pick this order from the pool).
+    try {
+      await db()
+        .collection("driver_status")
+        .doc(callerId)
+        .set(
+          {
+            activeTripId: null,
+            activeTripStatus: null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+    } catch (e) {
+      console.warn(`cancelTrip: driver_status clear failed for ${callerId}: ${e}`);
+    }
+
     // Reset every assignment-scoped field so the re-opened trip behaves
     // exactly like a fresh open order for the same or a new driver.
     const assignmentReset: Record<string, unknown> = {
@@ -4146,35 +4203,65 @@ export const submitBid = guardedOnCall(async (request) => {
   const snapshot = await driverSnapshot(driverId);
   const bidRef = tripRef.collection("bids").doc(driverId);
 
-  await bidRef.set({
-    bidId: driverId,
-    tripId,
-    driverId,
-    customerId: String(tripData.customerId ?? ""),
-    driverName: snapshot.fullName,
-    photoUrl: snapshot.photoUrl,
-    rating: snapshot.rating,
-    phone: snapshot.phone,
-    vehicleModel: snapshot.vehicleModel,
-    vehicleColor: snapshot.vehicleColor,
-    plateNumber: snapshot.plateNumber,
-    offeredFare: roundedOfferedFare,
-    etaMinutes: typeof etaMinutes === "number" ? etaMinutes : 5,
-    status: "pending",
-    bidCountdownSeconds: tuning.bidCountdownSec,
-    expiresAt,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  });
+  // Atomic transaction: re-verify trip is still open & unassigned so a late
+  // submitBid can NEVER overwrite DRIVER_ACCEPTED / CANCELLED back to "bidding"
+  // or clobber an already accepted bid. Only update trips/{tripId} when status
+  // or hasActiveBids actually needs to change, eliminating write contention
+  // when 10+ drivers bid simultaneously.
+  await db().runTransaction(async (tx) => {
+    const liveTripSnap = await tx.get(tripRef);
+    if (!liveTripSnap.exists) {
+      throw new HttpsError("not-found", "Trip not found.");
+    }
+    const liveTrip = liveTripSnap.data()!;
+    if (liveTrip.driver?.driverId || liveTrip.driverId) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This trip has already been claimed by another driver."
+      );
+    }
+    const liveStatus = String(liveTrip.status ?? "").trim().toUpperCase();
+    if (!allowedStatuses.includes(liveStatus)) {
+      throw new HttpsError(
+        "failed-precondition",
+        `This trip is no longer open for bidding (status: ${liveTrip.status}).`
+      );
+    }
 
-  const isMarketplace =
-    currentStatus === "MARKETPLACE_OPEN" ||
-    currentStatus === "MARKETPLACE_LIST";
-  await tripRef.update({
-    hasActiveBids: true,
-    status: isMarketplace ? tripData.status : "bidding",
-    lastBidAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    tx.set(bidRef, {
+      bidId: driverId,
+      tripId,
+      driverId,
+      customerId: String(liveTrip.customerId ?? ""),
+      driverName: snapshot.fullName,
+      photoUrl: snapshot.photoUrl,
+      rating: snapshot.rating,
+      phone: snapshot.phone,
+      vehicleModel: snapshot.vehicleModel,
+      vehicleColor: snapshot.vehicleColor,
+      plateNumber: snapshot.plateNumber,
+      offeredFare: roundedOfferedFare,
+      etaMinutes: typeof etaMinutes === "number" ? etaMinutes : 5,
+      status: "pending",
+      bidCountdownSeconds: tuning.bidCountdownSec,
+      expiresAt,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    const isLiveMarketplace =
+      liveStatus === "MARKETPLACE_OPEN" ||
+      liveStatus === "MARKETPLACE_LIST";
+    const needsStatusFlip = !isLiveMarketplace && liveStatus !== "BIDDING";
+    const needsFlagFlip = liveTrip.hasActiveBids !== true;
+    if (needsStatusFlip || needsFlagFlip) {
+      tx.update(tripRef, {
+        hasActiveBids: true,
+        ...(needsStatusFlip ? { status: "bidding" } : {}),
+        lastBidAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
   });
 
   const vehicleDetails = [snapshot.vehicleColor, snapshot.vehicleModel]
@@ -4225,31 +4312,45 @@ export const rejectBid = guardedOnCall(async (request) => {
   }
 
   const tripRef = db().collection("trips").doc(String(tripId));
-  const tripSnap = await tripRef.get();
-  if (!tripSnap.exists) {
-    throw new HttpsError("not-found", "Trip not found.");
-  }
-  const tripData = tripSnap.data()!;
-  const orderCustomerId = String(
-    tripData.customerId ??
-      tripData.userId ??
-      (tripData.customer && typeof tripData.customer === "object"
-        ? tripData.customer.uid
-        : "") ??
-      ""
-  );
-  if (orderCustomerId !== customerId) {
-    throw new HttpsError(
-      "permission-denied",
-      "Only the requesting customer can reject bids."
-    );
-  }
-
   const bidRef = tripRef.collection("bids").doc(String(driverId));
-  await bidRef.update({
-    status: "rejected",
-    rejectedAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+
+  // Atomic transaction prevents rejecting a bid that was concurrently accepted.
+  await db().runTransaction(async (tx) => {
+    const tripSnap = await tx.get(tripRef);
+    if (!tripSnap.exists) {
+      throw new HttpsError("not-found", "Trip not found.");
+    }
+    const tripData = tripSnap.data()!;
+    const orderCustomerId = String(
+      tripData.customerId ??
+        tripData.userId ??
+        (tripData.customer && typeof tripData.customer === "object"
+          ? tripData.customer.uid
+          : "") ??
+        ""
+    );
+    if (orderCustomerId !== customerId) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the requesting customer can reject bids."
+      );
+    }
+    if (tripData.driver?.driverId || tripData.driverId) {
+      throw new HttpsError(
+        "failed-precondition",
+        "A driver has already been assigned to this trip."
+      );
+    }
+    const bidSnap = await tx.get(bidRef);
+    if (!bidSnap.exists) return;
+    if (String(bidSnap.data()?.status ?? "") !== "pending") {
+      return;
+    }
+    tx.update(bidRef, {
+      status: "rejected",
+      rejectedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
   });
 
   return { ok: true };
@@ -4327,13 +4428,16 @@ export const acceptBid = guardedOnCall(async (request) => {
 
     const allowedBiddingStatuses = [
       "SEARCHING_DRIVER",
+      "SEARCHING",
       "WAITING_FOR_ACCEPTANCE",
+      "WAITING_ACCEPTANCE",
+      "DRIVER_PINGED",
       "MARKETPLACE_OPEN",
       "MARKETPLACE_LIST",
-      "needs_customer_action",
-      "bidding",
+      "NEEDS_CUSTOMER_ACTION",
+      "BIDDING",
     ];
-    if (!allowedBiddingStatuses.includes(String(tripData.status))) {
+    if (!allowedBiddingStatuses.includes(String(tripData.status ?? "").trim().toUpperCase())) {
       throw new HttpsError(
         "failed-precondition",
         `This trip is no longer open for bidding (current status: ${tripData.status}).`
@@ -4390,7 +4494,32 @@ export const acceptBid = guardedOnCall(async (request) => {
     );
 
     const driverSnap = await tx.get(db().collection("drivers").doc(driverId));
+    const driverStatusSnap = await tx.get(db().collection("driver_status").doc(driverId));
+    const dsData = driverStatusSnap.exists ? (driverStatusSnap.data() ?? {}) : {};
     const d = driverSnap.exists ? driverSnap.data()! : {};
+    if (d.isOnline === false || dsData.isOnline === false) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This driver is no longer online. Please choose another offer."
+      );
+    }
+    const existingDriverTripId = String(dsData.activeTripId ?? "").trim();
+    const existingDriverTripStatus = String(dsData.activeTripStatus ?? "").toUpperCase();
+    if (
+      existingDriverTripId &&
+      existingDriverTripId !== String(tripId) &&
+      (existingDriverTripStatus === "DRIVER_ACCEPTED" ||
+        existingDriverTripStatus === "DRIVER_ARRIVING" ||
+        existingDriverTripStatus === "DRIVER_ARRIVED" ||
+        existingDriverTripStatus === "IN_PROGRESS" ||
+        existingDriverTripStatus === "PENDING_CUSTOMER_APPROVAL")
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This driver has already accepted another trip. Please choose another offer."
+      );
+    }
+
     const resolvedDriverPhoto =
       extractPhotoUrlFromRecord(bidData) ||
       extractPhotoUrlFromRecord(d) ||
@@ -4406,10 +4535,19 @@ export const acceptBid = guardedOnCall(async (request) => {
       vehicleColor: String(bidData.vehicleColor || ""),
     };
 
-    // Calculate cashToCollect based on the newly accepted offered fare and existing wallet escrow hold
+    // Recompute canonical fare & collectible breakdown so commission settlement
+    // and any rolled-in customer debt use the accepted bid fare consistently.
     const walletCoverage = Number(tripData.walletCoverageAmount ?? 0);
     const updatedOfferedFare = Number(bidData.offeredFare);
-    const newCashToCollect = Math.max(0, updatedOfferedFare - walletCoverage);
+    const outstandingDebt = Number(
+      tripData.outstanding_debt ??
+        tripData.outstandingDebt ??
+        tripData.recoveredDebt ??
+        tripData.outstandingBalanceIncluded ??
+        0
+    );
+    const totalCollectibleFare = updatedOfferedFare + outstandingDebt;
+    const newCashToCollect = Math.max(0, totalCollectibleFare - walletCoverage);
 
     tx.update(bidRef, {
       status: "accepted",
@@ -4447,12 +4585,29 @@ export const acceptBid = guardedOnCall(async (request) => {
       cancellationSource: null,
       cancellationReason: null,
       rejections: updatedBidRejections,
+      base_trip_fare: updatedOfferedFare,
+      baseTripFare: updatedOfferedFare,
+      broadcast_fare: updatedOfferedFare,
+      total_collectible_fare: totalCollectibleFare,
+      totalCollectibleFare: totalCollectibleFare,
+      totalFare: totalCollectibleFare,
       fareAmount: updatedOfferedFare,
-      fareFormatted: `₦${updatedOfferedFare.toLocaleString()}`,
+      fareFormatted: `₦${totalCollectibleFare.toLocaleString()}`,
       cashToCollect: newCashToCollect,
       senderCashToCollect: tripData.paymentMode === "split"
-        ? Math.max(0, Number(tripData.senderShareAmount ?? (updatedOfferedFare / 2)) - walletCoverage)
+        ? Math.max(0, Number(tripData.senderShareAmount ?? (totalCollectibleFare / 2)) - walletCoverage)
         : newCashToCollect,
+      paymentBreakdown: {
+        ...(typeof tripData.paymentBreakdown === "object" ? tripData.paymentBreakdown : {}),
+        base_trip_fare: updatedOfferedFare,
+        baseTripFare: updatedOfferedFare,
+        outstanding_debt: outstandingDebt,
+        outstandingDebt: outstandingDebt,
+        total_collectible_fare: totalCollectibleFare,
+        totalCollectibleFare: totalCollectibleFare,
+        cash_to_collect: newCashToCollect,
+        cashToCollect: newCashToCollect,
+      },
       biddingCompleted: true,
       hasActiveBids: false,
       acceptedBidDriverId: driverId,

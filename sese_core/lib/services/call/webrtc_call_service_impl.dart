@@ -66,6 +66,17 @@ class WebRtcCallServiceImpl implements ICallService {
   Timer? _incomingRetryTimer;
   int _incomingRetryAttempts = 0;
   DateTime? _connectedAt;
+  DateTime? _iceServersFetchedAt;
+  static const Duration _iceServersCacheTtl = Duration(minutes: 10);
+
+  bool _isCaller = false;
+  bool _hasRemoteDescription = false;
+  final List<RTCIceCandidate> _remoteCandidatesQueue = <RTCIceCandidate>[];
+  int _iceRestartAttempts = 0;
+  bool _iceRestartInFlight = false;
+  String? _lastHandledOfferSdp;
+  String? _lastHandledAnswerSdp;
+  int _sessionEpoch = 0;
 
   bool _isMuted = false;
   bool _isSpeakerOn = false;
@@ -319,8 +330,11 @@ class WebRtcCallServiceImpl implements ICallService {
   }
 
   /// Fetches ICE servers (STUN + TURN) from local config or cached `getIceServers`
-  /// response, refreshing automatically whenever SeseHub bumps `turnConfigVersion`.
-  Future<Map<String, dynamic>> _fetchIceServersConfig() async {
+  /// response, refreshing automatically whenever SeseHub bumps `turnConfigVersion`
+  /// or when the ephemeral TURN credential TTL (10 minutes) expires.
+  Future<Map<String, dynamic>> _fetchIceServersConfig({
+    bool forceRefresh = false,
+  }) async {
     final baseConfig = _buildIceServersConfig();
     final localTurns = _configRepo.currentConfig.turnServers;
     if (localTurns.isNotEmpty || _safeFunctions == null) {
@@ -329,7 +343,12 @@ class WebRtcCallServiceImpl implements ICallService {
 
     final currentVersion = _configRepo.currentConfig.turnConfigVersion;
     final cached = _configRepo.cachedRemoteIceServers;
-    if (cached.isNotEmpty && _configRepo.cachedIceVersion == currentVersion) {
+    final cacheFresh = _iceServersFetchedAt != null &&
+        DateTime.now().difference(_iceServersFetchedAt!) < _iceServersCacheTtl;
+    if (!forceRefresh &&
+        cached.isNotEmpty &&
+        cacheFresh &&
+        _configRepo.cachedIceVersion == currentVersion) {
       return {
         ...baseConfig,
         'iceServers': cached,
@@ -348,13 +367,20 @@ class WebRtcCallServiceImpl implements ICallService {
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
         if (serverList.isNotEmpty) {
+          _iceServersFetchedAt = DateTime.now();
           _configRepo.updateCachedRemoteIceServers(
             serverList,
             version: currentVersion,
           );
+          final hasTurn = res.data['hasTurn'] == true;
           debugPrint(
-            'WebRtcCallServiceImpl: loaded ${serverList.length} ICE servers from backend (hasTurn=${res.data['hasTurn']})',
+            'WebRtcCallServiceImpl: loaded ${serverList.length} ICE servers from backend (hasTurn=$hasTurn)',
           );
+          if (!hasTurn) {
+            debugPrint(
+              'WebRtcCallServiceImpl WARNING: No TURN server configured in system_config/call_secrets; cross-carrier NAT calls may fail.',
+            );
+          }
           return {
             ...baseConfig,
             'iceServers': serverList,
@@ -367,6 +393,95 @@ class WebRtcCallServiceImpl implements ICallService {
     return baseConfig;
   }
 
+  Future<void> _addOrQueueRemoteCandidate(RTCIceCandidate candidate) async {
+    final pc = _peerConnection;
+    if (pc == null) return;
+    if (!_hasRemoteDescription) {
+      _remoteCandidatesQueue.add(candidate);
+      return;
+    }
+    try {
+      await pc.addCandidate(candidate);
+    } catch (e) {
+      debugPrint('WebRtcCallServiceImpl: addCandidate error ($e)');
+    }
+  }
+
+  Future<void> _flushRemoteCandidates() async {
+    final pc = _peerConnection;
+    if (pc == null || !_hasRemoteDescription || _remoteCandidatesQueue.isEmpty) {
+      return;
+    }
+    final pending = List<RTCIceCandidate>.from(_remoteCandidatesQueue);
+    _remoteCandidatesQueue.clear();
+    for (final c in pending) {
+      try {
+        await pc.addCandidate(c);
+      } catch (e) {
+        debugPrint('WebRtcCallServiceImpl: flush addCandidate error ($e)');
+      }
+    }
+  }
+
+  /// Triggers an active WebRTC ICE restart (Wi-Fi <-> cellular handoff or NAT rebind).
+  /// Caller generates a fresh `iceRestart: true` offer and publishes it to `calls/{callId}`;
+  /// callee calls `restartIce()` and waits for the renegotiated offer.
+  Future<void> _attemptIceRestart({required String trigger}) async {
+    final pc = _peerConnection;
+    final session = _currentSession;
+    if (pc == null ||
+        session == null ||
+        _isEnding ||
+        _currentState == CallState.ended ||
+        _currentState == CallState.idle ||
+        _iceRestartInFlight) {
+      return;
+    }
+    if (_iceRestartAttempts >= 2) {
+      debugPrint('WebRtcCallServiceImpl: max ICE restart attempts reached ($trigger)');
+      onConnectionFailed?.call('ICE connection failed after network switch');
+      _setCallState(CallState.error);
+      unawaited(endCall(reason: 'ICE connection failed after recovery attempts'));
+      return;
+    }
+
+    _iceRestartInFlight = true;
+    _iceRestartAttempts++;
+    final attempt = _iceRestartAttempts;
+    debugPrint('WebRtcCallServiceImpl: attempting ICE restart #$attempt ($trigger)');
+
+    try {
+      // Refresh ephemeral TURN credentials before restarting ICE
+      final refreshed = await _fetchIceServersConfig(forceRefresh: true);
+      try {
+        await pc.setConfiguration(refreshed);
+      } catch (_) {}
+      try {
+        await pc.restartIce();
+      } catch (_) {}
+
+      if (_isCaller && _db != null) {
+        final restartOffer = await pc.createOffer({
+          'iceRestart': true,
+          'offerToReceiveAudio': true,
+          'offerToReceiveVideo': false,
+        });
+        await pc.setLocalDescription(restartOffer);
+        await _db!.collection('calls').doc(session.callId).update({
+          'offer': {
+            'type': restartOffer.type,
+            'sdp': restartOffer.sdp,
+          },
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (e) {
+      debugPrint('WebRtcCallServiceImpl: ICE restart #$attempt error ($e)');
+    } finally {
+      _iceRestartInFlight = false;
+    }
+  }
+
   void _attachPeerConnectionListeners() {
     final pc = _peerConnection;
     if (pc == null) return;
@@ -377,6 +492,7 @@ class WebRtcCallServiceImpl implements ICallService {
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
+        _iceRestartAttempts = 0;
         if (_currentState != CallState.connected && _currentState != CallState.ended) {
           debugPrint('[InAppCall] ICE connected -> starting call duration timer for callId=${_currentSession?.callId}');
           _startCallTimer();
@@ -386,23 +502,30 @@ class WebRtcCallServiceImpl implements ICallService {
         if (_currentState == CallState.connected) {
           _setCallState(CallState.reconnecting);
         }
+        unawaited(_attemptIceRestart(trigger: 'ice_disconnected'));
         _iceRecoveryTimer?.cancel();
-        _iceRecoveryTimer = Timer(const Duration(seconds: 6), () {
+        _iceRecoveryTimer = Timer(const Duration(seconds: 18), () {
           if (_currentState == CallState.reconnecting ||
               _currentState == CallState.connecting) {
             onConnectionFailed?.call('ICE connection disconnected and did not recover');
             if (_currentState != CallState.connected && _currentState != CallState.ended) {
               _setCallState(CallState.error);
+              unawaited(endCall(reason: 'ICE connection timeout'));
             }
           }
         });
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        _iceRecoveryTimer?.cancel();
-        _iceRecoveryTimer = null;
-        onConnectionFailed?.call('ICE connection failed (carrier NAT may require TURN relay)');
-        if (_currentState != CallState.connected && _currentState != CallState.ended) {
-          _setCallState(CallState.error);
-          unawaited(endCall(reason: 'ICE connection failed'));
+        if (_currentState != CallState.ended && _currentState != CallState.idle) {
+          if (_iceRestartAttempts < 2) {
+            _setCallState(CallState.reconnecting);
+            unawaited(_attemptIceRestart(trigger: 'ice_failed'));
+          } else {
+            _iceRecoveryTimer?.cancel();
+            _iceRecoveryTimer = null;
+            onConnectionFailed?.call('ICE connection failed (carrier NAT may require TURN relay)');
+            _setCallState(CallState.error);
+            unawaited(endCall(reason: 'ICE connection failed'));
+          }
         }
       }
     };
@@ -412,16 +535,22 @@ class WebRtcCallServiceImpl implements ICallService {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
+        _iceRestartAttempts = 0;
         if (_currentState != CallState.connected && _currentState != CallState.ended) {
           debugPrint('[InAppCall] ICE connected -> starting call duration timer for callId=${_currentSession?.callId}');
           _startCallTimer();
           _setCallState(CallState.connected);
         }
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        onConnectionFailed?.call('Peer connection state failed');
-        if (_currentState != CallState.connected && _currentState != CallState.ended) {
-          _setCallState(CallState.error);
-          unawaited(endCall(reason: 'Peer connection failed'));
+        if (_currentState != CallState.ended && _currentState != CallState.idle) {
+          if (_iceRestartAttempts < 2) {
+            _setCallState(CallState.reconnecting);
+            unawaited(_attemptIceRestart(trigger: 'peer_failed'));
+          } else {
+            onConnectionFailed?.call('Peer connection state failed');
+            _setCallState(CallState.error);
+            unawaited(endCall(reason: 'Peer connection failed'));
+          }
         }
       }
     };
@@ -583,53 +712,79 @@ class WebRtcCallServiceImpl implements ICallService {
       }
       earlyCandidates.clear();
 
-      // 8. Listen for remote answer / rejection / end
-      _callDocSub = callDocRef.snapshots().listen((snapshot) async {
-        try {
-          final data = snapshot.data();
-          if (data == null || !snapshot.exists) return;
+      _isCaller = true;
+      _hasRemoteDescription = false;
+      _remoteCandidatesQueue.clear();
+      _iceRestartAttempts = 0;
+      _iceRestartInFlight = false;
+      _lastHandledOfferSdp = null;
+      _lastHandledAnswerSdp = null;
 
-          final status = data['status']?.toString();
-          if (status == 'ended' || status == 'rejected') {
-            await endCall(reason: 'Call declined or ended by remote party.');
-            return;
-          }
+      // 8. Listen for remote answer / renegotiated answer / rejection / end
+      _callDocSub = callDocRef.snapshots().listen(
+        (snapshot) async {
+          try {
+            final data = snapshot.data();
+            if (data == null || !snapshot.exists) return;
 
-          if (status == 'connected' && _peerConnection != null) {
-            final answer = data['answer'] as Map<String, dynamic>?;
-            if (answer != null &&
-                _currentState != CallState.connected &&
-                _currentState != CallState.connecting) {
-              _setCallState(CallState.connecting);
-              final rtcAnswer = RTCSessionDescription(
-                answer['sdp']?.toString(),
-                answer['type']?.toString(),
-              );
-              await _peerConnection!.setRemoteDescription(rtcAnswer);
+            final status = data['status']?.toString();
+            if (status == 'ended' || status == 'rejected') {
+              await endCall(reason: 'Call declined or ended by remote party.');
+              return;
             }
-          }
-        } catch (e) {
-          debugPrint('WebRtcCallServiceImpl _callDocSub error: $e');
-        }
-      });
 
-      // 9. Listen for Callee ICE candidates
+            if (status == 'connected' && _peerConnection != null) {
+              final answer = data['answer'] as Map<String, dynamic>?;
+              final answerSdp = answer?['sdp']?.toString();
+              if (answer != null &&
+                  answerSdp != null &&
+                  answerSdp.isNotEmpty &&
+                  answerSdp != _lastHandledAnswerSdp) {
+                _lastHandledAnswerSdp = answerSdp;
+                if (_currentState != CallState.connected &&
+                    _currentState != CallState.reconnecting) {
+                  _setCallState(CallState.connecting);
+                }
+                final rtcAnswer = RTCSessionDescription(
+                  answerSdp,
+                  answer['type']?.toString() ?? 'answer',
+                );
+                await _peerConnection!.setRemoteDescription(rtcAnswer);
+                _hasRemoteDescription = true;
+                await _flushRemoteCandidates();
+              }
+            }
+          } catch (e) {
+            debugPrint('WebRtcCallServiceImpl _callDocSub error: $e');
+          }
+        },
+        onError: (Object err) {
+          debugPrint('WebRtcCallServiceImpl caller _callDocSub stream error: $err');
+        },
+      );
+
+      // 9. Listen for Callee ICE candidates (queued until setRemoteDescription resolves)
       final calleeCandidatesCol = callDocRef.collection('calleeCandidates');
-      _candidatesSub = calleeCandidatesCol.snapshots().listen((snapshot) {
-        for (final change in snapshot.docChanges) {
-          if (change.type == DocumentChangeType.added) {
-            final data = change.doc.data();
-            if (data != null && _peerConnection != null) {
-              final candidate = RTCIceCandidate(
-                data['candidate']?.toString(),
-                data['sdpMid']?.toString(),
-                data['sdpMLineIndex'] is int ? data['sdpMLineIndex'] as int : 0,
-              );
-              _peerConnection!.addCandidate(candidate);
+      _candidatesSub = calleeCandidatesCol.snapshots().listen(
+        (snapshot) {
+          for (final change in snapshot.docChanges) {
+            if (change.type == DocumentChangeType.added) {
+              final data = change.doc.data();
+              if (data != null && _peerConnection != null) {
+                final candidate = RTCIceCandidate(
+                  data['candidate']?.toString(),
+                  data['sdpMid']?.toString(),
+                  data['sdpMLineIndex'] is int ? data['sdpMLineIndex'] as int : 0,
+                );
+                unawaited(_addOrQueueRemoteCandidate(candidate));
+              }
             }
           }
-        }
-      });
+        },
+        onError: (Object err) {
+          debugPrint('WebRtcCallServiceImpl calleeCandidates stream error: $err');
+        },
+      );
     } catch (e) {
       debugPrint('WebRtcCallServiceImpl: failed to start call: $e');
       await endCall(reason: 'Call initialization error: $e');
@@ -785,34 +940,88 @@ class WebRtcCallServiceImpl implements ICallService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
 
-      // 9. Listen for caller cancellation or remote hangup
-      _callDocSub = callDocRef.snapshots().listen((snapshot) async {
-        final data = snapshot.data();
-        if (data == null || !snapshot.exists) return;
+      _isCaller = false;
+      _hasRemoteDescription = true;
+      _remoteCandidatesQueue.clear();
+      _iceRestartAttempts = 0;
+      _iceRestartInFlight = false;
+      _lastHandledOfferSdp = offerMap['sdp']?.toString();
+      _lastHandledAnswerSdp = answer.sdp;
 
-        final status = data['status']?.toString();
-        if (status == 'ended' || status == 'rejected') {
-          await endCall(reason: 'Call declined or ended by remote party.');
-        }
-      });
+      // 9. Listen for caller cancellation, remote hangup, or ICE-restart renegotiated offer
+      _callDocSub = callDocRef.snapshots().listen(
+        (snapshot) async {
+          try {
+            final data = snapshot.data();
+            if (data == null || !snapshot.exists) return;
+
+            final status = data['status']?.toString();
+            if (status == 'ended' || status == 'rejected') {
+              await endCall(reason: 'Call declined or ended by remote party.');
+              return;
+            }
+
+            // Handle mid-call ICE restart offer from caller (network switch recovery)
+            final nextOffer = data['offer'] as Map<String, dynamic>?;
+            final nextOfferSdp = nextOffer?['sdp']?.toString();
+            if (_peerConnection != null &&
+                nextOffer != null &&
+                nextOfferSdp != null &&
+                nextOfferSdp.isNotEmpty &&
+                nextOfferSdp != _lastHandledOfferSdp) {
+              _lastHandledOfferSdp = nextOfferSdp;
+              await _peerConnection!.setRemoteDescription(
+                RTCSessionDescription(
+                  nextOfferSdp,
+                  nextOffer['type']?.toString() ?? 'offer',
+                ),
+              );
+              _hasRemoteDescription = true;
+              await _flushRemoteCandidates();
+              final restartAnswer = await _peerConnection!.createAnswer({
+                'offerToReceiveAudio': true,
+                'offerToReceiveVideo': false,
+              });
+              await _peerConnection!.setLocalDescription(restartAnswer);
+              await callDocRef.update({
+                'answer': {
+                  'type': restartAnswer.type,
+                  'sdp': restartAnswer.sdp,
+                },
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+          } catch (e) {
+            debugPrint('WebRtcCallServiceImpl callee _callDocSub error: $e');
+          }
+        },
+        onError: (Object err) {
+          debugPrint('WebRtcCallServiceImpl callee _callDocSub stream error: $err');
+        },
+      );
 
       // 10. Listen for caller candidates
       final callerCandidatesCol = callDocRef.collection('callerCandidates');
-      _candidatesSub = callerCandidatesCol.snapshots().listen((snapshot) {
-        for (final change in snapshot.docChanges) {
-          if (change.type == DocumentChangeType.added) {
-            final candData = change.doc.data();
-            if (candData != null && _peerConnection != null) {
-              final candidate = RTCIceCandidate(
-                candData['candidate']?.toString(),
-                candData['sdpMid']?.toString(),
-                safeNum(candData['sdpMLineIndex'])?.toInt() ?? 0,
-              );
-              _peerConnection!.addCandidate(candidate);
+      _candidatesSub = callerCandidatesCol.snapshots().listen(
+        (snapshot) {
+          for (final change in snapshot.docChanges) {
+            if (change.type == DocumentChangeType.added) {
+              final candData = change.doc.data();
+              if (candData != null && _peerConnection != null) {
+                final candidate = RTCIceCandidate(
+                  candData['candidate']?.toString(),
+                  candData['sdpMid']?.toString(),
+                  safeNum(candData['sdpMLineIndex'])?.toInt() ?? 0,
+                );
+                unawaited(_addOrQueueRemoteCandidate(candidate));
+              }
             }
           }
-        }
-      });
+        },
+        onError: (Object err) {
+          debugPrint('WebRtcCallServiceImpl callerCandidates stream error: $err');
+        },
+      );
 
       // Wait for ICE connection state to reach Connected before starting timer.
       _setCallState(CallState.connecting);
@@ -943,13 +1152,21 @@ class WebRtcCallServiceImpl implements ICallService {
     _isMuted = false;
     _isSpeakerOn = false;
     _isEnding = false;
+    _hasRemoteDescription = false;
+    _remoteCandidatesQueue.clear();
+    _iceRestartAttempts = 0;
+    _iceRestartInFlight = false;
+    _lastHandledOfferSdp = null;
+    _lastHandledAnswerSdp = null;
     _currentSession = null;
     _connectedAt = null;
     _setCallState(CallState.ended);
 
-    // Reset back to idle shortly after ending
+    // Reset back to idle shortly after ending (guarded by session epoch)
+    final endEpoch = _sessionEpoch;
     Future.delayed(const Duration(milliseconds: 600), () {
-      if (_currentState == CallState.ended || _currentState == CallState.error) {
+      if (endEpoch == _sessionEpoch &&
+          (_currentState == CallState.ended || _currentState == CallState.error)) {
         _setCallState(CallState.idle);
       }
     });
@@ -1072,9 +1289,20 @@ class WebRtcCallServiceImpl implements ICallService {
 
   @override
   Future<void> clearUserSession() async {
+    _sessionEpoch++;
+    _durationTimer?.cancel();
+    _durationTimer = null;
+    _iceRecoveryTimer?.cancel();
+    _iceRecoveryTimer = null;
     _incomingRetryTimer?.cancel();
     _incomingRetryTimer = null;
     _incomingRetryAttempts = 0;
+    _hasRemoteDescription = false;
+    _remoteCandidatesQueue.clear();
+    _iceRestartAttempts = 0;
+    _iceRestartInFlight = false;
+    _lastHandledOfferSdp = null;
+    _lastHandledAnswerSdp = null;
     await _incomingCallsSub?.cancel();
     _incomingCallsSub = null;
     await _callDocSub?.cancel();

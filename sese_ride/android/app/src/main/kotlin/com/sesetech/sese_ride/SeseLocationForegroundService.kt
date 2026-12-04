@@ -245,29 +245,40 @@ class SeseLocationForegroundService : Service(), LocationListener {
             val uid = currentUser.javaClass.getMethod("getUid").invoke(currentUser) as? String
             if (uid.isNullOrBlank()) return
 
-            val tokenTask = currentUser.javaClass
-                .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
-                .invoke(currentUser, false)
-            val listenerClass = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
-            val addOnSuccess = tokenTask.javaClass.getMethod("addOnSuccessListener", listenerClass)
-            val proxy = java.lang.reflect.Proxy.newProxyInstance(
-                listenerClass.classLoader,
-                arrayOf(listenerClass),
-            ) { _, _, args ->
-                val tokenResult = args?.firstOrNull() ?: return@newProxyInstance null
-                val idToken = tokenResult.javaClass.getMethod("getToken").invoke(tokenResult) as? String
-                if (!idToken.isNullOrBlank()) {
-                    Thread {
-                        if (activeTripId.isNotEmpty()) {
-                            postDriverLocationCallable(idToken, activeTripId, lat, lng, heading)
-                        } else if (isOnline) {
-                            patchDriverLastLocationRest(idToken, uid, lat, lng, nowMs, heading)
-                        }
-                    }.start()
+            fun fetchTokenAndSend(forceRefresh: Boolean) {
+                val tokenTask = currentUser.javaClass
+                    .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
+                    .invoke(currentUser, forceRefresh)
+                val listenerClass = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
+                val addOnSuccess = tokenTask.javaClass.getMethod("addOnSuccessListener", listenerClass)
+                val proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerClass.classLoader,
+                    arrayOf(listenerClass),
+                ) { _, _, args ->
+                    val tokenResult = args?.firstOrNull() ?: return@newProxyInstance null
+                    val idToken = tokenResult.javaClass.getMethod("getToken").invoke(tokenResult) as? String
+                    if (!idToken.isNullOrBlank()) {
+                        Thread {
+                            val code = if (activeTripId.isNotEmpty()) {
+                                postDriverLocationCallable(idToken, activeTripId, lat, lng, heading)
+                            } else if (isOnline) {
+                                patchDriverLastLocationRest(idToken, uid, lat, lng, nowMs, heading)
+                            } else {
+                                200
+                            }
+                            // Force-refresh expired Firebase ID tokens (1h TTL) when backgrounded
+                            if (!forceRefresh && (code == 401 || code == 403)) {
+                                try {
+                                    fetchTokenAndSend(true)
+                                } catch (_: Exception) {}
+                            }
+                        }.start()
+                    }
+                    null
                 }
-                null
+                addOnSuccess.invoke(tokenTask, proxy)
             }
-            addOnSuccess.invoke(tokenTask, proxy)
+            fetchTokenAndSend(false)
         } catch (_: Exception) {
             // Non-fatal: Flutter foreground stream/callable handles sync when active.
         }
@@ -280,9 +291,9 @@ class SeseLocationForegroundService : Service(), LocationListener {
         lng: Double,
         nowMs: Long,
         heading: Float?,
-    ) {
+    ): Int {
         var conn: java.net.HttpURLConnection? = null
-        try {
+        return try {
             val encodedUid = java.net.URLEncoder.encode(uid, "UTF-8")
             val url = java.net.URL(
                 "https://firestore.googleapis.com/v1/projects/sese-ride/databases/(default)/documents/drivers/$encodedUid" +
@@ -315,6 +326,7 @@ class SeseLocationForegroundService : Service(), LocationListener {
             }
             conn.responseCode
         } catch (_: Exception) {
+            -1
         } finally {
             conn?.disconnect()
         }
@@ -326,9 +338,9 @@ class SeseLocationForegroundService : Service(), LocationListener {
         lat: Double,
         lng: Double,
         heading: Float?,
-    ) {
+    ): Int {
         var conn: java.net.HttpURLConnection? = null
-        try {
+        return try {
             val url = java.net.URL("https://us-central1-sese-ride.cloudfunctions.net/updateDriverLocation")
             conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -346,6 +358,7 @@ class SeseLocationForegroundService : Service(), LocationListener {
             }
             conn.responseCode // trigger request
         } catch (_: Exception) {
+            -1
         } finally {
             conn?.disconnect()
         }

@@ -493,9 +493,11 @@ service cloud.firestore {
         // Customer (trip owner) may read all bids on their trip; driver may read
         // their own bid; hub verification staff and admins may read for the Queue Inspector.
         allow read: if isAuthenticated() &&
-          (resource.data.get('customerId', '') == request.auth.uid ||
-           resource.data.get('driverId', '') == request.auth.uid ||
-           driverId == request.auth.uid ||
+          (driverId == request.auth.uid ||
+           (resource != null && (
+             resource.data.get('customerId', '') == request.auth.uid ||
+             resource.data.get('driverId', '') == request.auth.uid
+           )) ||
            get(/databases/$(database)/documents/trips/$(tripId)).data.get('customerId', '') == request.auth.uid ||
            get(/databases/$(database)/documents/trips/$(tripId)).data.get('userId', '') == request.auth.uid ||
            isAgent() || isHubStaff() || isAdminAuthClaim() || isSuperAdmin());
@@ -518,7 +520,7 @@ service cloud.firestore {
           request.resource.data.offeredFare >=
             get(/databases/$(database)/documents/trips/$(tripId)).data.get('baselineFare', get(/databases/$(database)/documents/trips/$(tripId)).data.get('fareAmount', 0)) &&
           get(/databases/$(database)/documents/trips/$(tripId)).data.get('status', '') in ['SEARCHING_DRIVER', 'WAITING_FOR_ACCEPTANCE', 'MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'needs_customer_action', 'bidding'] &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('driverId', '') == '' &&
+          get(/databases/$(database)/documents/trips/$(tripId)).data.get('driverId', null) in [null, ''] &&
           (!(get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}) is map) ||
             get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}).get('driverId', '') == '');
 
@@ -775,8 +777,16 @@ service cloud.firestore {
     // writes are owner-only (also funneled through `publicProfileSave`).
     match /drivers/{driverId}/profile/{docId} {
       allow read: if isAuthenticated() || isAgent();
-      allow create: if isOwner(driverId);
-      allow update: if isOwner(driverId);
+      allow create: if isOwner(driverId) && isNotSuspended() &&
+        request.resource.data.keys().hasOnly([
+          'bio', 'why_i_deliver', 'languages', 'compliments',
+          'photoUrl', 'photoURL', 'displayName', 'updatedAt'
+        ]);
+      allow update: if isOwner(driverId) && isNotSuspended() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'bio', 'why_i_deliver', 'languages', 'compliments',
+          'photoUrl', 'photoURL', 'displayName', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 
@@ -936,7 +946,8 @@ service cloud.firestore {
     // Root-level post-cancellation feedback
     match /cancellation_feedback/{feedbackId} {
       allow read: if isSuperAdmin() || isAgent();
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() && isNotSuspended() &&
+        request.resource.data.get('userId', '') == request.auth.uid;
       allow update, delete: if isSuperAdmin();
     }
 
@@ -2006,8 +2017,8 @@ service cloud.firestore {
     match /driver_campaigns/{campaignId} {
       allow read: if isAuthenticated() &&
         exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.operatingCountryCode == resource.data.countryCode &&
-        get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.operatingStateId == resource.data.stateId;
+        get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('operatingCountryCode', '') == resource.data.countryCode &&
+        get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('operatingStateId', '') == resource.data.stateId;
       allow write: if isSuperAdmin();
     }
 

@@ -308,9 +308,11 @@ class DriverDispatchService {
   }
 
   /// Tier 3 marketplace broadcast (open to all nearby online drivers).
+  /// Auto-resubscribes on transient network errors so mobile signal drops
+  /// never permanently kill the live pool feed.
   Stream<List<ActiveTrip>> marketplaceStream({
     String? driverId,
-    int limit = 20,
+    int limit = 40,
   }) {
     final effectiveDriverId = (driverId != null && driverId.isNotEmpty)
         ? driverId
@@ -324,42 +326,111 @@ class DriverDispatchService {
           '';
     final db = _db;
     if (db == null) return Stream.value(const <ActiveTrip>[]);
-    return db
-        .collection('trips')
-        .where(
-          'status',
-          whereIn: const ['MARKETPLACE_OPEN', 'MARKETPLACE_LIST'],
-        )
-        .limit(limit)
-        .snapshots()
-        .map(
-          (snap) => snap.docs
-              .map((d) => ActiveTrip.fromMap(d.id, d.data()))
-              .where((t) => effectiveDriverId.isEmpty || t.customerId != effectiveDriverId)
-              .toList(),
-        )
-        .handleError((Object _) => const <ActiveTrip>[]);
+
+    late StreamController<List<ActiveTrip>> controller;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? sub;
+    Timer? retryTimer;
+    var retries = 0;
+
+    void attach() {
+      sub?.cancel();
+      sub = db
+          .collection('trips')
+          .where(
+            'status',
+            whereIn: const ['MARKETPLACE_OPEN', 'MARKETPLACE_LIST'],
+          )
+          .limit(limit)
+          .snapshots()
+          .listen(
+            (snap) {
+              retries = 0;
+              if (controller.isClosed) return;
+              controller.add(
+                snap.docs
+                    .map((d) => ActiveTrip.fromMap(d.id, d.data()))
+                    .where((t) =>
+                        effectiveDriverId.isEmpty ||
+                        t.customerId != effectiveDriverId)
+                    .toList(),
+              );
+            },
+            onError: (Object err) {
+              debugPrint('marketplaceStream error (retry #$retries): $err');
+              if (controller.isClosed) return;
+              final delaySec = (2 * (1 << retries.clamp(0, 4))).clamp(2, 30);
+              retries++;
+              retryTimer?.cancel();
+              retryTimer = Timer(Duration(seconds: delaySec), () {
+                if (!controller.isClosed) attach();
+              });
+            },
+          );
+    }
+
+    controller = StreamController<List<ActiveTrip>>(
+      onListen: attach,
+      onCancel: () {
+        retryTimer?.cancel();
+        sub?.cancel();
+      },
+    );
+    return controller.stream;
   }
 
   /// Driver's currently assigned live trip, if any.
+  /// Auto-resubscribes with backoff on transient network/App-Check errors so
+  /// a 10-30s mobile data drop never leaves the driver stuck with a dead stream.
   Stream<ActiveTrip?> activeTripStream(String driverId) {
     final db = _db;
     if (db == null || driverId.isEmpty) return Stream.value(null);
-    return db
-        .collection('trips')
-        .where('driver.driverId', isEqualTo: driverId)
-        .snapshots()
-        .map((snap) {
-          for (final d in snap.docs) {
-            final trip = ActiveTrip.fromMap(d.id, d.data());
-            if (trip.isLive && trip.customerId != driverId) return trip;
-          }
-          return null;
-        })
-        .handleError((Object err) {
-          debugPrint('activeTripStream error: $err');
-          return null;
-        });
+
+    late StreamController<ActiveTrip?> controller;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? sub;
+    Timer? retryTimer;
+    var retries = 0;
+
+    void attach() {
+      sub?.cancel();
+      sub = db
+          .collection('trips')
+          .where('driver.driverId', isEqualTo: driverId)
+          .snapshots()
+          .listen(
+            (snap) {
+              retries = 0;
+              if (controller.isClosed) return;
+              ActiveTrip? found;
+              for (final d in snap.docs) {
+                final trip = ActiveTrip.fromMap(d.id, d.data());
+                if (trip.isLive && trip.customerId != driverId) {
+                  found = trip;
+                  break;
+                }
+              }
+              controller.add(found);
+            },
+            onError: (Object err) {
+              debugPrint('activeTripStream error (retry #$retries): $err');
+              if (controller.isClosed) return;
+              final delaySec = (2 * (1 << retries.clamp(0, 4))).clamp(2, 30);
+              retries++;
+              retryTimer?.cancel();
+              retryTimer = Timer(Duration(seconds: delaySec), () {
+                if (!controller.isClosed) attach();
+              });
+            },
+          );
+    }
+
+    controller = StreamController<ActiveTrip?>(
+      onListen: attach,
+      onCancel: () {
+        retryTimer?.cancel();
+        sub?.cancel();
+      },
+    );
+    return controller.stream;
   }
 
   /// Platform dispatch tunables. Falls back to model defaults when Firestore

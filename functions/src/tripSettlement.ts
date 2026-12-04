@@ -222,20 +222,37 @@ export async function handleTripCompletion(
   const driverSnap = await db().collection("drivers").doc(driverId).get();
   const driverData = driverSnap.exists ? driverSnap.data()! : {};
 
-  // Resolve platform base commission rate (default 15%)
-  let baseCommissionRate = 0.15;
+  // Resolve platform base commission rate from sese_hub single source of truth:
+  // 1) system_configs/global_default.dailyStreakConfig.baseCommissionRate (0-1 fraction)
+  // 2) system_config/referral_settings.platformBaseCommissionRate (percentage e.g. 20 -> 0.20)
+  // 3) system_settings/dispatch.baseCommissionRate (legacy fallback)
+  let baseCommissionRate = 0.20;
   try {
-    const dispatchSnap = await db().collection("system_settings").doc("dispatch").get();
-    if (dispatchSnap.exists) {
-      const dData = dispatchSnap.data()!;
-      if (typeof dData["baseCommissionRate"] === "number") {
-        baseCommissionRate = dData["baseCommissionRate"];
-      } else if (typeof dData["driverCommissionRate"] === "number") {
-        baseCommissionRate = dData["driverCommissionRate"];
-      }
+    const [globalSnap, refSnap, dispatchSnap] = await Promise.all([
+      db().collection("system_configs").doc("global_default").get().catch(() => null),
+      db().collection("system_config").doc("referral_settings").get().catch(() => null),
+      db().collection("system_settings").doc("dispatch").get().catch(() => null),
+    ]);
+    const streakCfg = (globalSnap?.exists
+      ? (globalSnap.data()?.dailyStreakConfig as Record<string, unknown> | undefined)
+      : undefined) ?? {};
+    const refData = (refSnap?.exists ? refSnap.data() : {}) as Record<string, unknown>;
+    const dData = (dispatchSnap?.exists ? dispatchSnap.data() : {}) as Record<string, unknown>;
+
+    if (typeof streakCfg["baseCommissionRate"] === "number" && Number.isFinite(streakCfg["baseCommissionRate"] as number)) {
+      const r = streakCfg["baseCommissionRate"] as number;
+      baseCommissionRate = r > 1 ? r / 100 : r;
+    } else if (typeof refData["platformBaseCommissionRate"] === "number" && Number.isFinite(refData["platformBaseCommissionRate"] as number)) {
+      const r = refData["platformBaseCommissionRate"] as number;
+      baseCommissionRate = r > 1 ? r / 100 : r;
+    } else if (typeof dData["baseCommissionRate"] === "number") {
+      baseCommissionRate = dData["baseCommissionRate"] as number;
+    } else if (typeof dData["driverCommissionRate"] === "number") {
+      baseCommissionRate = dData["driverCommissionRate"] as number;
     }
+    baseCommissionRate = Math.min(0.5, Math.max(0, baseCommissionRate));
   } catch (e) {
-    console.warn(`handleTripCompletion[${tripId}]: failed to read dispatch config: ${e}`);
+    console.warn(`handleTripCompletion[${tripId}]: failed to read commission config: ${e}`);
   }
 
   const commissionAmount = Number((baseFare * baseCommissionRate).toFixed(2));
@@ -486,6 +503,7 @@ export async function handleTripCompletion(
         driverWalletRef,
         {
           mainWalletBalance: admin.firestore.FieldValue.increment(walletCoverage),
+          driverBalance: admin.firestore.FieldValue.increment(walletCoverage),
           balance: admin.firestore.FieldValue.increment(coverageKobo),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },

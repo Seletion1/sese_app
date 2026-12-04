@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -159,7 +160,10 @@ class _SeseWebViewWidgetState extends State<SeseWebViewWidget> {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasAuthority) return false;
     // Enforce HTTPS for remote webview loads to prevent plain-text intercept/injection.
-    if (uri.scheme != 'https' && uri.host != 'localhost' && uri.host != '127.0.0.1') return false;
+    // Allow localhost/127.0.0.1 HTTP only in non-release builds.
+    final isLocalDevHost =
+        !kReleaseMode && (uri.host == 'localhost' || uri.host == '127.0.0.1');
+    if (uri.scheme != 'https' && !isLocalDevHost) return false;
     final host = uri.host.toLowerCase();
     final allowed = widget.allowedDomains ?? _defaultAllowedDomains;
     return allowed.any((domain) => host == domain || host.endsWith('.$domain'));
