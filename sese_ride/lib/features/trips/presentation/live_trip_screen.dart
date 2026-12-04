@@ -1082,12 +1082,34 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
     },
   );
 
+  double? _assignedDriverHeading;
+  int? _assignedDriverFixUpdatedAt;
+
   LatLng? get _effectiveDriverPos {
+    final tripHasCoords =
+        widget.trip.driverLat != null && widget.trip.driverLng != null;
+    if (_assignedDriverFix != null && tripHasCoords) {
+      final statusTs = _assignedDriverFixUpdatedAt ?? 0;
+      final tripTs = widget.trip.driverLocationUpdatedAt ?? 0;
+      if (tripTs > statusTs) {
+        return LatLng(widget.trip.driverLat!, widget.trip.driverLng!);
+      }
+      return _assignedDriverFix;
+    }
     if (_assignedDriverFix != null) return _assignedDriverFix;
-    if (widget.trip.driverLat != null && widget.trip.driverLng != null) {
+    if (tripHasCoords) {
       return LatLng(widget.trip.driverLat!, widget.trip.driverLng!);
     }
     return null;
+  }
+
+  double? get _effectiveDriverHeading {
+    final statusTs = _assignedDriverFixUpdatedAt ?? 0;
+    final tripTs = widget.trip.driverLocationUpdatedAt ?? 0;
+    if (tripTs > statusTs && widget.trip.driverHeading != null) {
+      return widget.trip.driverHeading;
+    }
+    return _assignedDriverHeading ?? widget.trip.driverHeading;
   }
 
   bool get _isDriverEnRouteToPickup =>
@@ -1095,8 +1117,15 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
       widget.trip.status == TripStatus.driverArriving ||
       widget.trip.status == TripStatus.driverArrived;
 
+  bool get _isTripInProgress =>
+      widget.trip.status == TripStatus.inProgress ||
+      widget.trip.status == TripStatus.pendingCustomerApproval;
+
+  bool get _isDriverActivelyMoving =>
+      _isDriverEnRouteToPickup || _isTripInProgress;
+
   LatLng get _currentRouteOrigin {
-    if (_isDriverEnRouteToPickup) {
+    if (_isDriverActivelyMoving) {
       return _effectiveDriverPos ?? _pickup;
     }
     return _pickup;
@@ -1110,11 +1139,16 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   }
 
   void _initAssignedDriverListener() {
-    final driverId = widget.trip.driver?.driverId ?? '';
-    if (driverId.isEmpty) {
+    final driverId = widget.trip.driverId.trim();
+    if (driverId.isEmpty ||
+        widget.trip.status == TripStatus.completed ||
+        widget.trip.status == TripStatus.cancelled ||
+        widget.trip.status == TripStatus.cancelledWaitingCashSettlement) {
       _assignedDriverSub?.cancel();
       _assignedDriverSub = null;
       _assignedDriverFix = null;
+      _assignedDriverHeading = null;
+      _assignedDriverFixUpdatedAt = null;
       return;
     }
     _assignedDriverSub?.cancel();
@@ -1133,13 +1167,28 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
           final lng = safeNum(fix?['longitude'])?.toDouble() ??
               safeNum(data['lng'])?.toDouble();
           if (lat == null || lng == null) return;
+          final heading = safeNum(fix?['heading'])?.toDouble() ??
+              safeNum(data['heading'])?.toDouble();
+          final rawTs = fix?['updatedAt'] ?? data['lastSeen'];
+          int updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+          if (rawTs is Timestamp) {
+            updatedAtMs = rawTs.millisecondsSinceEpoch;
+          } else if (rawTs is num) {
+            updatedAtMs = rawTs.toInt();
+          }
           final newFix = LatLng(lat, lng);
 
-          final prevDriverPos = _assignedDriverFix;
-          setState(() => _assignedDriverFix = newFix);
+          final prevDriverPos = _effectiveDriverPos;
+          setState(() {
+            _assignedDriverFix = newFix;
+            if (heading != null && heading >= 0) {
+              _assignedDriverHeading = heading;
+            }
+            _assignedDriverFixUpdatedAt = updatedAtMs;
+          });
           _mapInteractionController.onLocationUpdate(lat, lng);
 
-          if (_isDriverEnRouteToPickup) {
+          if (_isDriverActivelyMoving) {
             final distanceMoved = prevDriverPos == null
                 ? 999.0
                 : const Distance().as(LengthUnit.Meter, prevDriverPos, newFix);
@@ -1179,13 +1228,13 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   @override
   void didUpdateWidget(covariant _LiveTripBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldDriverId = oldWidget.trip.driver?.driverId ?? '';
-    final newDriverId = widget.trip.driver?.driverId ?? '';
-    if (oldDriverId != newDriverId) {
+    final oldDriverId = oldWidget.trip.driverId;
+    final newDriverId = widget.trip.driverId;
+    final statusChanged = oldWidget.trip.status != widget.trip.status;
+    if (oldDriverId != newDriverId || statusChanged) {
       _initAssignedDriverListener();
     }
 
-    final statusChanged = oldWidget.trip.status != widget.trip.status;
     final coordsChanged = oldWidget.trip.pickupLat != widget.trip.pickupLat ||
         oldWidget.trip.pickupLng != widget.trip.pickupLng ||
         oldWidget.trip.dropoffLat != widget.trip.dropoffLat ||
@@ -1194,10 +1243,14 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
         oldWidget.trip.driverLng != widget.trip.driverLng;
 
     if (coordsChanged || statusChanged) {
-      _fitRoute();
+      if (statusChanged ||
+          (!_mapInteractionController.isInteracting &&
+              _mapController.isFollowingUser)) {
+        _fitRoute();
+      }
 
       bool driverMovedSignificantly = false;
-      if (_isDriverEnRouteToPickup && _effectiveDriverPos != null) {
+      if (_isDriverActivelyMoving && _effectiveDriverPos != null) {
         final lastOrigin = _lastRoutedOrigin;
         if (lastOrigin == null) {
           driverMovedSignificantly = true;
@@ -1290,6 +1343,8 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
       if (!mounted) return;
       if (_isDriverEnRouteToPickup && _effectiveDriverPos != null) {
         _mapController.fitPoints(_effectiveDriverPos!, _pickup, padding: 72);
+      } else if (_isTripInProgress && _effectiveDriverPos != null) {
+        _mapController.fitPoints(_effectiveDriverPos!, _dropoff, padding: 72);
       } else {
         _mapController.fitPoints(_pickup, _dropoff, padding: 72);
       }
@@ -1393,6 +1448,8 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
 
   void _initNearbyDrivers() {
     _nearbyDriversSub?.cancel();
+    _nearbyDriversSub = null;
+    if (!_isSearching) return;
     try {
       _nearbyDriversSub = FirebaseFirestore.instance
           .collection('driver_status')
@@ -1478,56 +1535,61 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
 
     final fallbackPolylinePoints = _isDriverEnRouteToPickup
         ? [driverPos ?? pickup, pickup]
-        : [pickup, dropoff];
+        : _isTripInProgress
+            ? [driverPos ?? pickup, dropoff]
+            : [pickup, dropoff];
 
-    final vehicleCat = widget.trip.vehicleCategory.toLowerCase();
-    final serviceCat = widget.trip.serviceType.toLowerCase();
-    final isDriverBike = vehicleCat == 'bike' ||
-        vehicleCat == 'delivery' ||
-        vehicleCat == 'courier' ||
-        vehicleCat == 'keke' ||
-        vehicleCat == 'motorcycle' ||
-        serviceCat == 'delivery' ||
-        serviceCat == 'courier';
+    final driverVehicleLabel = MapMarkerIconCache.markerLabelForVehicle(
+      widget.trip.vehicleCategory,
+      serviceType: widget.trip.serviceType,
+    );
+    final authPhotoUrl = () {
+      try {
+        return FirebaseAuth.instance.currentUser?.photoURL ?? '';
+      } catch (_) {
+        return '';
+      }
+    }();
+    final customerAvatarUrl = widget.trip.customerPhotoUrl.trim().isNotEmpty
+        ? widget.trip.customerPhotoUrl.trim()
+        : (authPhotoUrl.isNotEmpty ? authPhotoUrl : null);
 
     final markers = [
       SeSeMapView.pin(
+        id: 'pickup_customer',
         point: pickup,
         color: const Color(0xFF10B981),
         label: 'CUSTOMER',
-        avatarUrl: widget.trip.customerPhotoUrl,
+        avatarUrl: customerAvatarUrl,
+        avatarName: widget.trip.customerName,
       ),
-      SeSeMapView.pin(point: dropoff, color: Colors.red, label: 'B'),
+      SeSeMapView.pin(
+        id: 'dropoff_dest',
+        point: dropoff,
+        color: Colors.red,
+        label: 'B',
+      ),
       if (hasDriverFix)
         SeSeMapView.pin(
+          id: 'assigned_driver',
           point: driverPos,
-          color: Colors.blue,
-          label: isDriverBike ? 'BIKE' : 'CAR',
+          color: AppColors.seseGold,
+          label: driverVehicleLabel,
+          bearing: _effectiveDriverHeading,
         ),
       // Real-time nearby drivers within active dispatch stage radius
       if (_isSearching)
         ..._nearbyDrivers.map(
           (d) {
-            final cat = d.category.toLowerCase();
-            final serviceType = widget.trip.serviceType.toLowerCase();
-            final vehicleCat = widget.trip.vehicleCategory.toLowerCase();
-
-            final isBike = cat == 'bike' ||
-                cat == 'delivery' ||
-                cat == 'courier' ||
-                cat == 'keke' ||
-                cat == 'motorcycle' ||
-                serviceType == 'delivery' ||
-                serviceType == 'courier' ||
-                vehicleCat == 'bike' ||
-                vehicleCat == 'courier' ||
-                vehicleCat == 'keke';
-
+            final label = MapMarkerIconCache.markerLabelForVehicle(
+              d.category.isNotEmpty ? d.category : widget.trip.vehicleCategory,
+              serviceType: widget.trip.serviceType,
+            );
             return MapPin(
               id: 'driver_${d.id}',
               point: d.position,
               color: AppColors.seseGold,
-              label: isBike ? 'BIKE' : 'CAR',
+              label: label,
             );
           },
         ),
@@ -1563,7 +1625,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
               // When drop-off approval is pending, lock sheet open and avoid collapsing map into immersive mode
               if (!trip.isDropoffApprovalPending &&
                   trip.status != TripStatus.pendingCustomerApproval &&
-                  trip.dropoffApprovalStatus == 'EXPIRED') {
+                  trip.dropoffApprovalStatus != 'EXPIRED') {
                 _mapInteractionController.notifyInteractionStarted(
                   currentLat: focus.latitude,
                   currentLng: focus.longitude,
@@ -1574,7 +1636,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
                 _mapInteractionController.notifyInteractionEnded(),
             initialCenter: focus,
             initialZoom: 15.0,
-            showMyLocation: true,
+            showMyLocation: false,
             markers: markers,
             polylines: polylines,
           ),

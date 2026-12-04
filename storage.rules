@@ -175,16 +175,42 @@ service firebase.storage {
       return request.auth != null && request.auth.uid == userId;
     }
 
-    // A support staffer (any kind) may read any support media, so agents can
-    // open photos in escalated chats they have not yet claimed.
+    function isHubStaffDoc() {
+      return request.auth != null &&
+        request.auth.token.email != null &&
+        firestore.exists(
+          /databases/(default)/documents/hub_staff/$(request.auth.token.email.lower())
+        );
+    }
+
+    // A support staffer (any kind) may read or upload support media, so agents can
+    // open and send photos in escalated chats.
     function isSupportStaff() {
-      return isHubStaffClaim();
+      return isHubStaffClaim() || isHubStaffDoc();
+    }
+
+    match /drivers/admin_onboarding/{allPaths=**} {
+      allow read: if isSupportStaff();
+      allow create: if isSupportStaff() &&
+                    isImage() &&
+                    request.resource.size > 0 &&
+                    request.resource.size < 5 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    match /customers/admin_onboarding/{allPaths=**} {
+      allow read: if isSupportStaff();
+      allow create: if isSupportStaff() &&
+                    isImage() &&
+                    request.resource.size > 0 &&
+                    request.resource.size < 5 * 1024 * 1024;
+      allow update, delete: if false;
     }
 
     match /support_media/{userId}/{allPaths=**} {
       allow read: if isSupportMediaOwner(userId) || isSupportStaff();
-      // Images (≤ 2MB) or Voice Notes / Audio (≤ 5MB) uploaded under user's own UID.
-      allow create: if isSupportMediaOwner(userId) &&
+      // Images (≤ 2MB) or Voice Notes / Audio (≤ 5MB) uploaded by user or hub support staff.
+      allow create: if (isSupportMediaOwner(userId) || isSupportStaff()) &&
                     request.resource.size > 0 &&
                     ((isImage() && request.resource.size < 2 * 1024 * 1024) ||
                      (isAudio() && request.resource.size < 5 * 1024 * 1024));
@@ -203,16 +229,19 @@ service firebase.storage {
         firestore.get(
           /databases/(default)/documents/trips/$(tripId)
         ).data.get('driverId', '') == request.auth.uid ||
-        (firestore.get(
+        ('driver' in firestore.get(
           /databases/(default)/documents/trips/$(tripId)
-        ).data.get('driver', {}) is map &&
+        ).data &&
+        firestore.get(
+          /databases/(default)/documents/trips/$(tripId)
+        ).data.driver is map &&
         firestore.get(
           /databases/(default)/documents/trips/$(tripId)
         ).data.driver.get('driverId', '') == request.auth.uid));
     }
     match /trip_media/{tripId}/{allPaths=**} {
       allow read: if request.auth != null &&
-                   (isTripParty(tripId) || isHubStaffClaim());
+                   (isTripParty(tripId) || isSupportStaff());
       allow create: if isTripParty(tripId) &&
                     isImage() &&
                     request.resource.size > 0 &&

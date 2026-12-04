@@ -79,24 +79,36 @@ class HubPendingCountsService {
           .collection('drivers')
           .where(DriverVerification.fieldStatus, whereIn: [
             DriverVerification.pending,
+            DriverVerification.pendingReview,
             'submitted',
             DriverVerification.pendingOnboarding,
             'PENDING',
           ])
+          .snapshots();
+      final s4 = db
+          .collection('drivers')
+          .where(DriverVerification.fieldIsPendingPhotoReview, isEqualTo: true)
           .snapshots();
 
       late StreamController<int> controller;
       Map<String, Map<String, dynamic>> map1 = {};
       Map<String, Map<String, dynamic>> map2 = {};
       Map<String, Map<String, dynamic>> map3 = {};
+      Map<String, Map<String, dynamic>> map4 = {};
 
       StreamSubscription? sub1;
       StreamSubscription? sub2;
       StreamSubscription? sub3;
+      StreamSubscription? sub4;
 
       void emit() {
         final combined = <String, Map<String, dynamic>>{};
-        for (final entry in [...map1.entries, ...map2.entries, ...map3.entries]) {
+        for (final entry in [
+          ...map1.entries,
+          ...map2.entries,
+          ...map3.entries,
+          ...map4.entries,
+        ]) {
           if (!DriverVerification.isPendingDriverKycDoc(entry.value)) {
             continue;
           }
@@ -130,11 +142,19 @@ class HubPendingCountsService {
             },
             onError: (_) {},
           );
+          sub4 = s4.listen(
+            (snap) {
+              map4 = {for (final d in snap.docs) d.id: d.data()};
+              emit();
+            },
+            onError: (_) {},
+          );
         },
         onCancel: () {
           sub1?.cancel();
           sub2?.cancel();
           sub3?.cancel();
+          sub4?.cancel();
         },
       );
 

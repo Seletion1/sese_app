@@ -743,6 +743,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
 
     if (nowPaused) {
       unawaited(DriverPresenceService.instance.onAppBackgrounded());
+      if (_isOnline || _currentActiveTrip != null) {
+        unawaited(DriverWakeService.instance.syncForegroundServiceState(
+          isOnline: _isOnline,
+          hasActiveTrip: _currentActiveTrip != null,
+          driverUid: widget.driverId,
+          activeTripId: _currentActiveTrip?.tripId,
+        ));
+      }
     } else if (foreground) {
       unawaited(DriverPresenceService.instance.onAppForegrounded());
       unawaited(_resolvePosition());
@@ -2301,6 +2309,20 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
             _trackedTripId = active.tripId;
             _lastTrackedStatus = active.status;
 
+            // Keep Android foreground location service synchronized with the
+            // live activeTripId across accepted -> arrived -> in_progress so
+            // background navigation (Google Maps / Waze) continues publishing GPS.
+            unawaited(
+              DriverWakeService.instance.syncForegroundServiceState(
+                isOnline: _isOnline,
+                hasActiveTrip: active.status != TripStatus.completed &&
+                    active.status != TripStatus.cancelled &&
+                    active.status != TripStatus.cancelledWaitingCashSettlement,
+                driverUid: widget.driverId,
+                activeTripId: active.tripId,
+              ),
+            );
+
             if (isNewTrip || isJustStarted || isNav) {
               _hasAutoCollapsedForTrip = true;
               _tripStartLocation = _driverPosition;
@@ -2743,8 +2765,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     final markers = <MapPin>[];
     final polylines = <MapRoute>[];
 
+    final vehicleLabel = MapMarkerIconCache.markerLabelForVehicle(
+      _activeVehicle?.category.name ?? activeTrip?.vehicleCategory,
+      serviceType: activeTrip?.serviceType,
+    );
+
     if (hasActiveTrip) {
-      final isDropoffStage = activeTrip.status == TripStatus.inProgress;
+      final isDropoffStage = activeTrip.status == TripStatus.inProgress ||
+          activeTrip.status == TripStatus.pendingCustomerApproval;
       final destLat =
           isDropoffStage ? activeTrip.dropoffLat : activeTrip.pickupLat;
       final destLng =
@@ -2752,30 +2780,23 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
 
       if (destLat != 0.0 && destLng != 0.0) {
         final destPoint = LatLng(destLat, destLng);
-        // Destination Pin Marker (A or B)
+        // Customer circular avatar badge at pickup, clean dropoff spot pin at dropoff
         markers.add(
           SeSeMapView.pin(
+            id: isDropoffStage ? 'trip_dropoff' : 'trip_pickup_customer',
             point: destPoint,
             color: isDropoffStage
                 ? const Color(0xFFEF4444)
                 : const Color(0xFF10B981),
-            label: isDropoffStage ? 'B' : 'A',
+            label: isDropoffStage ? 'B' : 'CUSTOMER',
+            avatarUrl: isDropoffStage ? null : activeTrip.customerPhotoUrl,
+            avatarName: isDropoffStage ? null : activeTrip.customerName,
           ),
         );
 
-        // Directional Navigation Arrow Marker at driver's live position
+        // Road-snapped turn-by-turn route polyline path
         if (_driverPosition.latitude != 0.0 &&
             _driverPosition.longitude != 0.0) {
-          markers.add(
-            SeSeMapView.pin(
-              point: _driverPosition,
-              color: const Color(0xFF2563EB),
-              label: 'NAV',
-              bearing: _driverBearing,
-            ),
-          );
-
-          // Road-snapped turn-by-turn route polyline path
           final isFallback =
               _activeRoutePoints.isEmpty || _activeRouteIsFallback;
           final routePoints = _activeRoutePoints.isNotEmpty
@@ -2793,6 +2814,20 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       }
     }
 
+    // Always render the driver's custom rotated top-down vehicle icon (both
+    // idle and during active trips — never a blue GPS dot or teardrop pin).
+    if (_driverPosition.latitude != 0.0 && _driverPosition.longitude != 0.0) {
+      markers.add(
+        SeSeMapView.pin(
+          id: 'driver_self',
+          point: _driverPosition,
+          color: AppColors.seseGold,
+          label: vehicleLabel,
+          bearing: _driverBearing,
+        ),
+      );
+    }
+
     final mapWidget = SeSeMapView(
       mapContext: hasActiveTrip
           ? MapContext.realtimeTracking
@@ -2804,7 +2839,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       initialCenter: _driverPosition,
       initialZoom: hasActiveTrip ? 16.5 : 15.0,
       isDarkOverride: isDark,
-      showMyLocation: _hasLocationPermission && !hasActiveTrip,
+      showMyLocation: false,
       showRecenterFab: false,
       userLocation: _driverPosition,
       userBearing: _driverBearing,
@@ -3166,6 +3201,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           builder: (context, keysSnap) {
             final keys = keysSnap.data ?? const RemoteKeysConfig();
             return DriverActiveTripCard(
+              key: ValueKey(active.tripId),
               trip: active,
               streakService: _streaks,
               waitThresholdMinutes: cfg.noShowWaitMinutes,

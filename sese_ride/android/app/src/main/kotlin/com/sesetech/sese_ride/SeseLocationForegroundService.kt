@@ -198,7 +198,14 @@ class SeseLocationForegroundService : Service(), LocationListener {
 
         val isOnline = prefs.getBoolean(KEY_IS_ONLINE, false)
         val activeTripId = prefs.getString(KEY_ACTIVE_TRIP_ID, "")?.trim().orEmpty()
-        syncLocationToFirestoreBestEffort(lat, lng, now, isOnline, activeTripId)
+        val heading: Float? = if (location.hasBearing()) location.bearing else null
+        val isMocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            location.isMock
+        } else {
+            @Suppress("DEPRECATION")
+            location.isFromMockProvider
+        }
+        syncLocationToFirestoreBestEffort(lat, lng, now, isOnline, activeTripId, heading, isMocked)
     }
 
     @Deprecated("Deprecated in Android API 29")
@@ -207,8 +214,12 @@ class SeseLocationForegroundService : Service(), LocationListener {
     override fun onProviderDisabled(provider: String) {}
 
     /**
-     * Best-effort authenticated Firestore mirror using reflection so no extra
-     * Android Gradle dependency is required beyond FlutterFire plugins.
+     * Best-effort authenticated GPS sync:
+     * 1. Mirrors driver lastLocation to `drivers/{uid}` when online.
+     * 2. When on an active trip (including `IN_PROGRESS` while backgrounded in
+     *    Google Maps / Waze), invokes the `updateDriverLocation` HTTPS callable
+     *    using the driver's Firebase Auth ID token so the server authoritatively
+     *    updates both `trips/{tripId}.driverLocation` and `driver_status/{uid}.lastFix`.
      */
     private fun syncLocationToFirestoreBestEffort(
         lat: Double,
@@ -216,6 +227,8 @@ class SeseLocationForegroundService : Service(), LocationListener {
         nowMs: Long,
         isOnline: Boolean,
         activeTripId: String,
+        heading: Float?,
+        isMocked: Boolean,
     ) {
         try {
             val authClass = Class.forName("com.google.firebase.auth.FirebaseAuth")
@@ -234,6 +247,9 @@ class SeseLocationForegroundService : Service(), LocationListener {
                 "lng" to lng,
                 "updatedAt" to nowMs,
             )
+            if (heading != null) {
+                locMap["heading"] = heading.toDouble()
+            }
 
             if (isOnline) {
                 val driversCol = fsClass.getMethod("collection", String::class.java).invoke(fs, "drivers")
@@ -248,18 +264,65 @@ class SeseLocationForegroundService : Service(), LocationListener {
                     .invoke(driverDoc, driverPayload, mergeOpt)
             }
 
-            if (activeTripId.isNotEmpty()) {
-                val tripsCol = fsClass.getMethod("collection", String::class.java).invoke(fs, "trips")
-                val tripDoc = tripsCol.javaClass.getMethod("doc", String::class.java).invoke(tripsCol, activeTripId)
-                val tripPayload = hashMapOf<String, Any>(
-                    "driverLocation" to locMap,
+            if (activeTripId.isNotEmpty() && !isMocked) {
+                // Direct client writes to trips/{id} are blocked by Firestore Rules;
+                // invoke the authoritative updateDriverLocation callable instead.
+                val tokenTask = currentUser.javaClass
+                    .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
+                    .invoke(currentUser, false)
+                val addOnSuccess = tokenTask.javaClass.getMethod(
+                    "addOnSuccessListener",
+                    Class.forName("com.google.android.gms.tasks.OnSuccessListener"),
                 )
-                tripDoc.javaClass
-                    .getMethod("set", Any::class.java, setOptionsClass)
-                    .invoke(tripDoc, tripPayload, mergeOpt)
+                val listenerClass = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
+                val proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerClass.classLoader,
+                    arrayOf(listenerClass),
+                ) { _, _, args ->
+                    val tokenResult = args?.firstOrNull() ?: return@newProxyInstance null
+                    val idToken = tokenResult.javaClass.getMethod("getToken").invoke(tokenResult) as? String
+                    if (!idToken.isNullOrBlank()) {
+                        Thread {
+                            postDriverLocationCallable(idToken, activeTripId, lat, lng, heading)
+                        }.start()
+                    }
+                    null
+                }
+                addOnSuccess.invoke(tokenTask, proxy)
             }
         } catch (_: Exception) {
-            // Non-fatal: Flutter foreground/background isolate or callable handles sync when active.
+            // Non-fatal: Flutter foreground stream/callable handles sync when active.
+        }
+    }
+
+    private fun postDriverLocationCallable(
+        idToken: String,
+        tripId: String,
+        lat: Double,
+        lng: Double,
+        heading: Float?,
+    ) {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val url = java.net.URL("https://us-central1-sese-ride.cloudfunctions.net/updateDriverLocation")
+            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+            val headingField = if (heading != null && heading >= 0f) ",\"heading\":${heading.toDouble()}" else ""
+            val escapedTripId = tripId.replace("\\", "\\\\").replace("\"", "\\\"")
+            val body = "{\"data\":{\"tripId\":\"$escapedTripId\",\"lat\":$lat,\"lng\":$lng,\"isMocked\":false$headingField}}"
+            conn.outputStream.use { os ->
+                os.write(body.toByteArray(Charsets.UTF_8))
+            }
+            conn.responseCode // trigger request
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
         }
     }
 

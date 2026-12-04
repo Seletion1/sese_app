@@ -255,13 +255,14 @@ class SupportChatService {
     }
 
     // 2. No active session — create one.
+    final normalizedRole =
+        userRole.trim().toLowerCase() == 'driver' ? 'driver' : 'customer';
     try {
       final ref = await db.collection('support_chats').add({
         'userId': userId,
-        'userRole': userRole,
+        'userRole': normalizedRole,
         'userName': userName.isEmpty ? 'User' : userName,
         'status': SupportChatStatus.aiActive,
-        'assignedAgentId': null,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
         'lastMessage': '',
@@ -548,7 +549,7 @@ class SupportChatService {
     try {
       await db.collection('support_chats').doc(chatId).set({
         'csatRating': rating,
-        'csatComment': trimmed.isEmpty ? null : trimmed,
+        if (trimmed.isNotEmpty) 'csatComment': trimmed,
         'csatSubmittedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } on FirebaseException catch (e) {
@@ -578,35 +579,20 @@ class SupportChatService {
     required String chatId,
     required String userId,
   }) async {
-    final db = _db;
-    if (db == null || chatId.isEmpty) {
+    if (_db == null || chatId.isEmpty || userId.isEmpty) {
       throw const SupportChatException(
           'unavailable', 'Support chat is unavailable.');
     }
     try {
-      final batch = db.batch();
-      final msgRef = db
-          .collection('support_chats')
-          .doc(chatId)
-          .collection('messages')
-          .doc();
-      batch.set(msgRef, {
-        'senderId': 'ai_assistant',
-        'senderType': 'ai',
-        'text':
-            'Hold on, let me connect you to an available support agent…',
-        'timestamp': FieldValue.serverTimestamp(),
-      });
-      batch.update(
-        db.collection('support_chats').doc(chatId),
-        {
-          'status': SupportChatStatus.pendingAgent,
-          'updatedAt': FieldValue.serverTimestamp(),
-          'lastMessage':
-              'Hold on, let me connect you to an available support agent…',
-        },
+      // Post the escalation request as an authenticated user message so
+      // Firestore rules allow the write and `onSupportMessageCreated`
+      // atomically transitions status -> `pending_agent`, posts the AI
+      // handover reply, and notifies Hub agents via `admin_support_alerts`.
+      await _writeUserMessage(
+        chatId: chatId,
+        userId: userId,
+        text: supportEscalationPhrase,
       );
-      await batch.commit();
     } catch (e) {
       debugPrint('SupportChatService.requestHumanAgent error: $e');
       if (e is SupportChatException) rethrow;

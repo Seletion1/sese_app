@@ -28,12 +28,14 @@ class PaystackCheckoutScreen extends StatefulWidget {
   State<PaystackCheckoutScreen> createState() => _PaystackCheckoutScreenState();
 }
 
-class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
+class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen>
+    with WidgetsBindingObserver {
   late final WebViewController _controller;
   bool _loadingPage = true;
   bool _verifying = false;
   bool _webViewFailed = false;
   bool _settled = false;
+  bool _launchedExternalPaymentApp = false;
   String? _error;
   String? _webViewErrorDetails;
   Timer? _loadTimeoutTimer;
@@ -42,17 +44,20 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startLoadTimeout();
     _intentSub = widget.service
         .streamPaymentIntentStatus(widget.auth.reference)
         .listen((status) {
       if (!mounted || _settled) return;
       final normalized = (status ?? '').toUpperCase();
-      if (normalized == 'SETTLED' || normalized == 'CREDITED') {
+      if (normalized == 'SUCCEEDED' ||
+          normalized == 'SETTLED' ||
+          normalized == 'CREDITED') {
         _settled = true;
         Navigator.of(context).pop(true);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Payment confirmed — credits updated.')),
+          const SnackBar(content: Text('Payment confirmed — updated.')),
         );
       }
     });
@@ -158,24 +163,20 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
                   uri.scheme == 'seseride';
 
               if (isCallbackHostOrPath) {
-                final ref = _callbackReference(request.url);
-                if (ref != null && !_verifying) {
-                  _verifyAndClose(ref);
-                  return NavigationDecision.prevent;
-                }
-
                 final isCancelled = request.url.contains('cancel') ||
                     uri.queryParameters['status'] == 'cancelled' ||
                     uri.queryParameters['cancelled'] == 'true';
                 if (isCancelled) {
-                  if (mounted && !_verifying) {
+                  if (mounted && !_verifying && !_settled) {
+                    _settled = true;
                     Navigator.of(context).pop(null);
                   }
                   return NavigationDecision.prevent;
                 }
 
-                // If user reached callback without error, verify the initialized reference
-                if (mounted && !_verifying) {
+                // Always verify using our authoritative payment_intents reference
+                // (never a foreign OPay orderNo).
+                if (mounted && !_verifying && !_settled) {
                   _verifyAndClose(widget.auth.reference);
                 }
                 return NavigationDecision.prevent;
@@ -185,7 +186,8 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
               if (path.endsWith('/close') ||
                   uri.fragment == 'cancel' ||
                   request.url.contains('cancel_action')) {
-                if (mounted && !_verifying) {
+                if (mounted && !_verifying && !_settled) {
+                  _settled = true;
                   Navigator.of(context).pop(null);
                 }
                 return NavigationDecision.prevent;
@@ -209,16 +211,14 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
                 scheme != 'about') {
               // Allow only vetted payment/contact deep-link schemes (never file://, content://, javascript:, data:).
               if (safeExternalSchemes.contains(scheme)) {
+                if (scheme == 'opay' || scheme == 'intent' || scheme == 'paystack') {
+                  _launchedExternalPaymentApp = true;
+                }
                 widget.service.launchCheckout(request.url);
               }
               return NavigationDecision.prevent;
             }
 
-            final ref = _callbackReference(request.url);
-            if (ref != null && !_verifying) {
-              _verifyAndClose(ref);
-              return NavigationDecision.prevent;
-            }
             return NavigationDecision.navigate;
           },
         ),
@@ -241,51 +241,47 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _launchedExternalPaymentApp &&
+        !_settled &&
+        !_verifying) {
+      _launchedExternalPaymentApp = false;
+      _verifyAndClose(widget.auth.reference, silentIfPending: true);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _loadTimeoutTimer?.cancel();
     _intentSub?.cancel();
     super.dispose();
   }
 
-  /// Paystack & OPay redirect to callback URLs with the transaction reference
-  /// (`reference`, `trxref`, `orderNo`) once payment completes.
-  String? _callbackReference(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return null;
-    final ref = uri.queryParameters['reference'] ??
-        uri.queryParameters['trxref'] ??
-        uri.queryParameters['Reference'] ??
-        uri.queryParameters['trx_ref'] ??
-        uri.queryParameters['orderNo'] ??
-        uri.queryParameters['order_no'];
-    if (ref == null || ref.isEmpty) return null;
-    if (ref == widget.auth.reference) return ref;
-    if (widget.auth.reference.isNotEmpty &&
-        (ref.contains(widget.auth.reference) ||
-            widget.auth.reference.contains(ref))) {
-      return widget.auth.reference;
-    }
-    return ref;
-  }
-
-  Future<void> _verifyAndClose(String reference) async {
-    if (_verifying) return;
+  Future<void> _verifyAndClose(
+    String reference, {
+    bool silentIfPending = false,
+  }) async {
+    if (_verifying || _settled) return;
     setState(() {
       _verifying = true;
       _error = null;
     });
     try {
       await widget.service.verifyTopUp(reference);
-      if (!mounted) return;
+      if (!mounted || _settled) return;
+      _settled = true;
       Navigator.of(context).pop(true);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Payment verified — credits updated.')),
+        const SnackBar(content: Text('Payment verified — updated.')),
       );
     } on PaymentException catch (e) {
       if (!mounted) return;
+      final isPending = e.userMessage.toLowerCase().contains('pending');
       setState(() {
         _verifying = false;
-        _error = e.userMessage;
+        _error = (silentIfPending && isPending) ? null : e.userMessage;
       });
     }
   }
@@ -357,7 +353,7 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen> {
               errorMessage: _webViewErrorDetails ??
                   'The secure checkout page could not be loaded right now.',
               onRetry: _retry,
-              onGoBack: () => Navigator.of(context).pop(false),
+              onGoBack: () => Navigator.of(context).pop(null),
               onOpenInBrowser: _openInBrowser,
             ),
           if (_error != null && !_verifying && !_webViewFailed)

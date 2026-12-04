@@ -219,7 +219,7 @@ class _LocationPickerMapState extends State<LocationPickerMap>
       mapController: _mapController,
       initialCenter: widget.initialCenter,
       initialZoom: widget.initialZoom,
-      showMyLocation: _hasLocationPermission,
+      showMyLocation: false,
       myLocationButtonEnabled: false,
       showRecenterFab: true,
       onRecenterTap: () =>

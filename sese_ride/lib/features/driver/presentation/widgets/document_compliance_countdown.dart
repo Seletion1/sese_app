@@ -367,7 +367,8 @@ class _DocumentComplianceSheetState extends State<_DocumentComplianceSheet> {
           ),
         ),
       );
-      if (source == null || !mounted) {
+      if (!mounted) return;
+      if (source == null) {
         setState(() => _busyKey = null);
         return;
       }
@@ -380,7 +381,8 @@ class _DocumentComplianceSheetState extends State<_DocumentComplianceSheet> {
         targetField: item.key,
         userId: widget.driverId,
       );
-      if (file == null || !mounted) {
+      if (!mounted) return;
+      if (file == null) {
         setState(() => _busyKey = null);
         return;
       }
@@ -394,7 +396,8 @@ class _DocumentComplianceSheetState extends State<_DocumentComplianceSheet> {
         lastDate: now.add(const Duration(days: 365 * 10)),
         helpText: 'New Expiry Date — ${item.label}',
       );
-      if (pickedExpiry == null || !mounted) {
+      if (!mounted) return;
+      if (pickedExpiry == null) {
         setState(() => _busyKey = null);
         return;
       }

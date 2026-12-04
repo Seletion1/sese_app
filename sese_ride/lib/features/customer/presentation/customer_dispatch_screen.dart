@@ -540,7 +540,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             _remoteKeys = cfg;
             if (!cfg.enablePaystack && cfg.enableOpay) {
               _selectedOnlineGateway = 'opay';
-            } else if (cfg.enablePaystack) {
+            } else if (cfg.enablePaystack && !cfg.enableOpay) {
               _selectedOnlineGateway = 'paystack';
             }
           });
@@ -1852,21 +1852,23 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     }
     if (!mounted) return;
 
-    // Direct Paystack checkout per order
+    // Direct Paystack/OPay checkout per order
     if (_paymentMethod == 'online' && _paymentMode != 'receiver_pays') {
       try {
         final paymentService = PaymentService();
-        final seseCreditsDiscount = math.min(_availableSeseCredits, totalFare);
-        final netPayableFare = math.max(0.0, totalFare - seseCreditsDiscount);
+        final rawEmail = (widget.user?.email ?? '').trim();
+        final safeEmail = rawEmail.contains('@')
+            ? rawEmail
+            : 'customer@seseride.com';
         final auth = await paymentService.initializePayment(
-          amountNaira: netPayableFare > 0 ? netPayableFare : totalFare,
-          email: widget.user?.email ?? 'customer@seseride.com',
+          amountNaira: totalFare,
+          email: safeEmail,
           purpose: 'trip_payment',
           tripId: tripId,
           gateway: _selectedOnlineGateway,
         );
         if (!mounted) return;
-        final paid = await Navigator.of(context).push<bool>(
+        var paid = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => PaystackCheckoutScreen(
               service: paymentService,
@@ -1874,6 +1876,52 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             ),
           ),
         );
+        // Browser fallback when user tapped "Browser" or WebView failed (`paid == false`)
+        if (paid == false && mounted) {
+          final launched = await paymentService.launchCheckout(auth.authorizationUrl);
+          if (launched && mounted) {
+            final verifyResult = await showDialog<bool>(
+              context: context,
+              barrierDismissible: false,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Complete Payment in Browser'),
+                content: const Text(
+                  'Finish your payment in the browser window, then return here and tap "Verify Payment".',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('Not Paid'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () async {
+                      try {
+                        await paymentService.verifyPayment(auth.reference);
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } on PaymentException catch (pe) {
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(content: Text(pe.userMessage)),
+                          );
+                        }
+                      } catch (_) {
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            const SnackBar(
+                              content: Text('Payment not confirmed yet. Try again shortly.'),
+                            ),
+                          );
+                        }
+                      }
+                    },
+                    child: const Text('Verify Payment'),
+                  ),
+                ],
+              ),
+            );
+            paid = verifyResult == true;
+          }
+        }
         if (paid != true) {
           if (!mounted) return;
           final switchToCash = await showDialog<bool>(
@@ -1932,12 +1980,13 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         }
       } catch (e) {
         debugPrint('Direct payment initiation error: $e');
+        final errMsg = e is PaymentException
+            ? e.userMessage
+            : 'Could not start payment checkout. Please check your connection and try again.';
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: const Text(
-                'Could not start payment checkout. Please check your connection and try again.',
-              ),
+              content: Text(errMsg),
               backgroundColor: Colors.red.shade700,
             ),
           );
@@ -4362,8 +4411,19 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
         : pickup;
 
     final markers = [
-      SeSeMapView.pin(point: pickup, color: Colors.green),
-      if (dropoff != null) SeSeMapView.pin(point: dropoff, color: Colors.red),
+      SeSeMapView.pin(
+        id: 'preview_pickup',
+        point: pickup,
+        color: const Color(0xFF10B981),
+        label: 'CUSTOMER',
+      ),
+      if (dropoff != null)
+        SeSeMapView.pin(
+          id: 'preview_dropoff',
+          point: dropoff,
+          color: const Color(0xFFEF4444),
+          label: 'B',
+        ),
     ];
 
     final polylines = [
@@ -4395,7 +4455,7 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
             mapController: _mapController,
             initialCenter: center,
             initialZoom: 13.0,
-            showMyLocation: true,
+            showMyLocation: false,
             markers: markers,
             polylines: polylines,
           ),

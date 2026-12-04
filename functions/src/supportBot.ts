@@ -32,7 +32,7 @@ import { respondTo, SAFETY_REPLY, HANDOVER_TEXT } from "./supportBrain";
 
 const db = () => admin.firestore();
 
-const GEMINI_MODEL = "gemini-1.5-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const GEMINI_URL =
   `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
@@ -307,18 +307,17 @@ export const onSupportMessageCreated = onDocumentCreated(
 
     if (!userText) {
       if (hasAudio) {
-        await postAiMessage(
+        await escalateChat(
           chatId,
-          "Thanks for your voice note! A support agent will listen to it and reply here shortly.",
-          "voice_note"
+          "voice_note",
+          "User sent a voice note requiring a human agent to listen."
         );
         return;
       }
       if (hasImage) {
         await postAiMessage(
           chatId,
-          "Thanks — I can see the image you've sent. An agent will take a closer look at it. " +
-            "In the meantime, could you tell me briefly what the photo shows?",
+          "Thanks — I received your image! Could you briefly type what issue it shows so I can help right away, or reply 'Agent' to connect directly with a human support agent?",
           "image_only"
         );
         return;
@@ -326,7 +325,9 @@ export const onSupportMessageCreated = onDocumentCreated(
       return;
     }
 
-    // Recent 10 thread context turns for persistent memory & multi-turn dialogue engine.
+    // Recent 10 thread context turns (excluding the triggering message itself)
+    // for accurate multi-turn dialogue awareness.
+    const currentMessageId = event.params.messageId;
     let history: Array<{ senderType: string; text: string }> = [];
     try {
       const recent = await db()
@@ -334,9 +335,10 @@ export const onSupportMessageCreated = onDocumentCreated(
         .doc(chatId)
         .collection("messages")
         .orderBy("timestamp", "desc")
-        .limit(10)
+        .limit(11)
         .get();
       history = recent.docs
+        .filter((d) => d.id !== currentMessageId)
         .reverse()
         .map((d) => ({
           senderType: String(d.data()["senderType"] ?? d.data()["sender"] ?? "user"),
@@ -347,7 +349,7 @@ export const onSupportMessageCreated = onDocumentCreated(
       console.warn(`supportBot: history read failed: ${e}`);
     }
 
-    // ── Primary path: the deterministic engine. No API required. ──────────
+    // ── Primary path: deterministic SeSe Support Brain + live Firestore tools ──
     const userId = String(chatData["userId"] ?? "");
     const userRole = chatData["userRole"] === "driver" ? "driver" : "customer";
 
@@ -367,20 +369,16 @@ export const onSupportMessageCreated = onDocumentCreated(
         await escalateChat(chatId, brainVerdict.reason, msgType);
         return;
       }
-      await postAiMessage(chatId, brainVerdict.reply, brainVerdict.topic);
-      return;
-    }
-
-    // ── Optional path: an LLM, only if explicitly enabled AND configured. ──
-    // Off by default. When it is off (or the key is missing) the engine above
-    // has already answered, so this block is unreachable in the default setup.
-    if (process.env.SUPPORT_BOT_USE_LLM === "true" && process.env.GEMINI_API_KEY) {
-      // Explicit escalation keywords skip the model call.
-      if (messageNeedsHumanHeuristic(userText)) {
-        await escalateChat(chatId, "keyword");
+      // If the deterministic engine had a high-confidence answer (anything
+      // other than generic fallback), return it immediately.
+      if (brainVerdict.topic !== "general_help_guidance") {
+        await postAiMessage(chatId, brainVerdict.reply, brainVerdict.topic);
         return;
       }
+    }
 
+    // ── Secondary path: Gemini LLM when configured & brain hit generic fallback ──
+    if (process.env.GEMINI_API_KEY && process.env.SUPPORT_BOT_USE_LLM !== "false") {
       let verdict: { needsHuman: boolean; reply: string } | null = null;
       try {
         verdict = await askGemini(userText, history);
@@ -389,13 +387,18 @@ export const onSupportMessageCreated = onDocumentCreated(
       }
 
       if (verdict) {
-        if (verdict.needsHuman || messageNeedsHumanHeuristic(verdict.reply)) {
+        if (verdict.needsHuman) {
           await escalateChat(chatId, "model");
           return;
         }
         await postAiMessage(chatId, verdict.reply, "llm");
         return;
       }
+    }
+
+    if (brainVerdict && brainVerdict.kind === "reply") {
+      await postAiMessage(chatId, brainVerdict.reply, brainVerdict.topic);
+      return;
     }
 
     // The engine could not answer and no LLM is configured. Hand over

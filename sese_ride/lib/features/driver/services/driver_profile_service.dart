@@ -136,7 +136,7 @@ class DriverProfile {
       homeAddress: (map['homeAddress'] ?? map['address'] ?? '').toString(),
       verificationStatus:
           (map['verificationStatus'] ?? '').toString(),
-      licenseNo: (map['licenseNo'] ?? '').toString(),
+      licenseNo: (map['licenseNo'] ?? map['licenseNumber'] ?? '').toString(),
       initialVehicleType:
           (map['initialVehicleType'] ?? map['vehicleType'] ?? '').toString(),
       createdAt: when,

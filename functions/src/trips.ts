@@ -464,26 +464,49 @@ export const onTripChatMessage = onDocumentCreated(
       return;
     }
     if (!trip) return;
-    const driverId = String(trip.driver?.driverId ?? "");
-    const customerId = String(trip.customerId ?? "");
-    const senderIsDriver = senderId === driverId;
-    const targetUid = senderIsDriver ? customerId : driverId;
-    if (!targetUid) return;
+    const driverId = String(trip.driver?.driverId ?? trip.driverId ?? "").trim();
+    const customerId = String(trip.customerId ?? "").trim();
+    const senderRole = String(msg.senderRole ?? "").trim();
+    const senderIsDriver = driverId.length > 0 && senderId === driverId;
+    const channel = String(msg.channel ?? "pickup").trim();
     const text = String(msg.text ?? "").trim();
     const isPhoto = String(msg.type ?? "") === "image";
     const preview =
       text.length > 90 ? `${text.slice(0, 90)}…` : text;
-    const senderName = senderIsDriver
-      ? String(trip.driver?.fullName ?? "Your driver")
-      : "Your customer";
-    await notifyCustomer(
-      targetUid,
-      tripId,
-      `New trip message from ${senderName}`,
-      isPhoto ? "📷 Sent a photo" : preview || "Sent a message",
-      "trip_chat_message",
-      { senderId, senderRole: String(msg.senderRole ?? "") },
-      senderIsDriver ? undefined : `driver_${targetUid}`
+    const senderName = senderRole === "support"
+      ? "SeSe Support"
+      : senderIsDriver
+        ? String(trip.driver?.fullName ?? trip.driverName ?? "Your driver")
+        : String(trip.customerName ?? "Your customer");
+
+    const targets: string[] = [];
+    if (senderRole === "support") {
+      if (customerId) targets.push(customerId);
+      if (driverId) targets.push(driverId);
+    } else {
+      const targetUid = senderIsDriver ? customerId : driverId;
+      if (targetUid) targets.push(targetUid);
+    }
+    if (targets.length === 0) return;
+
+    await Promise.allSettled(
+      targets.map((targetUid) =>
+        notifyCustomer(
+          targetUid,
+          tripId,
+          `New trip message from ${senderName}`,
+          isPhoto ? "📷 Sent a photo" : preview || "Sent a message",
+          "trip_chat_message",
+          {
+            senderId,
+            senderRole,
+            senderName,
+            peerName: senderName,
+            channel,
+          },
+          `user_${targetUid}`
+        )
+      )
     );
   }
 );
@@ -1169,7 +1192,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
 
   const isVerifiedCust = await isVerifiedCustomer(customerId);
   const custUserSnap = await db().collection("users").doc(customerId).get();
-  const rawUserSeq = String(custUserSnap.data()?.customerSequentialId ?? custUserSnap.data()?.sequentialId ?? "").trim();
+  const custUserData = custUserSnap.data() ?? {};
+  const rawUserSeq = String(custUserData.customerSequentialId ?? custUserData.sequentialId ?? "").trim();
+  const customerPhotoUrl = String(custUserData.photoUrl ?? custUserData.photoURL ?? "").trim();
   let custSequentialId = rawUserSeq.startsWith("SC") ? rawUserSeq : "";
   if (!custSequentialId) {
     try {
@@ -1191,6 +1216,7 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     customerId,
     ...(custSequentialId ? { customerSequentialId: custSequentialId } : {}),
     customerName,
+    ...(customerPhotoUrl ? { customerPhotoUrl } : {}),
     customerPhone: safeCustomerPhone,
     pickupAddress: resolvedPickupAddress,
     dropoffAddress: resolvedDropoffAddress,
@@ -2895,6 +2921,21 @@ export const advanceTripStatus = guardedOnCall(async (request) => {
       update["dropoffApprovalDriverLocation"] = { lat: dLat, lng: dLng };
       update["dropoffApprovalDistanceMeters"] = distanceM;
       update["dropoffApprovalReason"] = reason;
+    }
+    // Keep driver_status/{driverId}.activeTripStatus & activeTripId synchronized
+    // throughout DRIVER_ARRIVING / DRIVER_ARRIVED / IN_PROGRESS so customer live
+    // tracking rules stay authorized across the entire active trip lifecycle.
+    if (driverId) {
+      const driverStatusRef = db().collection("driver_status").doc(driverId);
+      tx.set(
+        driverStatusRef,
+        {
+          activeTripId: String(tripId),
+          activeTripStatus: String(status),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
     } else if (status === "COMPLETED") {
       update["completedAt"] = admin.firestore.FieldValue.serverTimestamp();
       update["cancellationSource"] = null;

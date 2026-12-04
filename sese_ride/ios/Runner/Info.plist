@@ -102,11 +102,13 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>com.googleusercontent.apps.618721373016-i849gik49vmm0o21j453hopvmhrlg89v</string>
+				<string>seseride</string>
 			</array>
 		</dict>
 	</array>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+		<string>opay</string>
 		<string>comgooglemaps</string>
 		<string>waze</string>
 		<string>maps</string>

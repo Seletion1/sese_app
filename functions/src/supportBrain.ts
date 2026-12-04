@@ -141,7 +141,11 @@ export function normalize(text: string): string {
 }
 
 function has(text: string, ...phrases: string[]): boolean {
-  return phrases.some((p) => text.includes(normalize(p)));
+  const hay = normalize(text);
+  return phrases.some((p) => {
+    const needle = normalize(p);
+    return needle.length > 0 && hay.includes(needle);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +216,7 @@ export interface BrainContext {
 
 /**
  * Tool 1: check_trip_refund_status
+ * Inspects real cancelled trips for the user without faking gateway refunds.
  */
 export async function checkTripRefundStatus(userId: string): Promise<string | null> {
   if (!userId) return null;
@@ -219,7 +224,12 @@ export async function checkTripRefundStatus(userId: string): Promise<string | nu
     const snap = await db()
       .collection("trips")
       .where("customerId", "==", userId)
-      .where("status", "==", "canceled")
+      .where("status", "in", [
+        "CANCELLED",
+        "CANCELLED_BY_CUSTOMER",
+        "CANCELLED_BY_DRIVER",
+        "CANCELLED_WAITING_CASH_SETTLEMENT",
+      ])
       .orderBy("updatedAt", "desc")
       .limit(5)
       .get();
@@ -230,32 +240,46 @@ export async function checkTripRefundStatus(userId: string): Promise<string | nu
 
     for (const doc of snap.docs) {
       const data = doc.data();
-      const canceledBy = String(data["canceledBy"] ?? "");
+      const cancelledBy = String(
+        data["cancelledBy"] ?? data["cancellationSource"] ?? data["canceledBy"] ?? ""
+      ).toLowerCase();
       const isAlreadyRefunded = data["refunded"] === true;
-      const fareKobo = typeof data["fareKobo"] === "number" ? data["fareKobo"] : 0;
-      const paymentMethod = String(data["paymentMethod"] ?? "wallet");
+      const fareAmount =
+        typeof data["fareAmount"] === "number"
+          ? data["fareAmount"]
+          : typeof data["fareKobo"] === "number"
+            ? data["fareKobo"] / 100
+            : 0;
+      const paymentMethod = String(data["paymentMethod"] ?? "cash").toLowerCase();
+      const paymentStatus = String(data["paymentStatus"] ?? "").toLowerCase();
 
       if (isAlreadyRefunded) {
         return (
-          `Your canceled trip (ID: ${doc.id.slice(0, 8)}) has already been fully refunded. ` +
-          `The payment authorization for ${naira(fareKobo > 0 ? fareKobo : (data["estimatedFareKobo"] ?? 0))} was released back to your card/account.`
+          `Your cancelled trip (#${doc.id.slice(0, 8)}) is already marked as refunded` +
+          (fareAmount > 0 ? ` (${nairaFloat(fareAmount)})` : "") +
+          `. Online card/bank refunds typically reflect within 1–5 business days depending on your bank.`
         );
       }
 
-      if (canceledBy === "driver" || paymentMethod === "card" || paymentMethod === "paystack" || data["prePaid"] === true) {
-        const refundKobo = fareKobo > 0 ? fareKobo : Math.round((data["estimatedFareKobo"] ?? 0) as number);
-        if (refundKobo > 0) {
-          await doc.ref.update({
-            refunded: true,
-            refundedAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
+      if (paymentMethod === "cash") {
+        return (
+          `Your recent cancelled trip (#${doc.id.slice(0, 8)}) was booked with Cash, so no online card payment was charged by SeSe. ` +
+          `If you have an issue with a cash cancellation fee, reply 'Agent' and a human support specialist will review it.`
+        );
+      }
 
-          return (
-            `✅ Automated Refund / Release Executed!\n\n` +
-            `Your trip #${doc.id.slice(0, 8)} was canceled. Any online payment authorization of ` +
-            `${naira(refundKobo)} has been released back to your payment card.`
-          );
-        }
+      if (
+        cancelledBy === "driver" ||
+        paymentStatus === "paid" ||
+        paymentStatus === "succeeded" ||
+        data["prePaid"] === true
+      ) {
+        return (
+          `I found your cancelled online-paid trip (#${doc.id.slice(0, 8)}` +
+          (fareAmount > 0 ? `, ${nairaFloat(fareAmount)}` : "") +
+          `). Online refunds for Paystack/OPay transactions are verified and processed back to your original payment method. ` +
+          `If your bank has not reversed the charge within 24 hours, reply 'Agent' with your payment reference so our billing team can trace it immediately.`
+        );
       }
     }
     return null;
@@ -267,14 +291,19 @@ export async function checkTripRefundStatus(userId: string): Promise<string | nu
 
 /**
  * Tool 2: check_verification_status
+ * Reads actual users/{uid}, drivers/{uid}, and drivers/{uid}/vehicles docs.
  */
 export async function checkVerificationStatus(userId: string): Promise<string | null> {
   if (!userId) return null;
   try {
-    const userDoc = await db().collection("users").doc(userId).get();
+    const [userDoc, driverDoc, vehiclesSnap] = await Promise.all([
+      db().collection("users").doc(userId).get(),
+      db().collection("drivers").doc(userId).get(),
+      db().collection("drivers").doc(userId).collection("vehicles").limit(5).get(),
+    ]);
     const userData = userDoc.data() ?? {};
-    const driverDoc = await db().collection("drivers").doc(userId).get();
     const driverData = driverDoc.data() ?? {};
+    const kyc = (userData["kycData"] as Record<string, unknown> | undefined) ?? {};
 
     const customerStatus = String(userData["customerVerificationStatus"] ?? "unverified");
     const isVerifiedCustomer = userData["isVerifiedCustomer"] === true;
@@ -285,35 +314,70 @@ export async function checkVerificationStatus(userId: string): Promise<string | 
     const pendingDocs: string[] = [];
     const missingDocs: string[] = [];
 
-    if (!userData["idNumber"] && !userData["nin"]) missingDocs.push("Government ID / NIN");
-    if (!userData["idFrontUrl"]) missingDocs.push("ID Front Photo");
-    if (!userData["idBackUrl"]) missingDocs.push("ID Back Photo");
-    if (!userData["liveSelfieUrl"] && !userData["photoUrl"]) missingDocs.push("Live Selfie Capture");
+    const hasIdNumber = Boolean(
+      driverData["idNumber"] ||
+      driverData["licenseNo"] ||
+      driverData["licenseNumber"] ||
+      userData["idNumber"] ||
+      userData["ninNumber"] ||
+      userData["nin"] ||
+      kyc["idNumber"]
+    );
+    const hasIdFront = Boolean(driverData["idFrontUrl"] || userData["idFrontUrl"] || kyc["idFrontUrl"]);
+    const hasIdBack = Boolean(driverData["idBackUrl"] || userData["idBackUrl"] || kyc["idBackUrl"]);
+    const hasSelfie = Boolean(
+      driverData["selfieUrl"] ||
+      driverData["photoUrl"] ||
+      userData["selfieUrl"] ||
+      userData["liveSelfieUrl"] ||
+      kyc["selfieUrl"]
+    );
+
+    if (!isVerifiedCustomer && !isProfileVerified) {
+      if (!hasIdNumber) missingDocs.push("Government ID / NIN / License Number");
+      if (!hasIdFront) missingDocs.push("ID Front Photo");
+      if (!hasIdBack) missingDocs.push("ID Back Photo");
+      if (!hasSelfie) missingDocs.push("Live Selfie Capture");
+    }
 
     if (driverDoc.exists) {
-      if (!driverData["vehicleInspectionUrl"]) missingDocs.push("Vehicle Inspection Certificate");
-      if (!driverData["vehicleLicenceUrl"]) missingDocs.push("Vehicle Licence");
-      if (!driverData["insuranceUrl"]) missingDocs.push("Proof of Insurance");
+      const activeVehicles = vehiclesSnap.docs.filter((d) => {
+        const lc = String(d.data()["lifecycleStatus"] ?? "ACTIVE").toUpperCase();
+        return lc !== "ARCHIVED" && d.data()["is_deletion_requested"] !== true;
+      });
+      if (activeVehicles.length === 0) {
+        missingDocs.push("Registered Vehicle");
+      } else if (!isVehicleVerified) {
+        pendingDocs.push("Vehicle Inspection & Approval");
+      }
+      if (driverData["complianceOrderPaused"] === true) {
+        missingDocs.push("Expired Document Renewal (orders currently paused)");
+      }
     }
 
-    if (profileStatus === "pending" || profileStatus === "pending_verification") {
+    if (
+      profileStatus === "pending" ||
+      profileStatus === "pending_verification" ||
+      profileStatus === "pending_review" ||
+      driverData["isPendingReview"] === true
+    ) {
       pendingDocs.push("Driver Profile Audit");
     }
-    if (driverData["isVehicleVerified"] === false && driverData["vehicleCount"] > 0) {
-      pendingDocs.push("Vehicle Inspection & Approval");
+    if (driverData["isPendingPhotoReview"] === true) {
+      pendingDocs.push("Profile Photo Review");
     }
 
     let summary = `📋 Your Verification Status Overview:\n\n`;
-    summary += `• Account Status: ${isVerifiedCustomer ? "Verified Customer ✅" : `Customer Verification: ${customerStatus}`}\n`;
+    summary += `• Customer Verification: ${isVerifiedCustomer ? "Verified ✅" : customerStatus}\n`;
     if (driverDoc.exists) {
-      summary += `• Driver Profile: ${isProfileVerified ? "Approved ✅" : `Status: ${profileStatus}`}\n`;
-      summary += `• Vehicle Status: ${isVehicleVerified ? "Approved ✅" : "Pending Inspection/Review"}\n`;
+      summary += `• Driver Profile: ${isProfileVerified ? "Approved ✅" : profileStatus}\n`;
+      summary += `• Vehicle Status: ${isVehicleVerified ? "Approved ✅" : (vehiclesSnap.empty ? "No vehicle added yet" : "Pending Review")}\n`;
     }
 
     if (missingDocs.length > 0) {
-      summary += `\n⚠️ Missing Documents: ${missingDocs.join(", ")}. Please upload these in your Profile.`;
+      summary += `\n⚠️ Action Needed: ${missingDocs.join(", ")}. You can upload or renew these directly in Profile / Fleet & Vehicles.`;
     } else if (pendingDocs.length > 0) {
-      summary += `\n⏳ Currently under manual review by our audit team: ${pendingDocs.join(", ")}. Approvals are processed promptly.`;
+      summary += `\n⏳ Currently under review by SeSe Hub: ${pendingDocs.join(", ")}. You will be notified as soon as approval completes.`;
     } else {
       summary += `\n🎉 All required documents are submitted and verified!`;
     }
@@ -328,12 +392,26 @@ export async function checkVerificationStatus(userId: string): Promise<string | 
 /**
  * Tool 3: check_wallet_history
  */
-export async function checkWalletHistory(userId: string): Promise<string | null> {
+export async function checkWalletHistory(
+  userId: string,
+  userRole: "driver" | "customer" = "driver"
+): Promise<string | null> {
   if (!userId) return null;
   try {
+    if (userRole === "customer") {
+      return (
+        `💳 Customer Payments Info:\n\n` +
+        `SeSe does not use a stored customer deposit wallet — trips are paid per booking via Cash, Paystack, or OPay Checkout. ` +
+        `You can view your past trip receipts under Trips → History. If you were asking about Driver Sese Credits, switch to Driver Mode or reply 'Agent' for billing help.`
+      );
+    }
+
     const wSnap = await db().collection("wallets").doc(userId).get();
     const wData = wSnap.data() ?? {};
-    const creditBalance = (wData["driverBalance"] as number) ?? (wData["mainWalletBalance"] as number) ?? (((wData["balance"] as number) ?? 0) / 100.0);
+    const creditBalance =
+      (wData["driverBalance"] as number) ??
+      (wData["mainWalletBalance"] as number) ??
+      (((wData["balance"] as number) ?? 0) / 100.0);
 
     const txSnap = await db()
       .collection("wallets")
@@ -363,6 +441,47 @@ export async function checkWalletHistory(userId: string): Promise<string | null>
     return text;
   } catch (e) {
     console.warn(`checkWalletHistory failed for ${userId}: ${e}`);
+    return null;
+  }
+}
+
+/**
+ * Tool 4: check_active_or_recent_trip
+ * Looks up the user's current or most recent trip to give real-time contextual answers.
+ */
+export async function checkActiveOrRecentTrip(
+  userId: string,
+  userRole: "driver" | "customer"
+): Promise<string | null> {
+  if (!userId) return null;
+  try {
+    const field = userRole === "driver" ? "driverId" : "customerId";
+    const snap = await db()
+      .collection("trips")
+      .where(field, "==", userId)
+      .orderBy("updatedAt", "desc")
+      .limit(1)
+      .get();
+    if (snap.empty) return null;
+    const doc = snap.docs[0];
+    const d = doc.data();
+    const status = String(d["status"] ?? "UNKNOWN");
+    const pickup = String((d["pickup"] as Record<string, unknown> | undefined)?.["address"] ?? "Pickup");
+    const dropoff = String((d["dropoff"] as Record<string, unknown> | undefined)?.["address"] ?? "Drop-off");
+    const fare = typeof d["fareAmount"] === "number" ? nairaFloat(d["fareAmount"]) : String(d["fareFormatted"] ?? "");
+    const driverName = String(d["driverName"] ?? (d["driver"] as Record<string, unknown> | undefined)?.["fullName"] ?? "");
+    const pinRequired = d["deliveryPinRequired"] === true;
+
+    let msg = `🚕 Latest Trip (#${doc.id.slice(0, 8)}):\n\n`;
+    msg += `• Status: ${status.replace(/_/g, " ")}\n`;
+    msg += `• Route: ${pickup} → ${dropoff}\n`;
+    if (fare) msg += `• Fare: ${fare}\n`;
+    if (driverName && userRole === "customer") msg += `• Driver: ${driverName}\n`;
+    if (pinRequired) msg += `• Delivery PIN: Required at drop-off before completing delivery.\n`;
+    msg += `\nYou can use in-app Chat or Call directly on the live trip screen, or reply 'Agent' if you need live intervention.`;
+    return msg;
+  } catch (e) {
+    console.warn(`checkActiveOrRecentTrip failed for ${userId}: ${e}`);
     return null;
   }
 }
@@ -563,8 +682,143 @@ const ARTICLES: Article[] = [
     answer:
       `Fares are calculated automatically before you confirm:\n\n` +
       `Trip Fare = Base Fee + (Distance × per-km rate) + (Time × per-minute rate).\n` +
-      `Base fees range from ${naira(PRICING.bicycle.base)} (Bicycle) up to ${naira(PRICING.truck.base)} (Truck). ` +
-      `For a Car, the base fare is ${naira(PRICING.car.base)} plus ₦${PRICING.car.perKm}/km and ₦${PRICING.car.perMin}/min.`,
+      `Base fees start from ${nairaFloat(PRICING.bicycle.base)} (Bicycle) up to ${nairaFloat(PRICING.truck.base)} (Truck). ` +
+      `For a Car, the base fare is ${nairaFloat(PRICING.car.base)} plus ₦${PRICING.car.perKm}/km and ₦${PRICING.car.perMin}/min.`,
+  },
+  {
+    topic: "how_to_book",
+    triggers: [
+      "how to book", "book a ride", "book delivery", "send parcel", "send package",
+      "order a ride", "request ride", "request delivery", "how do i order",
+    ],
+    answer:
+      `How to Book a Ride or Delivery:\n\n` +
+      `1. Open the SeSe Ride home screen and choose Ride or Delivery.\n` +
+      `2. Enter your Pickup and Drop-off addresses (or pin them on the map).\n` +
+      `3. Select your vehicle category (Bicycle, Motorcycle, Tricycle/Keke, Car, Van, or Truck) and payment method (Cash, Paystack, or OPay).\n` +
+      `4. Tap Confirm to dispatch nearby verified drivers (or accept driver bids in the pool).`,
+  },
+  {
+    topic: "delivery_pin",
+    triggers: [
+      "delivery pin", "dropoff pin", "drop off pin", "pin code", "verify pin",
+      "skip pin", "recipient pin", "receiver pin", "otp delivery",
+    ],
+    answer:
+      `Delivery PIN & Drop-off Confirmation:\n\n` +
+      `• When a Delivery PIN is enabled, the recipient shares the 4-digit PIN with the driver upon receiving the parcel so the driver can complete delivery.\n` +
+      `• If the recipient forgot the PIN, the sender can view it on the Live Trip screen or approve drop-off directly when the driver requests drop-off approval.\n` +
+      `• Never share your Delivery PIN before inspecting and receiving your parcel.`,
+  },
+  {
+    topic: "driver_late_or_issue",
+    triggers: [
+      "driver late", "driver not moving", "driver stuck", "wrong route", "driver taking long",
+      "driver didnt come", "driver did not come", "cant reach driver", "driver not picking",
+      "no driver found", "searching long", "taking too long",
+    ],
+    answer:
+      `Driver Delay or Live Trip Help:\n\n` +
+      `• Use the in-app Chat or Call button on your Live Trip screen to contact your driver directly.\n` +
+      `• If a driver has not arrived or isn't moving, you can cancel free within 3 minutes of acceptance (or tap Reassign / Boost Fare if still searching).\n` +
+      `• If your driver asks for extra cash outside the agreed fare or refuses to complete a trip, reply 'Agent' with your Trip ID and we will step in right away.`,
+  },
+  {
+    topic: "lost_item",
+    triggers: [
+      "lost item", "forgot my", "left my", "left bag", "left phone", "forgot phone",
+      "missing item", "lost property", "forgot something",
+    ],
+    answer:
+      `Lost Item in a Vehicle:\n\n` +
+      `1. Open Trips → History and tap the completed trip to check the driver's details.\n` +
+      `2. If the trip ended recently, use the in-app Contact / Call option to coordinate a return with your driver.\n` +
+      `3. If you can no longer reach the driver, reply 'Agent' with your Trip ID and a description of the item so our team can contact the driver immediately.`,
+  },
+  {
+    topic: "payment_troubleshooting",
+    triggers: [
+      "payment failed", "card declined", "opay failed", "opay not working", "paystack failed",
+      "double charge", "charged twice", "debited", "overcharged", "switch to cash",
+      "checkout failed", "bank transfer", "payment pending",
+    ],
+    answer:
+      `Payment & Checkout Troubleshooting:\n\n` +
+      `• Pending OPay / Paystack Payment: Tap "I've Paid — Verify" on the checkout screen or wait 30 seconds for automatic confirmation.\n` +
+      `• Card / Checkout Failed: Try switching between Paystack and OPay, using the Browser fallback button, or switching the trip to Cash.\n` +
+      `• Debited Twice or Uncredited Top-Up: Automatic gateway verification prevents duplicate settlement, and any failed debit reverses within 24 hours. Reply 'Agent' with your payment reference if you need a manual trace.`,
+  },
+  {
+    topic: "bidding_and_pool",
+    triggers: [
+      "bid", "bidding", "counter offer", "order pool", "marketplace", "boost fare",
+      "driver offer", "accept bid", "reject bid",
+    ],
+    answer:
+      `Order Pool & Bidding Guide:\n\n` +
+      `• Customers can boost their fare or review driver bids when an order enters the pool — accepting a bid assigns that driver immediately at the agreed fare.\n` +
+      `• Drivers can view nearby open orders in the Order Pool, submit a bid, and wait for the customer's confirmation before heading to pickup.`,
+  },
+  {
+    topic: "waiting_and_split",
+    triggers: [
+      "waiting fee", "waiting time", "split payment", "receiver pays", "sender pays",
+    ],
+    answer:
+      `Waiting Fees & Split Payments:\n\n` +
+      `• Waiting Time: Drivers wait free for the grace period after arriving at pickup; extended waiting beyond the grace window may incur a per-minute waiting fee shown on the trip receipt.\n` +
+      `• Payment Modes: Deliveries support Sender Pays, Receiver Pays, or Split Payment (shared between sender and receiver).`,
+  },
+  {
+    topic: "driver_go_online_issues",
+    triggers: [
+      "cant go online", "cannot go online", "unable to go online", "not receiving orders",
+      "no orders", "floating bubble", "overlay permission", "gps not working", "location permission",
+      "expired document", "renew document", "document renewal",
+    ],
+    answer:
+      `Driver Online & Dispatch Checklist:\n\n` +
+      `1. Verification: Make sure your Driver Profile AND at least one Vehicle are Approved, and no documents (Driver's License, Vehicle License, Insurance, Inspection) are expired — renew expired docs under Profile → Document Compliance.\n` +
+      `2. Sese Credits: Ensure your Sese Credits balance is at least ₦1.00.\n` +
+      `3. Permissions: Enable Location (Allow all the time / While in use), Notifications, and Display Over Other Apps (for the floating bubble & incoming order alerts).\n` +
+      `If all 3 look good and you still can't go online, reply 'Agent' and we'll inspect your account live.`,
+  },
+  {
+    topic: "login_and_account",
+    triggers: [
+      "cant login", "cannot login", "login issue", "otp not received", "verification code",
+      "forgot password", "reset password", "google sign in", "suspended", "account blocked",
+      "change phone", "change email", "update profile",
+    ],
+    answer:
+      `Login, OTP & Account Help:\n\n` +
+      `• Forgot Password: Tap "Forgot Password" on the login screen to receive a reset link via email.\n` +
+      `• OTP Delayed: Check your spam/junk folder or SMS signal, wait 60 seconds, and tap Resend OTP.\n` +
+      `• Profile Updates: Update your name, address, or photo in Profile & Settings (verified profile photos can be updated once every 180 days).\n` +
+      `• Suspended or Restricted Account: Reply 'Agent' with your registered email/phone to request a compliance review.`,
+  },
+  {
+    topic: "receipts_and_history",
+    triggers: [
+      "receipt", "trip history", "past trips", "invoice", "earnings", "commission history",
+    ],
+    answer:
+      `Receipts, Trip History & Driver Earnings:\n\n` +
+      `• Customers: Open the Trips tab to view completed trips, fare breakdowns, and receipts.\n` +
+      `• Drivers: Open Earnings / Sese Credits to see daily/weekly totals, completed trips, and commission ledger entries.`,
+  },
+  {
+    topic: "app_bug_or_crash",
+    triggers: [
+      "app crash", "black screen", "freezing", "app slow", "map not loading", "chat not working",
+      "call not working", "bug", "error", "glitch",
+    ],
+    answer:
+      `Quick App Troubleshooting:\n\n` +
+      `1. Check that you have a stable mobile data or Wi-Fi connection.\n` +
+      `2. Close and reopen SeSe Ride (make sure you are on the latest version).\n` +
+      `3. Confirm Location, Microphone (for in-app calls), and Notification permissions are allowed in phone settings.\n` +
+      `If the issue persists, reply 'Agent' and tell us which screen it happened on so our engineering team can fix it.`,
   },
   {
     topic: "capabilities",
@@ -651,6 +905,7 @@ function bestArticle(text: string): Article | null {
     return ARTICLES.find((a) => a.topic === "capabilities") ?? null;
   }
 
+  let standaloneMatch: Article | null = null;
   for (const article of ARTICLES) {
     let score = 0;
     for (const trigger of article.triggers) {
@@ -659,15 +914,19 @@ function bestArticle(text: string): Article | null {
         score += t.includes(" ") ? 3 : 1;
       }
     }
-    if (article.standalone && score > 0) {
-      return article;
+    if (article.standalone) {
+      if (score > 0 && !standaloneMatch) {
+        standaloneMatch = article;
+      }
+      continue;
     }
     if (score > bestScore) {
       bestScore = score;
       best = article;
     }
   }
-  return bestScore >= 1 ? best : null;
+  if (bestScore >= 1 && best) return best;
+  return standaloneMatch;
 }
 
 // ---------------------------------------------------------------------------
@@ -759,19 +1018,48 @@ export async function respondTo(
       userText,
       "check my balance",
       "my wallet balance",
+      "my balance",
+      "my credits",
+      "my sese credits",
       "my transaction history",
       "my topup history",
       "my wallet history",
       "how much do i have"
     )
   ) {
-    const walletResult = await checkWalletHistory(ctx.userId);
+    const walletResult = await checkWalletHistory(ctx.userId, ctx.userRole);
     if (walletResult) {
       return {
         kind: "reply",
         topic: "wallet_history_lookup",
         intent: "financials_wallet",
         reply: walletResult,
+      };
+    }
+  }
+
+  // Tool 4: Active / Recent Trip Status Lookup
+  if (
+    has(
+      userText,
+      "my trip status",
+      "where is my driver",
+      "where is my ride",
+      "my current trip",
+      "my active trip",
+      "track my order",
+      "status of my order",
+      "my last trip",
+      "my recent trip"
+    )
+  ) {
+    const tripResult = await checkActiveOrRecentTrip(ctx.userId, ctx.userRole);
+    if (tripResult) {
+      return {
+        kind: "reply",
+        topic: "trip_status_lookup",
+        intent: "ride_delivery_ops",
+        reply: tripResult,
       };
     }
   }

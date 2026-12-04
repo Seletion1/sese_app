@@ -60,19 +60,30 @@ class _DriverProfileApprovalsTabState
             'PENDING',
           ])
           .snapshots();
+      final stream4 = _db
+          .collection('drivers')
+          .where(DriverVerification.fieldIsPendingPhotoReview, isEqualTo: true)
+          .snapshots();
 
       late final StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>> controller;
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map1 = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map2 = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map3 = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map4 = {};
 
       StreamSubscription? sub1;
       StreamSubscription? sub2;
       StreamSubscription? sub3;
+      StreamSubscription? sub4;
 
       void emit() {
         final combined = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-        for (final doc in [...map1.values, ...map2.values, ...map3.values]) {
+        for (final doc in [
+          ...map1.values,
+          ...map2.values,
+          ...map3.values,
+          ...map4.values,
+        ]) {
           final matches = showIncomplete
               ? DriverVerification.isIncompleteOnboardingDoc(doc.data())
               : DriverVerification.isPendingDriverKycDoc(doc.data());
@@ -92,25 +103,40 @@ class _DriverProfileApprovalsTabState
             map1 = {for (var d in snap.docs) d.id: d};
             emit();
           }, onError: (e) {
-            if (map2.isEmpty && map3.isEmpty) controller.addError(e);
+            if (map2.isEmpty && map3.isEmpty && map4.isEmpty) {
+              controller.addError(e);
+            }
           });
           sub2 = stream2.listen((snap) {
             map2 = {for (var d in snap.docs) d.id: d};
             emit();
           }, onError: (e) {
-            if (map1.isEmpty && map3.isEmpty) controller.addError(e);
+            if (map1.isEmpty && map3.isEmpty && map4.isEmpty) {
+              controller.addError(e);
+            }
           });
           sub3 = stream3.listen((snap) {
             map3 = {for (var d in snap.docs) d.id: d};
             emit();
           }, onError: (e) {
-            if (map1.isEmpty && map2.isEmpty) controller.addError(e);
+            if (map1.isEmpty && map2.isEmpty && map4.isEmpty) {
+              controller.addError(e);
+            }
+          });
+          sub4 = stream4.listen((snap) {
+            map4 = {for (var d in snap.docs) d.id: d};
+            emit();
+          }, onError: (e) {
+            if (map1.isEmpty && map2.isEmpty && map3.isEmpty) {
+              controller.addError(e);
+            }
           });
         },
         onCancel: () async {
           await sub1?.cancel();
           await sub2?.cancel();
           await sub3?.cancel();
+          await sub4?.cancel();
           if (!controller.isClosed) {
             await controller.close();
           }
@@ -151,15 +177,33 @@ class _DriverProfileApprovalsTabState
     } catch (_) {}
   }
 
-  Future<void> _approve(String driverId, String name) async {
+  Future<void> _approve(
+    String driverId,
+    String name, {
+    Map<String, dynamic>? data,
+  }) async {
     try {
+      final pendingPhotoUrl =
+          (data?[DriverVerification.fieldPendingPhotoUrl] ?? '')
+              .toString()
+              .trim();
       final update = <String, dynamic>{
         'profileStatus': 'approved',
         DriverVerification.fieldStatus: DriverVerification.approved,
         DriverVerification.fieldProfileVerified: true,
         'isPendingReview': false,
         'isActive': true,
-        'profileApprovedAt': DateTime.now().toIso8601String(),
+        'profileApprovedAt': FieldValue.serverTimestamp(),
+        DriverVerification.fieldLastPhotoApprovedAt:
+            FieldValue.serverTimestamp(),
+        if (pendingPhotoUrl.isNotEmpty) ...{
+          'photoUrl': pendingPhotoUrl,
+          'selfieUrl': pendingPhotoUrl,
+          DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+          DriverVerification.fieldIsPendingPhotoReview: false,
+          DriverVerification.fieldPhotoVerificationStatus: 'approved',
+          DriverVerification.fieldPhotoRejectionReason: FieldValue.delete(),
+        },
       };
       await _db.collection('drivers').doc(driverId).set(
             update,
@@ -170,7 +214,9 @@ class _DriverProfileApprovalsTabState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Driver $name profile APPROVED.'),
+          content: Text(pendingPhotoUrl.isNotEmpty
+              ? 'Driver $name photo & profile APPROVED.'
+              : 'Driver $name profile APPROVED.'),
           backgroundColor: Colors.green.shade800,
         ),
       );
@@ -185,21 +231,44 @@ class _DriverProfileApprovalsTabState
     }
   }
 
-  Future<void> _reject(String driverId, String name) async {
+  Future<void> _reject(
+    String driverId,
+    String name, {
+    Map<String, dynamic>? data,
+  }) async {
     final reason = await showDialog<String>(
       context: context,
       builder: (ctx) => _DriverProfileRejectionDialog(name: name),
     );
     if (reason == null || reason.isEmpty) return;
     try {
-      final update = <String, dynamic>{
-        'profileStatus': 'rejected',
-        DriverVerification.fieldStatus: DriverVerification.rejected,
-        DriverVerification.fieldProfileVerified: false,
-        'isPendingReview': false,
-        'isActive': false,
-        'profileRejectionReason': reason,
-      };
+      final pendingPhotoUrl =
+          (data?[DriverVerification.fieldPendingPhotoUrl] ?? '')
+              .toString()
+              .trim();
+      final isPhotoOnlyResubmission = pendingPhotoUrl.isNotEmpty &&
+          data?[DriverVerification.fieldProfileVerified] == true;
+      final update = isPhotoOnlyResubmission
+          ? <String, dynamic>{
+              DriverVerification.fieldIsPendingPhotoReview: false,
+              DriverVerification.fieldPhotoVerificationStatus: 'rejected',
+              DriverVerification.fieldPhotoRejectionReason: reason,
+              DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+            }
+          : <String, dynamic>{
+              'profileStatus': 'rejected',
+              DriverVerification.fieldStatus: DriverVerification.rejected,
+              DriverVerification.fieldProfileVerified: false,
+              'isPendingReview': false,
+              'isActive': false,
+              'profileRejectionReason': reason,
+              if (pendingPhotoUrl.isNotEmpty) ...{
+                DriverVerification.fieldIsPendingPhotoReview: false,
+                DriverVerification.fieldPhotoVerificationStatus: 'rejected',
+                DriverVerification.fieldPhotoRejectionReason: reason,
+                DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+              },
+            };
       await _db.collection('drivers').doc(driverId).set(
             update,
             SetOptions(merge: true),
@@ -209,7 +278,9 @@ class _DriverProfileApprovalsTabState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Driver $name profile REJECTED.'),
+          content: Text(isPhotoOnlyResubmission
+              ? 'Driver $name resubmitted photo REJECTED.'
+              : 'Driver $name profile REJECTED.'),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -333,8 +404,8 @@ class _DriverProfileApprovalsTabState
                     onRecomputeCanGoOnline: _recomputeCanGoOnline,
                     onQuickApprove: _showIncompleteOnboarding
                         ? null
-                        : () => _approve(doc.id, name),
-                    onQuickReject: () => _reject(doc.id, name),
+                        : () => _approve(doc.id, name, data: data),
+                    onQuickReject: () => _reject(doc.id, name, data: data),
                   );
                 },
               );
@@ -436,14 +507,31 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
       };
     }
 
-    final anyRejected =
-        _decisions.values.any((d) => d.isRejected);
-    final allKeyFieldsApproved = ['homeAddress', 'idFront', 'selfie']
-        .every((f) => _decisions[f]?.isApproved == true);
+    final pendingPhotoUrl =
+        (widget.data[DriverVerification.fieldPendingPhotoUrl] ?? '')
+            .toString()
+            .trim();
+    final isPhotoOnlyResubmission = pendingPhotoUrl.isNotEmpty &&
+        widget.data[DriverVerification.fieldProfileVerified] == true;
+    final photoDecisionKey =
+        pendingPhotoUrl.isNotEmpty ? 'pendingPhoto' : 'selfie';
+
+    final anyRejected = _decisions.values.any((d) => d.isRejected);
+    final allKeyFieldsApproved = isPhotoOnlyResubmission
+        ? (_decisions['pendingPhoto']?.isApproved == true)
+        : ['homeAddress', 'idFront', photoDecisionKey]
+            .every((f) => _decisions[f]?.isApproved == true);
 
     String overallStatus;
     bool isProfileVerified;
-    if (anyRejected) {
+    if (isPhotoOnlyResubmission) {
+      overallStatus = _decisions['pendingPhoto']?.isRejected == true
+          ? DriverVerification.rejected
+          : (_decisions['pendingPhoto']?.isApproved == true
+              ? DriverVerification.approved
+              : DriverVerification.pending);
+      isProfileVerified = true;
+    } else if (anyRejected) {
       overallStatus = DriverVerification.rejected;
       isProfileVerified = false;
     } else if (allKeyFieldsApproved && _decisions.isNotEmpty) {
@@ -464,19 +552,71 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
 
     setState(() => _submitting = true);
     try {
-      final update = <String, dynamic>{
-        DriverVerification.fieldReviewStatus: fieldReviewStatus,
-        DriverVerification.fieldStatus: overallStatus,
-        DriverVerification.fieldProfileVerified: isProfileVerified,
-        'isPendingReview': false,
-        'isActive': isProfileVerified,
-      };
-      if (overallStatus == DriverVerification.approved) {
-        update['profileApprovedAt'] = DateTime.now().toIso8601String();
-        update['profileStatus'] = 'approved';
-      } else if (overallStatus == DriverVerification.rejected) {
-        update[DriverVerification.fieldProfileRejectionReason] = rejectedSummary;
-        update['profileStatus'] = 'rejected';
+      final Map<String, dynamic> update;
+      if (isPhotoOnlyResubmission) {
+        if (overallStatus == DriverVerification.approved) {
+          update = <String, dynamic>{
+            DriverVerification.fieldReviewStatus: fieldReviewStatus,
+            'photoUrl': pendingPhotoUrl,
+            'selfieUrl': pendingPhotoUrl,
+            DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+            DriverVerification.fieldIsPendingPhotoReview: false,
+            DriverVerification.fieldPhotoVerificationStatus: 'approved',
+            DriverVerification.fieldPhotoRejectionReason: FieldValue.delete(),
+            DriverVerification.fieldLastPhotoApprovedAt:
+                FieldValue.serverTimestamp(),
+          };
+        } else if (overallStatus == DriverVerification.rejected) {
+          update = <String, dynamic>{
+            DriverVerification.fieldReviewStatus: fieldReviewStatus,
+            DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+            DriverVerification.fieldIsPendingPhotoReview: false,
+            DriverVerification.fieldPhotoVerificationStatus: 'rejected',
+            DriverVerification.fieldPhotoRejectionReason: rejectedSummary,
+          };
+        } else {
+          update = <String, dynamic>{
+            DriverVerification.fieldReviewStatus: fieldReviewStatus,
+          };
+        }
+      } else {
+        update = <String, dynamic>{
+          DriverVerification.fieldReviewStatus: fieldReviewStatus,
+          DriverVerification.fieldStatus: overallStatus,
+          DriverVerification.fieldProfileVerified: isProfileVerified,
+          'isPendingReview': false,
+          'isActive': isProfileVerified,
+        };
+        if (overallStatus == DriverVerification.approved) {
+          update['profileApprovedAt'] = FieldValue.serverTimestamp();
+          update[DriverVerification.fieldLastPhotoApprovedAt] =
+              FieldValue.serverTimestamp();
+          update['profileStatus'] = 'approved';
+          if (pendingPhotoUrl.isNotEmpty) {
+            update['photoUrl'] = pendingPhotoUrl;
+            update['selfieUrl'] = pendingPhotoUrl;
+            update[DriverVerification.fieldPendingPhotoUrl] =
+                FieldValue.delete();
+            update[DriverVerification.fieldIsPendingPhotoReview] = false;
+            update[DriverVerification.fieldPhotoVerificationStatus] =
+                'approved';
+            update[DriverVerification.fieldPhotoRejectionReason] =
+                FieldValue.delete();
+          }
+        } else if (overallStatus == DriverVerification.rejected) {
+          update[DriverVerification.fieldProfileRejectionReason] =
+              rejectedSummary;
+          update['profileStatus'] = 'rejected';
+          if (pendingPhotoUrl.isNotEmpty) {
+            update[DriverVerification.fieldIsPendingPhotoReview] = false;
+            update[DriverVerification.fieldPhotoVerificationStatus] =
+                'rejected';
+            update[DriverVerification.fieldPhotoRejectionReason] =
+                rejectedSummary;
+            update[DriverVerification.fieldPendingPhotoUrl] =
+                FieldValue.delete();
+          }
+        }
       }
       await widget.firestore.collection('drivers').doc(widget.driverId).set(
             update,
@@ -613,14 +753,14 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
   }
 
   String _formatDate(dynamic raw) {
-    final s = (raw ?? '').toString().trim();
-    if (s.isEmpty) return '';
-    final parsed = DateTime.tryParse(s);
+    if (raw == null) return '';
+    final parsed = DocumentComplianceSummary.parseDate(raw);
     if (parsed != null) {
       final m = parsed.month.toString().padLeft(2, '0');
       final d = parsed.day.toString().padLeft(2, '0');
       return '${parsed.year}-$m-$d';
     }
+    final s = raw.toString().trim();
     return s;
   }
 
@@ -790,17 +930,18 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
             _fieldReviewRow(
                 'gender', 'Gender', (data['gender'] ?? '').toString().trim()),
             _fieldReviewRow('id', 'ID', _formatId(data)),
-            if ((data['idExpiryDate'] ?? '').toString().trim().isNotEmpty)
+            if (_formatDate(data['idExpiryDate']).isNotEmpty)
               _fieldReviewRow('idExpiry', 'ID Expiry',
                   _formatDate(data['idExpiryDate'])),
-            if ((data['licenseExpiry'] ?? '').toString().trim().isNotEmpty &&
-                (data['licenseExpiry'] ?? '') != (data['idExpiryDate'] ?? ''))
+            if (_formatDate(data['licenseExpiry']).isNotEmpty &&
+                _formatDate(data['licenseExpiry']) !=
+                    _formatDate(data['idExpiryDate']))
               _fieldReviewRow('licenseExpiry', "Driver's License Expiry",
                   _formatDate(data['licenseExpiry'])),
-            if ((data['inspectionExpiry'] ?? '').toString().trim().isNotEmpty)
+            if (_formatDate(data['inspectionExpiry']).isNotEmpty)
               _fieldReviewRow('inspectionExpiry', 'Inspection Expiry',
                   _formatDate(data['inspectionExpiry'])),
-            if ((data['insuranceExpiry'] ?? '').toString().trim().isNotEmpty)
+            if (_formatDate(data['insuranceExpiry']).isNotEmpty)
               _fieldReviewRow('insuranceExpiry', 'Insurance Expiry',
                   _formatDate(data['insuranceExpiry'])),
             _fieldReviewRow(
@@ -877,6 +1018,54 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
               ),
               const SizedBox(height: 6),
             ],
+            if ((data['licenseRenewalUrl'] ?? '').toString().trim().isNotEmpty ||
+                (data['inspectionRenewalUrl'] ?? '')
+                    .toString()
+                    .trim()
+                    .isNotEmpty ||
+                (data['insuranceRenewalUrl'] ?? '')
+                    .toString()
+                    .trim()
+                    .isNotEmpty) ...[
+              const SizedBox(height: 4),
+              const Text('Uploaded Renewals',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if ((data['licenseRenewalUrl'] ?? '')
+                      .toString()
+                      .trim()
+                      .isNotEmpty)
+                    CachedDocumentThumbnailChip(
+                      imageUrl: data['licenseRenewalUrl'].toString().trim(),
+                      label: "Driver's License Renewal",
+                      fallbackIcon: Icons.badge_outlined,
+                    ),
+                  if ((data['inspectionRenewalUrl'] ?? '')
+                      .toString()
+                      .trim()
+                      .isNotEmpty)
+                    CachedDocumentThumbnailChip(
+                      imageUrl: data['inspectionRenewalUrl'].toString().trim(),
+                      label: 'Inspection Renewal',
+                      fallbackIcon: Icons.fact_check_outlined,
+                    ),
+                  if ((data['insuranceRenewalUrl'] ?? '')
+                      .toString()
+                      .trim()
+                      .isNotEmpty)
+                    CachedDocumentThumbnailChip(
+                      imageUrl: data['insuranceRenewalUrl'].toString().trim(),
+                      label: 'Insurance Renewal',
+                      fallbackIcon: Icons.verified_user_outlined,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
             // Vehicle / Bike Details section
             _DriverVehiclesSummary(
               driverId: widget.driverId,
@@ -885,8 +1074,16 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                   (data['initialVehicleType'] ?? data['vehicleType'] ?? '')
                       .toString()
                       .trim(),
-              fallbackLicenseNo:
-                  (data['licenseNo'] ?? '').toString().trim(),
+              fallbackLicenseNo: (data['licenseNo'] ??
+                      data['licenseNumber'] ??
+                      ((data['idType'] ?? '')
+                              .toString()
+                              .toLowerCase()
+                              .contains('license')
+                          ? (data['idNumber'] ?? '')
+                          : ''))
+                  .toString()
+                  .trim(),
             ),
             const SizedBox(height: 12),
             if (!isIncomplete)
@@ -1059,6 +1256,23 @@ class _DriverVehiclesSummary extends StatelessWidget {
                 final photoUrls = docsMap.entries
                     .where((e) => e.value.toString().trim().isNotEmpty)
                     .toList();
+                final rawExpiries = v['documentExpiries'] is Map
+                    ? Map<String, dynamic>.from(v['documentExpiries'] as Map)
+                    : <String, dynamic>{};
+                final parsedExpiries = <MapEntry<String, DateTime>>[];
+                for (final e in rawExpiries.entries) {
+                  final dt = DocumentComplianceSummary.parseDate(e.value);
+                  if (dt != null) {
+                    parsedExpiries.add(MapEntry(e.key, dt));
+                  }
+                }
+                final vehicleCategory = VehicleCategory.fromString(category);
+                final reqSlots =
+                    VehicleDocumentRequirements.forCategory(vehicleCategory)
+                        .slots;
+                final slotLabelMap = {
+                  for (final s in reqSlots) s.key: s.label,
+                };
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Column(
@@ -1077,11 +1291,59 @@ class _DriverVehiclesSummary extends StatelessWidget {
                               .map(
                                 (e) => CachedDocumentThumbnailChip(
                                   imageUrl: e.value.toString().trim(),
-                                  label: e.key,
+                                  label: slotLabelMap[e.key] ?? e.key,
                                   fallbackIcon: Icons.directions_bike_outlined,
                                 ),
                               )
                               .toList(),
+                        ),
+                      ],
+                      if (parsedExpiries.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: parsedExpiries.map((e) {
+                            final d = e.value;
+                            final expired = !d.isAfter(DateTime.now());
+                            final soon = !expired &&
+                                d.difference(DateTime.now()) <=
+                                    const Duration(days: 7);
+                            final label = slotLabelMap[e.key] ?? e.key;
+                            final dateStr =
+                                '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: expired
+                                    ? Colors.red.shade50
+                                    : soon
+                                        ? Colors.orange.shade50
+                                        : Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: expired
+                                      ? Colors.red.shade300
+                                      : soon
+                                          ? Colors.orange.shade300
+                                          : Colors.green.shade300,
+                                ),
+                              ),
+                              child: Text(
+                                '$label exp: $dateStr${expired ? " (EXPIRED)" : ""}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: expired
+                                      ? Colors.red.shade900
+                                      : soon
+                                          ? Colors.orange.shade900
+                                          : Colors.green.shade900,
+                                ),
+                              ),
+                            );
+                          }).toList(),
                         ),
                       ],
                     ],

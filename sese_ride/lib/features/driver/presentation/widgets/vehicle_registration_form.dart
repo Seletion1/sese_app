@@ -216,6 +216,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
       // Required upload set changes shape per category — reset it so a
       // stale car photo can never satisfy a bicycle slot (and vice versa).
       _uploads.clear();
+      _documentExpiries.clear();
     });
   }
 

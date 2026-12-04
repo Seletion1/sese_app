@@ -90,7 +90,7 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
         'updatedAt': DateTime.now().toIso8601String(),
       });
       await _db.collection('drivers').doc(vehicle.driverId).set(
-        {'isVehicleVerified': true},
+        {'isVehicleVerified': true, 'vehicleStatus': 'verified'},
         SetOptions(merge: true),
       );
       await _recomputeCanGoOnline(vehicle.driverId);
@@ -441,11 +441,12 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
     String? licenseUrl;
     for (final slot in req.documents) {
       if (slot.key == 'vehicle_license') {
-        licenseUrl = veh.documents[slot.label];
+        licenseUrl = veh.documents[slot.label] ?? veh.documents[slot.key];
         break;
       }
     }
-    licenseUrl ??= veh.documents['Vehicle License'];
+    licenseUrl ??=
+        veh.documents['Vehicle License'] ?? veh.documents['vehicle_license'];
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
@@ -499,22 +500,36 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
   Widget _buildCategoryDocuments(VehicleModel veh) {
     final req = VehicleDocumentRequirements.forCategory(veh.category);
     final docs = veh.documents;
-    final inspectionLabels =
-        req.inspections.map((s) => s.label).toSet();
+    final slotByKey = {for (final s in req.slots) s.key: s};
+    final slotByLabel = {for (final s in req.slots) s.label: s};
+    final inspectionKeys = {
+      ...req.inspections.map((s) => s.label),
+      ...req.inspections.map((s) => s.key),
+    };
+    final documentKeys = {
+      ...req.documents.map((s) => s.label),
+      ...req.documents.map((s) => s.key),
+    };
     final ownershipEntries = <MapEntry<String, String>>[];
     final inspectionEntries = <MapEntry<String, String>>[];
     final extraEntries = <MapEntry<String, String>>[];
     for (final e in docs.entries) {
-      if (inspectionLabels.contains(e.key)) {
-        inspectionEntries.add(e);
-      } else if (req.documents.any((s) => s.label == e.key)) {
-        ownershipEntries.add(e);
+      final displayLabel =
+          slotByLabel[e.key]?.label ?? slotByKey[e.key]?.label ?? e.key;
+      final normalized = MapEntry(displayLabel, e.value);
+      if (inspectionKeys.contains(e.key)) {
+        inspectionEntries.add(normalized);
+      } else if (documentKeys.contains(e.key)) {
+        ownershipEntries.add(normalized);
       } else {
-        extraEntries.add(e);
+        extraEntries.add(normalized);
       }
     }
     final missing = req.slots
-        .where((s) => !docs.containsKey(s.label))
+        .where((s) =>
+            !(docs.containsKey(s.label) &&
+                docs[s.label]!.trim().isNotEmpty) &&
+            !(docs.containsKey(s.key) && docs[s.key]!.trim().isNotEmpty))
         .map((s) => s.label)
         .toList();
 
@@ -691,10 +706,19 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
             return Card(
               margin: const EdgeInsets.only(bottom: 12),
               child: ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: Colors.blueAccent,
-                  child: Icon(Icons.camera_alt, color: Colors.white),
-                ),
+                leading: log.photoUrl.trim().isNotEmpty
+                    ? CachedDocumentThumbnail(
+                        imageUrl: log.photoUrl.trim(),
+                        title:
+                            'Live Verification — ${log.licensePlateDetected ?? log.vehicleId}',
+                        width: 48,
+                        height: 48,
+                        fallbackIcon: Icons.camera_alt,
+                      )
+                    : const CircleAvatar(
+                        backgroundColor: Colors.blueAccent,
+                        child: Icon(Icons.camera_alt, color: Colors.white),
+                      ),
                 title: Text(
                     'Verification ${log.id} • Plate: ${log.licensePlateDetected ?? "N/A"}'),
                 subtitle: Column(

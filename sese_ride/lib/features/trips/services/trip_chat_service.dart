@@ -165,7 +165,15 @@ class TripChatService {
           }
           return all.where((m) => m.channel == 'pickup' || m.channel.isEmpty).toList();
         })
-        .handleError((Object _) => const <TripChatMessage>[]);
+        .transform(
+          StreamTransformer<List<TripChatMessage>, List<TripChatMessage>>.fromHandlers(
+            handleData: (data, sink) => sink.add(data),
+            handleError: (error, stackTrace, sink) {
+              debugPrint('TripChatService.messagesStream($tripId) error: $error');
+              sink.addError(error, stackTrace);
+            },
+          ),
+        );
   }
 
   /// Reactive unread message count stream for [currentUid].
@@ -239,22 +247,35 @@ class TripChatService {
     if (clean.isEmpty) {
       throw const TripChatException('empty', 'Message is empty.');
     }
+    if (clean.length > 2000) {
+      throw const TripChatException(
+          'too-long', 'Message is too long (max 2,000 characters).');
+    }
+    final safeChannel = channel == 'dropoff' ? 'dropoff' : 'pickup';
     final col = _messages(tripId);
-    if (col == null) {
+    if (col == null || senderId.trim().isEmpty) {
       throw const TripChatException(
           'unavailable', 'Chat is unavailable offline.');
     }
     try {
       await col.add({
-        'senderId': senderId,
+        'senderId': senderId.trim(),
         'senderRole': senderRole,
         'type': 'text',
         'text': clean,
-        'channel': channel,
+        'channel': safeChannel,
         'timestamp': FieldValue.serverTimestamp(),
       });
       // Sending a message marks the sender's channel as read up to now
-      await markChannelRead(tripId: tripId, channel: channel, currentUid: senderId);
+      await markChannelRead(tripId: tripId, channel: safeChannel, currentUid: senderId);
+    } on FirebaseException catch (e) {
+      debugPrint('TripChatService.sendText failed (${e.code}): ${e.message}');
+      throw TripChatException(
+        e.code,
+        e.code == 'permission-denied'
+            ? 'You cannot send messages on this trip right now.'
+            : 'Could not send the message (${e.code}). Try again.',
+      );
     } catch (e) {
       debugPrint('TripChatService.sendText failed: $e');
       throw const TripChatException(
@@ -271,33 +292,52 @@ class TripChatService {
     required String localPath,
     String channel = 'pickup',
   }) async {
+    final safeChannel = channel == 'dropoff' ? 'dropoff' : 'pickup';
     final col = _messages(tripId);
     final bucket = _bucket;
-    if (col == null || bucket == null) {
+    if (col == null || bucket == null || senderId.trim().isEmpty) {
       throw const TripChatException(
           'unavailable', 'Photo chat is unavailable offline.');
     }
+    final ref = bucket.ref().child(
+        'trip_media/$tripId/${DateTime.now().millisecondsSinceEpoch}.jpg');
+    var uploaded = false;
     try {
-      final ref = bucket.ref().child(
-          'trip_media/$tripId/${DateTime.now().millisecondsSinceEpoch}.jpg');
       final rawBytes = await File(localPath).readAsBytes();
-      final bytes = await ImageCompressionService.compressBytes(rawBytes);
+      final bytes = rawBytes.length > 350 * 1024
+          ? await ImageCompressionService.compressBytes(rawBytes)
+          : rawBytes;
       await ref.putData(
           bytes, SettableMetadata(contentType: 'image/jpeg'));
+      uploaded = true;
       final url = await ref.getDownloadURL();
       await col.add({
-        'senderId': senderId,
+        'senderId': senderId.trim(),
         'senderRole': senderRole,
         'type': 'image',
         'text': '',
         'imageUrl': url,
-        'channel': channel,
+        'channel': safeChannel,
         'timestamp': FieldValue.serverTimestamp(),
       });
       // Sending an image marks the sender's channel as read up to now
-      await markChannelRead(tripId: tripId, channel: channel, currentUid: senderId);
+      await markChannelRead(tripId: tripId, channel: safeChannel, currentUid: senderId);
       return url;
+    } on FirebaseException catch (e) {
+      if (uploaded) {
+        unawaited(ref.delete().catchError((_) {}));
+      }
+      debugPrint('TripChatService.sendImage failed (${e.code}): ${e.message}');
+      throw TripChatException(
+        e.code,
+        e.code == 'permission-denied' || e.code == 'unauthorized'
+            ? 'You cannot send photos on this trip right now.'
+            : 'Could not send the photo (${e.code}). Try again.',
+      );
     } catch (e) {
+      if (uploaded) {
+        unawaited(ref.delete().catchError((_) {}));
+      }
       debugPrint('TripChatService.sendImage failed: $e');
       throw const TripChatException(
           'send-failed', 'Could not send the photo. Try again.');

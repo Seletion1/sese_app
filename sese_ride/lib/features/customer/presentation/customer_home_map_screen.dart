@@ -314,11 +314,9 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
               // 16.0 matches the zoom used after the high-accuracy GPS
               // fix lands, so the map never jumps when re-centering.
               initialZoom: 16.0,
-              showMyLocation: _hasLocationPermission,
+              showMyLocation: false,
               myLocationButtonEnabled: false,
               showRecenterFab: true,
-              // Use the authoritative live GPS tracking blue dot (showMyLocation)
-              // without drawing a duplicate static center blue dot overlay.
               showCenterBlueDot: false,
               recenterBottom: _mapInteractionController.isImmersive ? 40 : 240,
               recenterRight: 16,
@@ -326,7 +324,16 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
               // track once without restoring follow state).
               userLocation: _position,
               onRecenterTap: _handleRecenterTap,
-              markers: const [],
+              markers: [
+                SeSeMapView.pin(
+                  id: 'customer_self',
+                  point: _position,
+                  color: const Color(0xFF10B981),
+                  label: 'CUSTOMER',
+                  avatarUrl: widget.user?.photoUrl,
+                  avatarName: widget.user?.fullName,
+                ),
+              ],
             ),
           ),
           if (!_hasLocationPermission &&

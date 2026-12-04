@@ -1380,6 +1380,12 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           longitude: data.longitude,
           idType: idTypeStr,
           idNumber: String(data.idNumber ?? "").trim(),
+          ...(isLicense && String(data.idNumber ?? "").trim()
+            ? {
+                licenseNo: String(data.idNumber ?? "").trim(),
+                licenseNumber: String(data.idNumber ?? "").trim(),
+              }
+            : {}),
           ...(data.idExpiryDate
             ? {
                 idExpiryDate: data.idExpiryDate,

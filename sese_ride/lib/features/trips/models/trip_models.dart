@@ -444,6 +444,12 @@ class ActiveTrip {
   /// Timestamp when driver started the trip (`IN_PROGRESS`).
   final DateTime? tripStartedAt;
 
+  /// Driver's live movement heading/bearing (0–360° clockwise from north).
+  final double? driverHeading;
+
+  /// Epoch milliseconds when `driverLocation` was last updated on the trip doc.
+  final int? driverLocationUpdatedAt;
+
   bool get isDropoffApprovalPending =>
       dropoffApprovalStatus == 'PENDING' ||
       status == TripStatus.pendingCustomerApproval;
@@ -566,6 +572,8 @@ class ActiveTrip {
     this.driverAcceptedFinancialsReleased = false,
     this.broadcastReady = true,
     this.tripStartedAt,
+    this.driverHeading,
+    this.driverLocationUpdatedAt,
   }) : tierIds = selectedTiers ?? tierIds;
 
   /// Returns the specific action ('skipped' or 'rejected') logged for [driverId],
@@ -875,6 +883,9 @@ class ActiveTrip {
               : null),
       driverLat: n(loc['lat'])?.toDouble(),
       driverLng: n(loc['lng'])?.toDouble(),
+      driverHeading: n(loc['heading'])?.toDouble(),
+      driverLocationUpdatedAt: dateOf(loc['updatedAt'])?.millisecondsSinceEpoch ??
+          n(loc['updatedAt'])?.toInt(),
       pingDriverId: (map['pingDriverId'] ?? '').toString(),
       pingDriverIds: stringList(map['pingDriverIds']),
       dispatchTier: n(map['dispatchTier'])?.toInt() ?? 0,

@@ -157,7 +157,11 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
         });
       }
     });
-    _proximity!.start(trip: widget.trip, streakService: widget.streakService);
+    _proximity!.start(
+      trip: widget.trip,
+      streakService: widget.streakService,
+      initialDriverPosition: widget.driverPosition,
+    );
     _startArrivalWaitingTicker();
   }
 
@@ -211,6 +215,12 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
   void didUpdateWidget(DriverActiveTripCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     _proximity?.noteTrip(widget.trip);
+    final pos = widget.driverPosition;
+    if (pos != null &&
+        (pos.latitude != oldWidget.driverPosition?.latitude ||
+            pos.longitude != oldWidget.driverPosition?.longitude)) {
+      _proximity?.updateDriverPosition(pos);
+    }
     if (widget.trip.dropoffArrivedAt != null && _localDropoffArrivedAt == null) {
       _localDropoffArrivedAt = widget.trip.dropoffArrivedAt;
     }

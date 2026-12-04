@@ -601,7 +601,7 @@ class SeseService {
   /// update immediately when webhooks settle, even if WebView/Custom Tabs
   /// doesn't redirect cleanly on Huawei/EMUI devices.
   Stream<String?> streamPaymentIntentStatus(String reference) {
-    final firestore = _firestore;
+    final firestore = _db;
     if (reference.trim().isEmpty ||
         firestore == null ||
         Firebase.apps.isEmpty) {
@@ -638,6 +638,19 @@ class SeseService {
         if (ok) return true;
       } catch (e) {
         debugPrint('SeseService.launchCheckout intent launch error: $e');
+      }
+      // Extract explicit scheme (e.g. `scheme=opay`) and try direct app deep-link
+      final schemeMatch = RegExp(r'scheme=([a-zA-Z0-9+.-]+)').firstMatch(raw);
+      if (schemeMatch != null) {
+        final targetScheme = schemeMatch.group(1)!;
+        final bodyPart = raw.substring('intent://'.length).split('#Intent').first;
+        final appUri = Uri.tryParse('$targetScheme://$bodyPart');
+        if (appUri != null) {
+          try {
+            final ok = await launchUrl(appUri, mode: LaunchMode.externalApplication);
+            if (ok) return true;
+          } catch (_) {}
+        }
       }
       final fallbackMatch =
           RegExp(r'S\.browser_fallback_url=([^;]+)').firstMatch(raw);

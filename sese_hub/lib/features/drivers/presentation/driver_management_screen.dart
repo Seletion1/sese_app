@@ -217,13 +217,36 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
         .toString();
     final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
     final email = (data['email'] ?? 'N/A').toString();
-    final nin = (data['nin'] ?? data['nationalId'] ?? 'N/A').toString();
-    final address = (data['address'] ?? data['residentialAddress'] ?? 'N/A').toString();
+    final idType = (data['idType'] ?? '').toString().trim();
+    final idNum = (data['idNumber'] ??
+            data['nin'] ??
+            data['nationalId'] ??
+            '')
+        .toString()
+        .trim();
+    final nin = idNum.isNotEmpty
+        ? (idType.isNotEmpty ? '$idType: $idNum' : idNum)
+        : 'N/A';
+    final licenseNo = (data['licenseNo'] ??
+            data['licenseNumber'] ??
+            (idType.toLowerCase().contains('license') ? idNum : ''))
+        .toString()
+        .trim();
+    final address = (data['homeAddress'] ??
+            data['address'] ??
+            data['residentialAddress'] ??
+            'N/A')
+        .toString();
     final photoUrl = (data['photoUrl'] ?? data['profileImageUrl'] ?? data['selfieUrl'] ?? '').toString();
     final verificationStatus = (data['verificationStatus'] ?? 'pending').toString().toUpperCase();
     final isOnline = data['isOnline'] == true;
     final activePlate = (data['activePlateNumber'] ?? data['licensePlate'] ?? 'None registered').toString();
-    final activeVehicle = (data['activeVehicleModel'] ?? data['vehicleModel'] ?? 'Vehicle').toString();
+    final activeVehicle = (data['activeVehicleModel'] ??
+            data['vehicleModel'] ??
+            data['activeVehicleCategory'] ??
+            data['initialVehicleType'] ??
+            'Vehicle')
+        .toString();
 
     // Coordinates
     final coords = _extractLatLng(data);
@@ -420,7 +443,9 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                         final uri = Uri(scheme: 'mailto', path: email);
                         if (await canLaunchUrl(uri)) await launchUrl(uri);
                       }),
-                      _detailRow(Icons.badge, 'NIN / ID Number', nin),
+                      _detailRow(Icons.badge, 'Gov ID / NIN', nin),
+                      if (licenseNo.isNotEmpty)
+                        _detailRow(Icons.credit_card, "Driver's License No", licenseNo),
                       _detailRow(Icons.home, 'Residential Address', address),
                       _detailRow(Icons.directions_car, 'Active Vehicle', '$activeVehicle ($activePlate)'),
                       if (createdAt != null)
@@ -515,11 +540,16 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                       final t = td.data();
                       final tripId = td.id;
                       final status = (t['status'] ?? 'unknown').toString().toUpperCase();
-                      final fare = (t['fareAmount'] is num) ? (t['fareAmount'] as num).toDouble() : 0.0;
-                      final pickup = (t['pickupAddress'] ?? 'Pickup').toString();
-                      final dropoff = (t['dropoffAddress'] ?? 'Dropoff').toString();
+                      final fareMap = t['fare'] is Map ? Map<String, dynamic>.from(t['fare'] as Map) : null;
+                      final rawFare = fareMap?['totalFare'] ?? fareMap?['finalFare'] ?? t['fareAmount'] ?? 0;
+                      final fare = (rawFare is num) ? rawFare.toDouble() : 0.0;
+                      final pickupMap = t['pickup'] is Map ? Map<String, dynamic>.from(t['pickup'] as Map) : null;
+                      final dropoffMap = t['dropoff'] is Map ? Map<String, dynamic>.from(t['dropoff'] as Map) : null;
+                      final customerMap = t['customer'] is Map ? Map<String, dynamic>.from(t['customer'] as Map) : null;
+                      final pickup = (pickupMap?['address'] ?? t['pickupAddress'] ?? 'Pickup').toString();
+                      final dropoff = (dropoffMap?['address'] ?? t['dropoffAddress'] ?? 'Dropoff').toString();
                       final date = _parseDate(t['createdAt']);
-                      final customerName = (t['customerName'] ?? t['userName'] ?? 'Customer').toString();
+                      final customerName = (customerMap?['name'] ?? t['customerName'] ?? t['userName'] ?? 'Customer').toString();
 
                       return Card(
                         margin: const EdgeInsets.symmetric(vertical: 5),
@@ -1032,48 +1062,158 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                           final rem = item.remainingFrom(summary.evaluatedAt);
                           final soon =
                               !expired && rem <= const Duration(days: 7);
+                          final docUrl = (item.documentUrl ?? '').trim();
                           return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: Row(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(
-                                  expired
-                                      ? Icons.error_outline
-                                      : soon
-                                          ? Icons.schedule
-                                          : Icons.check_circle_outline,
-                                  size: 16,
-                                  color: expired
-                                      ? Colors.red.shade700
-                                      : soon
-                                          ? Colors.orange.shade800
-                                          : Colors.green.shade700,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    item.label,
-                                    style: const TextStyle(
+                                Row(
+                                  children: [
+                                    Icon(
+                                      expired
+                                          ? Icons.error_outline
+                                          : soon
+                                              ? Icons.schedule
+                                              : Icons.check_circle_outline,
+                                      size: 16,
+                                      color: expired
+                                          ? Colors.red.shade700
+                                          : soon
+                                              ? Colors.orange.shade800
+                                              : Colors.green.shade700,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        item.label,
+                                        style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500),
+                                      ),
+                                    ),
+                                    Text(
+                                      '${_formatDate(item.expiresAt)}${expired ? " (EXPIRED)" : ""}',
+                                      style: TextStyle(
                                         fontSize: 12,
-                                        fontWeight: FontWeight.w500),
-                                  ),
+                                        fontWeight: FontWeight.w600,
+                                        color: expired
+                                            ? Colors.red.shade700
+                                            : soon
+                                                ? Colors.orange.shade800
+                                                : Colors.grey.shade700,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  '${_formatDate(item.expiresAt)}${expired ? " (EXPIRED)" : ""}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: expired
-                                        ? Colors.red.shade700
-                                        : soon
-                                            ? Colors.orange.shade800
-                                            : Colors.grey.shade700,
+                                if (docUrl.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 24),
+                                    child: CachedDocumentThumbnailChip(
+                                      imageUrl: docUrl,
+                                      label: 'View ${item.label}',
+                                      title: '$driverName — ${item.label}',
+                                      fallbackIcon: Icons.badge_outlined,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           );
                         }),
+                    // Uploaded KYC, License, Renewal & Vehicle Documents
+                    Builder(builder: (_) {
+                      final driverDocChips = <Widget>[];
+                      void addDoc(String label, dynamic rawUrl, IconData icon) {
+                        final u = (rawUrl ?? '').toString().trim();
+                        if (u.isEmpty) return;
+                        driverDocChips.add(
+                          CachedDocumentThumbnailChip(
+                            imageUrl: u,
+                            label: label,
+                            title: '$driverName — $label',
+                            fallbackIcon: icon,
+                          ),
+                        );
+                      }
+
+                      addDoc('ID Front', liveDriverData['idFrontUrl'], Icons.badge_outlined);
+                      addDoc('ID Back', liveDriverData['idBackUrl'], Icons.badge_outlined);
+                      addDoc(
+                        'Live Selfie',
+                        liveDriverData['selfieUrl'] ?? liveDriverData['photoUrl'],
+                        Icons.photo_camera_outlined,
+                      );
+                      addDoc('Pending Photo', liveDriverData['pendingPhotoUrl'], Icons.camera_alt_outlined);
+                      addDoc("License Renewal", liveDriverData['licenseRenewalUrl'], Icons.credit_card_outlined);
+                      addDoc('Inspection Renewal', liveDriverData['inspectionRenewalUrl'], Icons.fact_check_outlined);
+                      addDoc('Insurance Renewal', liveDriverData['insuranceRenewalUrl'], Icons.verified_user_outlined);
+
+                      final vehicleDocChips = <Widget>[];
+                      for (final v in vehicles) {
+                        if (v.lifecycleStatus == VehicleLifecycleStatus.archived ||
+                            v.isDeletionRequested) {
+                          continue;
+                        }
+                        final reqSlots =
+                            VehicleDocumentRequirements.forCategory(v.category).slots;
+                        final labelMap = {for (final s in reqSlots) s.key: s.label};
+                        final tag = v.licensePlate.isNotEmpty ? v.licensePlate : v.displayTitle;
+                        for (final entry in v.documents.entries) {
+                          final u = entry.value.trim();
+                          if (u.isEmpty) continue;
+                          final docLabel = labelMap[entry.key] ?? entry.key;
+                          vehicleDocChips.add(
+                            CachedDocumentThumbnailChip(
+                              imageUrl: u,
+                              label: '$docLabel ($tag)',
+                              title: '$driverName — $docLabel ($tag)',
+                              fallbackIcon: Icons.directions_car_outlined,
+                            ),
+                          );
+                        }
+                      }
+
+                      if (driverDocChips.isEmpty && vehicleDocChips.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Divider(height: 20),
+                          const Text(
+                            'Uploaded Licenses & Documents',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          if (driverDocChips.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: driverDocChips,
+                            ),
+                          ],
+                          if (vehicleDocChips.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Vehicle Documents & Inspection Photos',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                  color: Colors.black87),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: vehicleDocChips,
+                            ),
+                          ],
+                        ],
+                      );
+                    }),
                     if (summary.isAdminOverrideActive &&
                         (summary.adminOverrideReason ?? '').isNotEmpty) ...[
                       const SizedBox(height: 8),

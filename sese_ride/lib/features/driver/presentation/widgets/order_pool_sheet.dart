@@ -1258,23 +1258,31 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                               mapController: _mapController,
                               initialCenter: _pickup,
                               initialZoom: 13.0,
-                              showMyLocation: true,
+                              showMyLocation: false,
                               markers: [
                                 SeSeMapView.pin(
+                                  id: 'pool_pickup_customer',
                                   point: _pickup,
-                                  color: Colors.green,
-                                  label: 'Pickup (A)',
+                                  color: const Color(0xFF10B981),
+                                  label: 'CUSTOMER',
+                                  avatarUrl: trip.customerPhotoUrl,
+                                  avatarName: trip.customerName,
                                 ),
                                 SeSeMapView.pin(
+                                  id: 'pool_dropoff',
                                   point: _dropoff,
-                                  color: Colors.redAccent,
-                                  label: 'Drop-off (B)',
+                                  color: const Color(0xFFEF4444),
+                                  label: 'B',
                                 ),
                                 if (_hasValidDriverPos)
                                   SeSeMapView.pin(
+                                    id: 'pool_driver_self',
                                     point: widget.driverPosition,
-                                    color: Colors.blue,
-                                    label: 'You',
+                                    color: AppColors.seseGold,
+                                    label: MapMarkerIconCache.markerLabelForVehicle(
+                                      trip.vehicleCategory,
+                                      serviceType: trip.serviceType,
+                                    ),
                                   ),
                               ],
                               polylines: [

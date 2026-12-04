@@ -65,19 +65,22 @@ async function paystackSecret(): Promise<string> {
 // Live (production): https://liveapi.opaycheckout.com
 // Sandbox (testing): https://testapi.opaycheckout.com
 // The old "cashierapi.opaycheckout.com" domain no longer resolves (NXDOMAIN).
-const OPAY_BASE =
-  process.env.OPAY_BASE_URL ?? "https://liveapi.opaycheckout.com";
+const DEFAULT_OPAY_LIVE_BASE = "https://liveapi.opaycheckout.com";
+const DEFAULT_OPAY_SANDBOX_BASE = "https://testapi.opaycheckout.com";
+const DEFAULT_OPAY_WEBHOOK_URL = "https://opaywebhook-23bmurvu5a-uc.a.run.app";
 
 export interface OPayConfig {
   secretKey: string;
   publicKey: string;
   merchantId: string;
+  baseUrl: string;
 }
 
 export async function opayConfig(): Promise<OPayConfig> {
   let secret = "";
   let publicKey = "";
   let merchantId = "";
+  let baseUrl = (process.env.OPAY_BASE_URL ?? "").trim();
 
   // 1. Check Hub-managed system_config/opay_secrets and mirror docs first.
   if (admin.apps.length > 0) {
@@ -97,6 +100,16 @@ export async function opayConfig(): Promise<OPayConfig> {
           d.publicKey ?? d.public_key ?? d.opayPublicKey ?? d.opay_public_key ?? ""
         ).trim();
         if (p) publicKey = p;
+        const explicitBase = String(d.baseUrl ?? d.opayBaseUrl ?? "").trim();
+        if (!baseUrl && explicitBase) {
+          baseUrl = explicitBase;
+        } else if (
+          !baseUrl &&
+          (d.sandboxMode === true ||
+            String(d.mode ?? d.environment ?? "").toLowerCase() === "sandbox")
+        ) {
+          baseUrl = DEFAULT_OPAY_SANDBOX_BASE;
+        }
       }
     } catch (e) {
       console.warn("opayConfig: error reading system_config/opay_secrets:", e);
@@ -111,21 +124,15 @@ export async function opayConfig(): Promise<OPayConfig> {
         if (keySnap.exists) {
           const d = keySnap.data() ?? {};
           if (!secret) {
-            const s = String(
-              d.opaySecretKey ?? d.opay_secret_key ?? d.secretKey ?? d.secret_key ?? ""
-            ).trim();
+            const s = String(d.opaySecretKey ?? d.opay_secret_key ?? "").trim();
             if (s) secret = s;
           }
           if (!merchantId) {
-            const m = String(
-              d.opayMerchantId ?? d.opay_merchant_id ?? d.merchantId ?? d.merchant_id ?? ""
-            ).trim();
+            const m = String(d.opayMerchantId ?? d.opay_merchant_id ?? "").trim();
             if (m) merchantId = m;
           }
           if (!publicKey) {
-            const p = String(
-              d.opayPublicKey ?? d.opay_public_key ?? d.publicKey ?? d.public_key ?? ""
-            ).trim();
+            const p = String(d.opayPublicKey ?? d.opay_public_key ?? "").trim();
             if (p) publicKey = p;
           }
         }
@@ -151,13 +158,19 @@ export async function opayConfig(): Promise<OPayConfig> {
     throw new HttpsError("failed-precondition", "OPAY_NOT_CONFIGURED");
   }
 
-  return { secretKey: secret, publicKey, merchantId };
+  return {
+    secretKey: secret,
+    publicKey,
+    merchantId,
+    baseUrl: baseUrl || DEFAULT_OPAY_LIVE_BASE,
+  };
 }
 
 export interface OpayCashierCreatePayloadInput {
   reference: string;
   amountKobo: number;
   callbackUrl: string;
+  webhookUrl?: string;
   email: string;
   uid: string;
   purpose: PaymentPurpose;
@@ -166,12 +179,19 @@ export interface OpayCashierCreatePayloadInput {
 /**
  * Builds the request payload for OPay `/api/v1/international/cashier/create`.
  * OPay requires `amount: { total: <integer kobo>, currency }` and integer `expireAt`.
+ * `returnUrl` redirects the user's browser; `callbackUrl` receives server-to-server webhooks.
  */
 export function buildOpayCashierCreatePayload(input: OpayCashierCreatePayloadInput) {
   const productName =
     input.purpose === "trip_payment" ? "Trip Payment" : "Sese Credits Top-Up";
   const productDescription = "SeSe Ride Direct Checkout";
   const amountTotal = Math.round(input.amountKobo);
+  const sep = input.callbackUrl.includes("?") ? "&" : "?";
+  const encodedRef = encodeURIComponent(input.reference);
+  const returnUrl = `${input.callbackUrl}${sep}reference=${encodedRef}`;
+  const cancelUrl = `${input.callbackUrl}${sep}status=cancelled&reference=${encodedRef}`;
+  const webhookUrl = (input.webhookUrl ?? process.env.OPAY_WEBHOOK_URL ?? DEFAULT_OPAY_WEBHOOK_URL).trim();
+  const userName = (input.email.split("@")[0] || "SeSe User").slice(0, 64);
 
   return {
     country: "NG",
@@ -180,13 +200,14 @@ export function buildOpayCashierCreatePayload(input: OpayCashierCreatePayloadInp
       total: amountTotal,
       currency: "NGN",
     },
-    returnUrl: input.callbackUrl,
-    callbackUrl: input.callbackUrl,
-    cancelUrl: `${input.callbackUrl}?status=cancelled`,
+    returnUrl,
+    callbackUrl: webhookUrl,
+    cancelUrl,
     expireAt: 30,
     userInfo: {
       userEmail: input.email,
       userId: input.uid,
+      userName,
     },
     product: {
       name: productName,
@@ -293,7 +314,7 @@ async function opayPost(path: string, body: unknown, config: OPayConfig) {
   // unhandled JS TypeError that would render as a generic "internal" error
   // on the client without a human-readable message.
   try {
-    const res = await fetch(`${OPAY_BASE}${path}`, {
+    const res = await fetch(`${config.baseUrl}${path}`, {
       method: "POST",
       headers,
       body: jsonBody,
@@ -338,9 +359,17 @@ async function opayPost(path: string, body: unknown, config: OPayConfig) {
 }
 
 async function opayGetStatus(reference: string, orderNo: string, config: OPayConfig) {
+  const payload: Record<string, string> = {
+    country: "NG",
+    reference,
+  };
+  const cleanOrderNo = orderNo.trim();
+  if (cleanOrderNo && cleanOrderNo !== reference) {
+    payload.orderNo = cleanOrderNo;
+  }
   return opayPost(
     "/api/v1/international/cashier/status",
-    { reference, orderNo: orderNo || reference },
+    payload,
     config
   );
 }
@@ -653,7 +682,7 @@ async function settleIntent(
     const ledgerSnap = await tx.get(ledgerRef);
     if (ledgerSnap.exists) {
       console.log(`[payments] Duplicate webhook / settlement processing blocked for ledger: ${reference}`);
-      return { settled: false, creditedKobo: 0 };
+      return { settled: false, creditedKobo: 0, shouldDispatchTrip: false, tripId: "" };
     }
 
     const snap = await tx.get(intentRef);
@@ -662,9 +691,15 @@ async function settleIntent(
     }
     const intent = snap.data()!;
     if (intent["status"] === "SUCCEEDED") {
-      return { settled: false, creditedKobo: 0 };
+      return { settled: false, creditedKobo: 0, shouldDispatchTrip: false, tripId: "" };
     }
-    if (intent["status"] !== "PENDING" && intent["status"] !== "INITIALIZED") {
+    // Allow settling PENDING/INITIALIZED — and also recover a prematurely-FAILED
+    // intent if no ledger entry exists yet and the gateway authoritatively confirmed SUCCESS.
+    if (
+      intent["status"] !== "PENDING" &&
+      intent["status"] !== "INITIALIZED" &&
+      intent["status"] !== "FAILED"
+    ) {
       throw new HttpsError(
         "failed-precondition",
         "This payment is no longer payable."
@@ -685,13 +720,17 @@ async function settleIntent(
     }
 
     const walletRef = db().collection("wallets").doc(uid);
+    const tripId = typeof intent["tripId"] === "string" ? intent["tripId"].trim() : "";
+    const isTripPayment = intent["purpose"] === "trip_payment" && tripId.length > 0;
+    const gateway = String(intent["gateway"] ?? "paystack");
 
-    // ── Automatic split-debt recovery ──────────────────────────────────
-    // Trusted split partners may settle into a negative balance (see
-    // `settleSplitPayment`, tracked as `users/{uid}.splitStats.splitDebtKobo`).
-    // The next self-funding repays it first: up to the outstanding debt is
-    // diverted from this credit before it lands. Same-transaction reads, so
-    // a racing spend cannot dodge the diversion.
+    // Pre-read trip (if trip_payment) and user inside the transaction BEFORE writes.
+    let tripSnap: admin.firestore.DocumentSnapshot | null = null;
+    if (isTripPayment) {
+      tripSnap = await tx.get(db().collection("trips").doc(tripId));
+    }
+
+    // ── Automatic split-debt recovery (top-ups ONLY — never forgive debt for free on trip_payment) ──
     let creditKobo = verifiedAmountKobo;
     let recoveredKobo = 0;
     let seqId: string | null = null;
@@ -699,34 +738,38 @@ async function settleIntent(
       const userSnap = await tx.get(db().collection("users").doc(uid));
       const userData = (userSnap.data() ?? {}) as Record<string, unknown>;
       seqId = (userData.sequentialId as string | undefined) || null;
-      const statsRaw = ((userData.splitStats ?? {}) as Record<string, unknown>);
-      const debt = typeof statsRaw.splitDebtKobo === "number" && Number.isFinite(statsRaw.splitDebtKobo)
-        ? Math.max(0, Math.floor(statsRaw.splitDebtKobo))
-        : 0;
-      if (debt > 0) {
-        recoveredKobo = Math.min(debt, verifiedAmountKobo);
-        creditKobo = verifiedAmountKobo - recoveredKobo;
-        tx.set(
-          db().collection("users").doc(uid),
-          {
-            splitStats: {
-              splitDebtKobo: admin.firestore.FieldValue.increment(-recoveredKobo),
+      if (!isTripPayment) {
+        const statsRaw = ((userData.splitStats ?? {}) as Record<string, unknown>);
+        const debt = typeof statsRaw.splitDebtKobo === "number" && Number.isFinite(statsRaw.splitDebtKobo)
+          ? Math.max(0, Math.floor(statsRaw.splitDebtKobo))
+          : 0;
+        if (debt > 0) {
+          recoveredKobo = Math.min(debt, verifiedAmountKobo);
+          creditKobo = verifiedAmountKobo - recoveredKobo;
+          tx.set(
+            db().collection("users").doc(uid),
+            {
+              splitStats: {
+                splitDebtKobo: admin.firestore.FieldValue.increment(-recoveredKobo),
+              },
             },
-          },
-          { merge: true }
-        );
+            { merge: true }
+          );
+        }
       }
     } catch (e) {
-      // Fail open toward the user: a stats-read failure must never block a
-      // paid-for top-up. The debt simply waits for the next funding.
       console.warn(`verifyPayment: debt-recovery skipped for ${uid}: ${e}`);
       creditKobo = verifiedAmountKobo;
       recoveredKobo = 0;
     }
 
-    const tripId = typeof intent["tripId"] === "string" ? intent["tripId"].trim() : "";
-    const gateway = String(intent["gateway"] ?? "paystack");
-    if (intent["purpose"] === "trip_payment" && tripId) {
+    const currentTripStatus = String(tripSnap?.data()?.["status"] ?? "").toUpperCase();
+    const canActivateTrip =
+      isTripPayment &&
+      tripSnap?.exists === true &&
+      (currentTripStatus === "PENDING_PAYMENT" || currentTripStatus === "");
+
+    if (canActivateTrip) {
       const tripRef = db().collection("trips").doc(tripId);
       tx.set(
         tripRef,
@@ -758,7 +801,7 @@ async function settleIntent(
         { merge: true }
       );
     } else {
-      // Driver Sese Credits (non-withdrawable service units for platform commission)
+      // Driver Sese Credits top-up (or fallback credit if a trip was already cancelled before late webhook)
       tx.set(
         walletRef,
         {
@@ -815,26 +858,27 @@ async function settleIntent(
       timestamp: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    return { settled: true, creditedKobo: verifiedAmountKobo };
+    return {
+      settled: true,
+      creditedKobo: verifiedAmountKobo,
+      shouldDispatchTrip: canActivateTrip,
+      tripId,
+    };
   });
 
-  if (settlementResult.settled) {
+  if (settlementResult.settled && settlementResult.shouldDispatchTrip && settlementResult.tripId) {
     try {
-      const intentSnap = await intentRef.get();
-      if (intentSnap.exists) {
-        const intent = intentSnap.data()!;
-        const tripId = typeof intent["tripId"] === "string" ? intent["tripId"].trim() : "";
-        if (intent["purpose"] === "trip_payment" && tripId) {
-          const { dispatchTrip } = await import("./trips");
-          await dispatchTrip(tripId);
-        }
-      }
+      const { dispatchTrip } = await import("./trips");
+      await dispatchTrip(settlementResult.tripId);
     } catch (err) {
       console.warn(`settleIntent: post-settlement dispatch failed for ${reference}: ${err}`);
     }
   }
 
-  return settlementResult;
+  return {
+    settled: settlementResult.settled,
+    creditedKobo: settlementResult.creditedKobo,
+  };
 }
 
 interface VerifyPaymentData {
@@ -868,23 +912,37 @@ export const verifyPayment = guardedOnCall<VerifyPaymentData>(async (request) =>
     throw new HttpsError("permission-denied", "Not your payment.");
   }
 
+  if (intentSnap.data()!["status"] === "SUCCEEDED") {
+    return { settled: false, creditedKobo: 0, alreadySettled: true };
+  }
+
   const gateway = String(intentSnap.data()!["gateway"] ?? "paystack");
 
   if (gateway === "opay") {
     const config = await opayConfig();
     const orderNo = String(intentSnap.data()!["opayOrderNo"] ?? "");
     const data = await opayGetStatus(reference, orderNo, config);
-    const opayStatus = String(data["status"] ?? "");
+    const opayStatus = String(data["status"] ?? "").toUpperCase();
 
     if (opayStatus !== "SUCCESS") {
-      await intentSnap.ref.update({
-        status: "FAILED",
-        failureReason: `OPay status: ${opayStatus || "unknown"}`,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      const isTerminalFailure = ["FAIL", "FAILED", "CLOSE", "CLOSED", "CANCELLED"].includes(
+        opayStatus
+      );
+      if (isTerminalFailure) {
+        await intentSnap.ref.update({
+          status: "FAILED",
+          failureReason: `OPay status: ${opayStatus}`,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        throw new HttpsError(
+          "failed-precondition",
+          "Payment was not successful. No money was taken from your wallet flow."
+        );
+      }
+      // INITIAL / PENDING: do NOT mark FAILED so the user or webhook can settle once completed.
       throw new HttpsError(
         "failed-precondition",
-        "Payment was not successful. No money was taken from your wallet flow."
+        "Payment is still pending confirmation. Wait a moment and tap Verify again."
       );
     }
     const { paidKobo, currency } = parseOpayAmountAndCurrency(data);
@@ -900,15 +958,23 @@ export const verifyPayment = guardedOnCall<VerifyPaymentData>(async (request) =>
     secret
   );
 
-  if (data["status"] !== "success") {
-    await intentSnap.ref.update({
-      status: "FAILED",
-      failureReason: `Paystack status: ${String(data["status"] ?? "unknown")}`,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+  const paystackStatus = String(data["status"] ?? "").toLowerCase();
+  if (paystackStatus !== "success") {
+    const isTerminalFailure = ["failed", "abandoned", "reversed"].includes(paystackStatus);
+    if (isTerminalFailure) {
+      await intentSnap.ref.update({
+        status: "FAILED",
+        failureReason: `Paystack status: ${paystackStatus || "unknown"}`,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      throw new HttpsError(
+        "failed-precondition",
+        "Payment was not successful. No money was taken from your wallet flow."
+      );
+    }
     throw new HttpsError(
       "failed-precondition",
-      "Payment was not successful. No money was taken from your wallet flow."
+      "Payment is still pending confirmation. Wait a moment and tap Verify again."
     );
   }
   if (String(data["currency"] ?? "NGN") !== "NGN") {
@@ -1003,31 +1069,65 @@ export const opayWebhook = onRequest(async (req, res) => {
   const rawBody: Buffer =
     (req as unknown as { rawBody?: Buffer }).rawBody ??
     Buffer.from(JSON.stringify(req.body ?? {}));
-  const expected = createHmac("sha512", config.secretKey).update(rawBody).digest("hex");
 
   const headerSig = String(
     req.headers["sha512"] ??
     req.headers["x-opay-signature"] ??
-    req.body?.sha512 ??
     ""
-  );
+  ).trim();
+  const bodySig = String(req.body?.sha512 ?? "").trim();
+  const providedSig = headerSig || bodySig;
 
-  const sigBuf = Buffer.from(headerSig, "hex");
-  const expBuf = Buffer.from(expected, "hex");
-  if (
-    !headerSig ||
-    sigBuf.length === 0 ||
-    sigBuf.length !== expBuf.length ||
-    !timingSafeEqual(sigBuf, expBuf)
-  ) {
+  const payload = (req.body?.payload ?? req.body?.data ?? req.body ?? {}) as Record<string, unknown>;
+
+  const safeCompareHex = (sigHex: string, expectedHex: string): boolean => {
+    if (!sigHex || !expectedHex) return false;
+    try {
+      const a = Buffer.from(sigHex.toLowerCase(), "hex");
+      const b = Buffer.from(expectedHex.toLowerCase(), "hex");
+      return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+    } catch {
+      return false;
+    }
+  };
+
+  let signatureValid = false;
+  if (providedSig) {
+    // 1. OPay JSON body callback signature: HMAC-SHA3-512 over canonical payload fields
+    if (bodySig && req.body?.payload && typeof req.body.payload === "object") {
+      const p = req.body.payload as Record<string, unknown>;
+      const canonical = `{Amount:"${String(p.amount ?? "")}",Currency:"${String(p.currency ?? "")}",Reference:"${String(p.reference ?? "")}",Refunded:${p.refunded ? "t" : "f"},Status:"${String(p.status ?? "")}",Timestamp:"${String(p.timestamp ?? "")}",Token:"${String(p.token ?? "")}",TransactionID:"${String(p.transactionId ?? "")}"}`;
+      const sha3Expected = createHmac("sha3-512", config.secretKey).update(canonical).digest("hex");
+      const sha2Expected = createHmac("sha512", config.secretKey).update(canonical).digest("hex");
+      const rawPayloadExpected = createHmac("sha3-512", config.secretKey)
+        .update(JSON.stringify(req.body.payload))
+        .digest("hex");
+      if (
+        safeCompareHex(bodySig, sha3Expected) ||
+        safeCompareHex(bodySig, sha2Expected) ||
+        safeCompareHex(bodySig, rawPayloadExpected)
+      ) {
+        signatureValid = true;
+      }
+    }
+    // 2. Header-based HMAC-SHA512 / HMAC-SHA3-512 over rawBody
+    if (!signatureValid && headerSig) {
+      const expectedSha512 = createHmac("sha512", config.secretKey).update(rawBody).digest("hex");
+      const expectedSha3 = createHmac("sha3-512", config.secretKey).update(rawBody).digest("hex");
+      if (safeCompareHex(headerSig, expectedSha512) || safeCompareHex(headerSig, expectedSha3)) {
+        signatureValid = true;
+      }
+    }
+  }
+
+  if (!signatureValid) {
     console.error("opayWebhook invalid signature");
     res.status(401).send("Invalid signature");
     return;
   }
 
-  const payload = (req.body?.payload ?? req.body?.data ?? req.body ?? {}) as Record<string, unknown>;
-  const reference = String(payload.reference ?? "");
-  const orderNo = String(payload.orderNo ?? "");
+  const reference = String(payload.reference ?? "").trim();
+  const orderNo = String(payload.orderNo ?? payload.transactionId ?? payload.token ?? "").trim();
 
   if (!reference) {
     res.status(400).send("Missing reference");

@@ -195,7 +195,7 @@ class _PickOnMapScreenState extends State<PickOnMapScreen> {
             mapController: _mapController,
             initialCenter: widget.initialCenter,
             initialZoom: 16.0,
-            showMyLocation: true,
+            showMyLocation: false,
             showRecenterFab: true,
             onRecenterTap: () =>
                 _mapController.move(widget.initialCenter, 16.0),

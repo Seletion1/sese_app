@@ -313,9 +313,12 @@ Future<void> _handlePushTap(Map<String, String> data) async {
           if (userData != null) {
             final appUser =
                 AppUser.fromMap({...userData, 'uid': currentUid});
-            final role =
+            final rawRole =
                 (userData['userRole'] ?? userData['role'] ?? 'customer')
-                    .toString();
+                    .toString()
+                    .trim()
+                    .toLowerCase();
+            final role = rawRole == 'driver' ? 'driver' : 'customer';
             navState.push(
               MaterialPageRoute(
                 builder: (_) => SupportChatScreen(
@@ -371,9 +374,14 @@ Future<void> _handlePushTap(Map<String, String> data) async {
       type == 'chat') {
     debugPrint('sese_ride: trip chat message tap ($type) — opening chat screen.');
     final tripId = (data['tripId'] ?? '').trim();
-    if (tripId.isNotEmpty) {
-      final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-      final senderRole = (data['senderRole'] ?? data['role'] ?? '').trim();
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (tripId.isNotEmpty && currentUid.isNotEmpty) {
+      final incomingSenderRole =
+          (data['senderRole'] ?? data['role'] ?? '').trim().toLowerCase();
+      final localRole = RoleController.instance.currentRole == UserRole.driver ||
+              incomingSenderRole == 'customer'
+          ? 'driver'
+          : 'customer';
       final peerName =
           (data['peerName'] ?? data['senderName'] ?? data['name'] ?? 'Chat')
               .trim();
@@ -385,7 +393,7 @@ Future<void> _handlePushTap(Map<String, String> data) async {
             builder: (_) => TripChatScreen(
               tripId: tripId,
               currentUid: currentUid,
-              senderRole: senderRole == 'customer' ? 'driver' : 'customer',
+              senderRole: localRole,
               peerName: peerName.isNotEmpty ? peerName : 'Chat',
               peerPhone: peerPhone,
             ),

@@ -394,15 +394,32 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                         mapController: _mapController,
                         initialCenter: _pickup,
                         initialZoom: 13.0,
-                        showMyLocation: true,
+                        showMyLocation: false,
                         markers: [
                           SeSeMapView.pin(
-                              point: _pickup, color: Colors.blue, label: 'A'),
+                            id: 'offer_pickup_customer',
+                            point: _pickup,
+                            color: const Color(0xFF10B981),
+                            label: 'CUSTOMER',
+                            avatarUrl: widget.trip.customerPhotoUrl,
+                            avatarName: widget.trip.customerName,
+                          ),
                           SeSeMapView.pin(
-                              point: _dropoff, color: Colors.green, label: 'B'),
+                            id: 'offer_dropoff',
+                            point: _dropoff,
+                            color: const Color(0xFFEF4444),
+                            label: 'B',
+                          ),
                           if (_hasValidDriverPos)
                             SeSeMapView.pin(
-                                point: widget.driverPosition, color: Colors.amber),
+                              id: 'offer_driver_self',
+                              point: widget.driverPosition,
+                              color: AppColors.seseGold,
+                              label: MapMarkerIconCache.markerLabelForVehicle(
+                                widget.trip.vehicleCategory,
+                                serviceType: widget.trip.serviceType,
+                              ),
+                            ),
                         ],
                         polylines: [
                           if (_routePoints.isNotEmpty)

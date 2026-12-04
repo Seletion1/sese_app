@@ -16,9 +16,11 @@ import 'package:sese_core/sese_core.dart';
 
 import 'osm_map_view.dart';
 import 'google_style_map_overlay.dart';
+import 'map_marker_icon_cache.dart';
 
 // Re-export the shared data types so screens only need to import map_provider.dart.
 export 'osm_map_view.dart' show SeSeMapController, MapPin, MapRoute, MapRecenterButton;
+export 'map_marker_icon_cache.dart' show MapMarkerIconCache, MapVehicleKind;
 
 /// Map rendering context. Documents surface intent across the app lifecycle.
 enum MapContext {
@@ -480,6 +482,7 @@ class SeseUniversalMap extends StatefulWidget {
     String? id,
     String? label,
     String? avatarUrl,
+    String? avatarName,
     double? bearing,
   }) {
     return OsmMapView.pin(
@@ -488,6 +491,7 @@ class SeseUniversalMap extends StatefulWidget {
       id: id,
       label: label,
       avatarUrl: avatarUrl,
+      avatarName: avatarName,
       bearing: bearing,
     );
   }
@@ -846,30 +850,15 @@ class _SeseUniversalMapState extends State<SeseUniversalMap>
                         : () => _triggerCredentialsRefresh(force: true),
                   );
                 } else {
-                  // Single authoritative live blue-dot pin for raster engines
-                  final rasterMarkers = List<MapPin>.from(baseMarkers);
-                  final hasNavMarker = baseMarkers.any(
-                    (m) => m.label == 'NAV' || m.label == 'NAVIGATION_ARROW',
-                  );
-                  if (widget.showMyLocation && !hasNavMarker) {
-                    rasterMarkers.insert(
-                      0,
-                      MapPin(
-                        id: 'live_user_blue_dot',
-                        point: widget.userLocation ?? widget.initialCenter,
-                        color: Colors.blue,
-                        label: null,
-                      ),
-                    );
-                  }
-
+                  // Never inject default blue-dot markers; callers supply custom
+                  // customer avatar or driver vehicle markers directly.
                   mapCanvas = OsmMapView(
                     key: ValueKey('map_raster_$currentEngine'),
                     providerKey: currentEngine,
                     mapController: widget.mapController,
                     initialCenter: widget.initialCenter,
                     initialZoom: widget.initialZoom,
-                    markers: rasterMarkers,
+                    markers: baseMarkers,
                     polylines: widget.polylines,
                     isDarkOverride: widget.isDarkOverride,
                     localMbtilePath: widget.localMbtilePath,
@@ -1061,6 +1050,10 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
     super.initState();
     _currentCenter = widget.initialCenter;
     _ensureAndroidHybridComposition();
+    MapMarkerIconCache.instance.addListener(_onMarkerIconsUpdated);
+    final dpr = (ui.PlatformDispatcher.instance.views.firstOrNull?.devicePixelRatio ?? 2.0)
+        .clamp(1.0, 3.0);
+    unawaited(MapMarkerIconCache.instance.prewarm(dpr));
     if (!GoogleMapsRendererWarmup.isRendererReady) {
       // ignore: discarded_futures
       GoogleMapsRendererWarmup.ensureInitialized().then((_) {
@@ -1068,6 +1061,10 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
       });
     }
     _initNavArrowDescriptor();
+  }
+
+  void _onMarkerIconsUpdated() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _initNavArrowDescriptor() async {
@@ -1156,6 +1153,7 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
 
   @override
   void dispose() {
+    MapMarkerIconCache.instance.removeListener(_onMarkerIconsUpdated);
     widget.mapController.detachGoogle();
     super.dispose();
   }
@@ -1225,6 +1223,8 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
     if (!GoogleMapsRendererWarmup.isRendererReady) {
       return _MapInitializingView(isDark: isDark);
     }
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ??
+        (ui.PlatformDispatcher.instance.views.firstOrNull?.devicePixelRatio ?? 2.0);
     final providerKey = widget.providerKey ?? 'google_maps';
     return gmaps.GoogleMap(
       key: ValueKey('google_maps_$providerKey'),
@@ -1235,33 +1235,42 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
       ),
       markers: {
         for (final m in widget.markers)
-          gmaps.Marker(
-            markerId: gmaps.MarkerId(m.id),
-            position: _toG(m.point),
-            icon: (m.label == 'NAV' || m.label == 'NAVIGATION_ARROW') &&
-                    _navArrowDescriptor != null
-                ? _navArrowDescriptor!
-                : gmaps.BitmapDescriptor.defaultMarkerWithHue(
-                    _hueFor(m.color, m.label),
-                  ),
-            anchor: (m.label == 'NAV' || m.label == 'NAVIGATION_ARROW')
-                ? const Offset(0.5, 0.5)
-                : const Offset(0.5, 1.0),
-            // Rotate the NAV arrow to match the driver's heading so the
-            // chevron always points in the direction of travel. The bearing
-            // field is 0–360° clockwise from north; Google Maps rotation is
-            // also 0–360° clockwise from north — a direct pass-through.
-            rotation: (m.label == 'NAV' || m.label == 'NAVIGATION_ARROW')
-                ? (m.bearing ?? 0.0)
-                : 0.0,
-            flat: (m.label == 'NAV' || m.label == 'NAVIGATION_ARROW'),
-            infoWindow: (m.label != null &&
-                    m.label!.isNotEmpty &&
-                    m.label != 'NAV' &&
-                    m.label != 'NAVIGATION_ARROW')
-                ? gmaps.InfoWindow(title: m.label)
-                : gmaps.InfoWindow.noText,
-          ),
+          () {
+            final isCustomer =
+                MapMarkerIconCache.isCustomerLabel(m.label, m.avatarUrl);
+            final isVehicle =
+                MapMarkerIconCache.isVehicleOrNavLabel(m.label);
+            final customIcon = MapMarkerIconCache.instance.resolveDescriptor(
+              label: m.label,
+              color: m.color,
+              avatarUrl: m.avatarUrl,
+              avatarName: m.avatarName,
+              devicePixelRatio: dpr,
+            );
+            final resolvedIcon = customIcon ??
+                (isVehicle && _navArrowDescriptor != null
+                    ? _navArrowDescriptor!
+                    : gmaps.BitmapDescriptor.defaultMarkerWithHue(
+                        _hueFor(m.color, m.label),
+                      ));
+            return gmaps.Marker(
+              markerId: gmaps.MarkerId(m.id),
+              position: _toG(m.point),
+              icon: resolvedIcon,
+              anchor: isCustomer
+                  ? const Offset(0.5, 0.90)
+                  : const Offset(0.5, 0.5),
+              rotation: isVehicle ? (m.bearing ?? 0.0) : 0.0,
+              flat: isVehicle,
+              zIndexInt: isVehicle ? 20 : (isCustomer ? 15 : 10),
+              infoWindow: (!isVehicle &&
+                      !isCustomer &&
+                      m.label != null &&
+                      m.label!.isNotEmpty)
+                  ? gmaps.InfoWindow(title: m.label)
+                  : gmaps.InfoWindow.noText,
+            );
+          }(),
       },
       polylines: {
         for (final r in widget.polylines)
@@ -1286,7 +1295,9 @@ class _GoogleMapBranchState extends State<_GoogleMapBranch> {
               zIndex: 5,
             ),
       },
-      myLocationEnabled: widget.showMyLocation,
+      // Never show stock OS blue GPS dot — customer avatar / driver vehicle
+      // custom markers represent live user positions across all map states.
+      myLocationEnabled: false,
       myLocationButtonEnabled: widget.myLocationButtonEnabled,
       zoomGesturesEnabled: true,
       scrollGesturesEnabled: true,

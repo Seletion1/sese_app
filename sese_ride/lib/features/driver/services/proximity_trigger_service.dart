@@ -147,20 +147,30 @@ class ProximityTriggerService {
     return r * c;
   }
 
+  DriverStreakService? _streakService;
+
   /// Starts tracking [trip]: position stream + heartbeats + triggers.
   /// Safe to call once; [stop] first to retarget.
   void start({
     required ActiveTrip trip,
     required DriverStreakService streakService,
+    LatLng? initialDriverPosition,
+    double? initialHeading,
   }) {
     _trip = trip;
     _tripStatus = trip.status;
+    _streakService = streakService;
     if (trip.status == TripStatus.completed ||
         trip.status == TripStatus.cancelled ||
         trip.status == TripStatus.cancelledWaitingCashSettlement) {
       // ignore: discarded_futures
       stop();
       return;
+    }
+    if (initialDriverPosition != null &&
+        (initialDriverPosition.latitude != 0.0 ||
+            initialDriverPosition.longitude != 0.0)) {
+      updateDriverPosition(initialDriverPosition, heading: initialHeading);
     }
     final pickup = LatLng(trip.pickupLat, trip.pickupLng);
     Stream<Position> stream;
@@ -182,13 +192,37 @@ class ProximityTriggerService {
       onError: (Object e) =>
           debugPrint('ProximityTriggerService position error: $e'),
     );
-    // Heartbeat timer is armed lazily on the first real fix
-    // (_ensureHeartbeat): no position ever means nothing to report, and
-    // this keeps widget tests (no GPS) free of pending timers.
+  }
+
+  /// Feeds a live position update (e.g. from DriverDashboardScreen's GPS stream)
+  /// so heartbeats continue smoothly across `DRIVER_ARRIVED` → `IN_PROGRESS`
+  /// even before Geolocator's secondary listener emits a new fix.
+  void updateDriverPosition(LatLng pos, {double? heading}) {
+    if (_disposed || (pos.latitude == 0.0 && pos.longitude == 0.0)) return;
+    _lastFix = Position(
+      latitude: pos.latitude,
+      longitude: pos.longitude,
+      timestamp: DateTime.now(),
+      accuracy: 10.0,
+      altitude: 0.0,
+      altitudeAccuracy: 0.0,
+      heading: heading ?? _lastFix?.heading ?? 0.0,
+      headingAccuracy: 0.0,
+      speed: _lastFix?.speed ?? 0.0,
+      speedAccuracy: 0.0,
+    );
+    final svc = _streakService;
+    if (svc != null &&
+        _tripStatus != TripStatus.completed &&
+        _tripStatus != TripStatus.cancelled &&
+        _tripStatus != TripStatus.cancelledWaitingCashSettlement) {
+      _ensureHeartbeat(svc);
+    }
   }
 
   /// Keeps trigger gating in sync with the trip snapshot (call on rebuild).
   void noteTrip(ActiveTrip trip) {
+    final prevStatus = _tripStatus;
     final wasArrived = _tripStatus == TripStatus.driverArrived;
     final wasAcceptedOrArriving = _tripStatus == TripStatus.driverAccepted ||
         _tripStatus == TripStatus.driverArriving;
@@ -210,6 +244,12 @@ class ProximityTriggerService {
       _arriveFired = false;
       _cachedRoute = null;
       _routeFetchedAt = null;
+    }
+    // Immediately re-arm & publish a heartbeat on live status transitions (especially -> IN_PROGRESS).
+    final svc = _streakService;
+    if (prevStatus != trip.status && svc != null && _lastFix != null) {
+      _ensureHeartbeat(svc);
+      unawaited(_sendHeartbeat(svc));
     }
   }
 
@@ -362,7 +402,11 @@ class ProximityTriggerService {
         heading: fix.heading >= 0 ? fix.heading : null,
       );
     } catch (e) {
-      if (e is DriverStreakException && e.code == 'failed-precondition') {
+      if (e is DriverStreakException &&
+          e.code == 'failed-precondition' &&
+          (e.userMessage.toLowerCase().contains('no longer') ||
+              e.userMessage.toLowerCase().contains('completed') ||
+              e.userMessage.toLowerCase().contains('cancelled'))) {
         _heartbeatTimer?.cancel();
         _heartbeatTimer = null;
       }

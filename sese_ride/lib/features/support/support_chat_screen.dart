@@ -157,15 +157,17 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
     if (SupportChatStatus.isLocked(status)) return;
     setState(() {
       _sending = true;
-      _waiting = true;
+      _waiting = status == SupportChatStatus.aiActive;
     });
-    _inputCtrl.clear();
     try {
       await _chat.sendMessage(
         chatId: chatId,
         userId: widget.user.uid,
         text: text,
       );
+      if (mounted) {
+        _inputCtrl.clear();
+      }
     } on SupportChatException catch (e) {
       if (!mounted) return;
       setState(() => _waiting = false);

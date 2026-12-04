@@ -69,15 +69,29 @@ class _TripChatScreenState extends State<TripChatScreen>
   TabController? _tabCtrl;
 
   final _inputCtrl = TextEditingController();
-  final _scrollCtrl = ScrollController();
+  final _pickupScrollCtrl = ScrollController();
+  final _dropoffScrollCtrl = ScrollController();
   bool _sending = false;
   bool _uploadingPhoto = false;
+  late Stream<List<TripChatMessage>> _pickupStream;
+  late Stream<List<TripChatMessage>> _dropoffStream;
+  late Stream<List<TripChatMessage>> _allMessagesStream;
 
   bool get _hasReceiver => widget.receiverPhone.isNotEmpty;
+
+  ScrollController _scrollCtrlFor(String? channel) =>
+      channel == 'dropoff' ? _dropoffScrollCtrl : _pickupScrollCtrl;
+
+  void _initStreams() {
+    _pickupStream = _chat.messagesStream(widget.tripId, channel: 'pickup');
+    _dropoffStream = _chat.messagesStream(widget.tripId, channel: 'dropoff');
+    _allMessagesStream = _chat.messagesStream(widget.tripId, channel: null);
+  }
 
   @override
   void initState() {
     super.initState();
+    _initStreams();
     if (_hasReceiver) {
       _tabCtrl = TabController(length: 2, vsync: this);
       _tabCtrl!.addListener(_onTabChanged);
@@ -88,6 +102,19 @@ class _TripChatScreenState extends State<TripChatScreen>
         channel: 'pickup',
         currentUid: widget.currentUid,
       );
+      _chat.markChannelRead(
+        tripId: widget.tripId,
+        channel: 'dropoff',
+        currentUid: widget.currentUid,
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant TripChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tripId != widget.tripId) {
+      _initStreams();
     }
   }
 
@@ -112,15 +139,17 @@ class _TripChatScreenState extends State<TripChatScreen>
     _tabCtrl?.removeListener(_onTabChanged);
     _tabCtrl?.dispose();
     _inputCtrl.dispose();
-    _scrollCtrl.dispose();
+    _pickupScrollCtrl.dispose();
+    _dropoffScrollCtrl.dispose();
     super.dispose();
   }
 
-  void _scrollToEnd() {
+  void _scrollToEnd([String? channel]) {
+    final ctrl = _scrollCtrlFor(channel ?? _activeChannel);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollCtrl.hasClients) return;
-      _scrollCtrl.animateTo(
-        _scrollCtrl.position.maxScrollExtent,
+      if (!mounted || !ctrl.hasClients) return;
+      ctrl.animateTo(
+        ctrl.position.maxScrollExtent,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOut,
       );
@@ -134,7 +163,6 @@ class _TripChatScreenState extends State<TripChatScreen>
     final text = _inputCtrl.text.trim();
     if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
-    _inputCtrl.clear();
     try {
       await _chat.sendText(
         tripId: widget.tripId,
@@ -143,7 +171,10 @@ class _TripChatScreenState extends State<TripChatScreen>
         text: text,
         channel: _activeChannel,
       );
-      _scrollToEnd();
+      if (mounted) {
+        _inputCtrl.clear();
+      }
+      _scrollToEnd(_activeChannel);
     } on TripChatException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -200,10 +231,40 @@ class _TripChatScreenState extends State<TripChatScreen>
   }
 
   /// Builds the scrollable chat message list for [widget.tripId] on [channel].
-  Widget _buildMessageList([String channel = 'pickup']) {
+  /// When [channel] is `null`, displays all messages across the canonical trip room.
+  Widget _buildMessageList([String? channel = 'pickup']) {
+    final stream = channel == null
+        ? _allMessagesStream
+        : (channel == 'dropoff' ? _dropoffStream : _pickupStream);
+    final ctrl = _scrollCtrlFor(channel);
     return StreamBuilder<List<TripChatMessage>>(
-      stream: _chat.messagesStream(widget.tripId, channel: channel),
+      stream: stream,
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.wifi_off_rounded, size: 32, color: Colors.grey),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Unable to load trip messages right now.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    onPressed: () => setState(_initStreams),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final messages = snapshot.data ?? const <TripChatMessage>[];
         if (snapshot.connectionState == ConnectionState.waiting &&
             messages.isEmpty) {
@@ -226,11 +287,22 @@ class _TripChatScreenState extends State<TripChatScreen>
           );
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scrollCtrl.hasClients) {
-            _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+          if (mounted && ctrl.hasClients) {
+            ctrl.jumpTo(ctrl.position.maxScrollExtent);
           }
-          // Mark channel read if actively viewing this tab
-          if (_activeChannel == channel) {
+          // Mark channel(s) read when actively viewing this list
+          if (channel == null) {
+            _chat.markChannelRead(
+              tripId: widget.tripId,
+              channel: 'pickup',
+              currentUid: widget.currentUid,
+            );
+            _chat.markChannelRead(
+              tripId: widget.tripId,
+              channel: 'dropoff',
+              currentUid: widget.currentUid,
+            );
+          } else if (_activeChannel == channel) {
             _chat.markChannelRead(
               tripId: widget.tripId,
               channel: channel,
@@ -239,7 +311,7 @@ class _TripChatScreenState extends State<TripChatScreen>
           }
         });
         return ListView.builder(
-          controller: _scrollCtrl,
+          controller: ctrl,
           padding: const EdgeInsets.all(12),
           itemCount: messages.length,
           itemBuilder: (context, i) => _Bubble(
@@ -506,7 +578,7 @@ class _TripChatScreenState extends State<TripChatScreen>
       ),
       body: Column(
         children: [
-          Expanded(child: _buildMessageList('pickup')),
+          Expanded(child: _buildMessageList(null)),
           _buildInputBar(),
         ],
       ),

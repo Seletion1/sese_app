@@ -9,6 +9,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:latlong2/latlong.dart' as base;
 import 'package:sese_core/sese_core.dart';
 
+import 'map_marker_icon_cache.dart';
+
 /// Shared OpenStreetMap view for sese_ride's OSM-pinned surfaces.
 ///
 /// Live-trip tracking, real-time movement, and the turn-by-turn cockpit
@@ -117,6 +119,7 @@ class OsmMapView extends StatefulWidget {
     String? id,
     String? label,
     String? avatarUrl,
+    String? avatarName,
     double? bearing,
   }) {
     return MapPin(
@@ -125,6 +128,7 @@ class OsmMapView extends StatefulWidget {
       color: color,
       label: label,
       avatarUrl: avatarUrl,
+      avatarName: avatarName,
       bearing: bearing,
     );
   }
@@ -307,22 +311,24 @@ class _OsmMapViewState extends State<OsmMapView> {
             for (final m in widget.markers)
               fm.Marker(
                 point: _toFm(m.point),
-                width: 52,
-                height: 52,
+                width: 56,
+                height: 60,
                 child: m.bearing != null &&
-                        (m.label == 'NAV' || m.label == 'NAVIGATION_ARROW')
+                        MapMarkerIconCache.isVehicleOrNavLabel(m.label)
                     ? Transform.rotate(
                         angle: (m.bearing! * math.pi) / 180.0,
                         child: _PinGlyph(
                           color: m.color,
                           label: m.label,
                           avatarUrl: m.avatarUrl,
+                          avatarName: m.avatarName,
                         ),
                       )
                     : _PinGlyph(
                         color: m.color,
                         label: m.label,
                         avatarUrl: m.avatarUrl,
+                        avatarName: m.avatarName,
                       ),
               ),
           ],
@@ -356,9 +362,11 @@ class MapPin {
   /// Optional profile image URL for rendering customer avatar pin.
   final String? avatarUrl;
 
+  /// Optional user display name for crisp initials fallback inside avatar pin.
+  final String? avatarName;
+
   /// Compass bearing in degrees (0–360, clockwise from north) used to rotate
-  /// the navigation arrow marker (`label == 'NAV'`). Ignored for all other
-  /// pin types. Defaults to 0 (north-facing) when null.
+  /// driver vehicle and navigation markers. Defaults to 0 (north-facing).
   final double? bearing;
 
   const MapPin({
@@ -367,6 +375,7 @@ class MapPin {
     required this.color,
     this.label,
     this.avatarUrl,
+    this.avatarName,
     this.bearing,
   });
 }
@@ -397,63 +406,70 @@ class _PinGlyph extends StatelessWidget {
   final Color color;
   final String? label;
   final String? avatarUrl;
+  final String? avatarName;
 
   const _PinGlyph({
     required this.color,
     this.label,
     this.avatarUrl,
+    this.avatarName,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isCustomerAvatar = (avatarUrl != null && avatarUrl!.trim().isNotEmpty) ||
-        label == 'CUSTOMER' ||
-        label == 'PICKUP_AVATAR';
-    if (isCustomerAvatar) {
-      final ringColor = (color != Colors.red && color != Colors.green)
-          ? color
-          : const Color(0xFF10B981);
-      final hasUrl = avatarUrl != null && avatarUrl!.trim().isNotEmpty;
+    if (MapMarkerIconCache.isCustomerLabel(label, avatarUrl)) {
+      final cleanUrl = (avatarUrl ?? '').trim();
+      final initials = () {
+        final t = (avatarName ?? '').trim();
+        if (t.isEmpty) return '';
+        final parts = t.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+        if (parts.isEmpty) return '';
+        if (parts.length == 1) {
+          return parts.first.substring(0, math.min(2, parts.first.length)).toUpperCase();
+        }
+        return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+      }();
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
+            width: 46,
+            height: 46,
+            decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              color: ringColor.withValues(alpha: 0.35),
-              border: Border.all(color: ringColor, width: 2.8),
-              boxShadow: const [
+              color: Color(0xFFCDE6D0),
+              boxShadow: [
                 BoxShadow(
                   color: Colors.black26,
                   blurRadius: 6,
-                  offset: Offset(0, 3),
+                  offset: Offset(0, 2.5),
                 ),
               ],
             ),
-            child: Padding(
-              padding: const EdgeInsets.all(2.5),
-              child: Container(
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white,
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: hasUrl
+            padding: const EdgeInsets.all(2.6),
+            child: Container(
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+              ),
+              padding: const EdgeInsets.all(2.2),
+              child: ClipOval(
+                child: cleanUrl.isNotEmpty
                     ? Image.network(
-                        avatarUrl!,
+                        cleanUrl,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(
-                          Icons.person,
-                          color: Color(0xFF10B981),
-                          size: 24,
+                        errorBuilder: (_, _, _) => CustomPaint(
+                          size: const Size(36, 36),
+                          painter: CustomerAvatarBadgePainter(
+                            initials: initials,
+                          ),
                         ),
                       )
-                    : const Icon(
-                        Icons.person,
-                        color: Color(0xFF10B981),
-                        size: 24,
+                    : CustomPaint(
+                        size: const Size(36, 36),
+                        painter: CustomerAvatarBadgePainter(
+                          initials: initials,
+                        ),
                       ),
               ),
             ),
@@ -461,12 +477,11 @@ class _PinGlyph extends StatelessWidget {
           Container(
             width: 5,
             height: 5,
-            margin: const EdgeInsets.only(top: 1),
-            decoration: BoxDecoration(
+            margin: const EdgeInsets.only(top: 1.5),
+            decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              color: ringColor,
-              border: Border.all(color: Colors.white, width: 1.0),
-              boxShadow: const [
+              color: Colors.white,
+              boxShadow: [
                 BoxShadow(
                   color: Colors.black26,
                   blurRadius: 2,
@@ -478,51 +493,37 @@ class _PinGlyph extends StatelessWidget {
         ],
       );
     }
-    final isNavArrow =
-        label == 'NAV' || label == 'NAVIGATION_ARROW';
-    if (isNavArrow) {
-      final navColor = (color != Colors.red && color != Colors.green)
-          ? color
-          : const Color(0xFF2563EB);
-      return Container(
+
+    final vehicleKind = MapMarkerIconCache.vehicleKindFromLabel(label);
+    if (vehicleKind != null) {
+      return SizedBox(
         width: 44,
         height: 44,
-        decoration: BoxDecoration(
-          color: navColor,
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white, width: 2.8),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black38,
-              blurRadius: 6,
-              offset: Offset(0, 3),
-            ),
-          ],
-        ),
-        child: const Center(
-          child: Icon(
-            Icons.navigation_rounded,
-            color: Colors.white,
-            size: 26,
-          ),
+        child: CustomPaint(
+          size: const Size(44, 44),
+          painter: TopDownVehicleMarkerPainter(kind: vehicleKind),
         ),
       );
     }
 
-    final isBike = label == 'BIKE' ||
-        label == 'MOTORCYCLE' ||
-        label == 'COURIER' ||
-        label == 'DELIVERY' ||
-        label == 'KEKE' ||
-        label == '🏍️';
-    if (isBike) {
-      return Container(
-        width: 38,
-        height: 38,
+    // Clean circular target badge for route pickup / dropoff markers (never a teardrop or blue dot).
+    final upper = (label ?? '').trim().toUpperCase();
+    final isDropoff = upper == 'B' ||
+        upper == 'DROPOFF' ||
+        upper.contains('DROP') ||
+        color == Colors.red ||
+        color.toARGB32() == 0xFFEF4444;
+    return Center(
+      child: Container(
+        width: 24,
+        height: 24,
         decoration: BoxDecoration(
-          color: Colors.white,
           shape: BoxShape.circle,
-          border: Border.all(color: color, width: 2.2),
+          color: Colors.white,
+          border: Border.all(
+            color: isDropoff ? const Color(0xFF111827) : color,
+            width: 4.5,
+          ),
           boxShadow: const [
             BoxShadow(
               color: Colors.black26,
@@ -530,98 +531,18 @@ class _PinGlyph extends StatelessWidget {
               offset: Offset(0, 2),
             ),
           ],
-        ),
-        child: Center(
-          child: Icon(
-            Icons.two_wheeler_rounded,
-            color: color,
-            size: 22,
-          ),
-        ),
-      );
-    }
-
-    final isCar = label == 'CAR' ||
-        label == 'RIDE' ||
-        label == 'DRIVER' ||
-        label == 'NEARBY_DRIVER' ||
-        label == 'VEHICLE' ||
-        label == '🚗' ||
-        label == '🚙';
-    if (isCar) {
-      return Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          shape: BoxShape.circle,
-          border: Border.all(color: color, width: 2.2),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 5,
-              offset: Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Center(
-          child: Icon(
-            Icons.directions_car_filled_rounded,
-            color: color,
-            size: 20,
-          ),
-        ),
-      );
-    }
-
-    final isBlueDot = color == Colors.blue && (label == null || label!.isEmpty);
-    if (isBlueDot) {
-      return Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: const Color(0xFF4285F4).withValues(alpha: 0.22),
-          border: Border.all(color: const Color(0xFF4285F4).withValues(alpha: 0.45), width: 1.5),
         ),
         child: Center(
           child: Container(
-            width: 18,
-            height: 18,
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xFF4285F4),
-              border: Border.all(color: Colors.white, width: 2.5),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black38,
-                  blurRadius: 4,
-                  offset: Offset(0, 2),
-                ),
-              ],
+              color: isDropoff ? const Color(0xFF111827) : color,
+              shape: isDropoff ? BoxShape.rectangle : BoxShape.circle,
             ),
           ),
         ),
-      );
-    }
-
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Icon(Icons.location_on, color: color, size: 44),
-        if (label != null && label!.isNotEmpty)
-          Positioned(
-            top: 7,
-            child: Text(
-              label!,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-      ],
+      ),
     );
   }
 }

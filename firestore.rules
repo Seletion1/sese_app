@@ -505,10 +505,12 @@ service cloud.firestore {
         allow read: if isAuthenticated() && isTripChatAuthorized(tripId);
         allow create: if isAuthenticated() && isNotSuspended() &&
           request.resource.data.keys().hasOnly([
-            'senderId', 'senderRole', 'senderName', 'type', 'text', 'imageUrl', 'timestamp'
+            'senderId', 'senderRole', 'senderName', 'type', 'text', 'imageUrl', 'timestamp', 'channel'
           ]) &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.timestamp != null &&
+          (!('channel' in request.resource.data) ||
+            request.resource.data.channel in ['pickup', 'dropoff']) &&
           (!('type' in request.resource.data) ||
             request.resource.data.type in ['text', 'image']) &&
           (!('text' in request.resource.data) ||
@@ -585,13 +587,22 @@ service cloud.firestore {
            request.resource.data.isVehicleVerified == false &&
            request.resource.data.canGoOnline == false);
 
+        let hasLastPhotoTs =
+          ('lastPhotoApprovedAt' in resource.data) && (resource.data.lastPhotoApprovedAt is timestamp);
+        let hasProfileApprovedTs =
+          ('profileApprovedAt' in resource.data) && (resource.data.profileApprovedAt is timestamp);
+        let isPhotoCooldownSatisfied =
+          hasLastPhotoTs
+            ? (request.time >= resource.data.lastPhotoApprovedAt + duration.value(180, 'd'))
+            : (!hasProfileApprovedTs ||
+               request.time >= resource.data.profileApprovedAt + duration.value(180, 'd'));
+
         let isPhotoUpdateAllowed =
           !isVerifiedDriver ||
           (!affected.hasAny(['photoUrl', 'photoURL', 'lastPhotoApprovedAt']) &&
            (!affected.hasAny(['pendingPhotoUrl', 'isPendingPhotoReview', 'photoVerificationStatus', 'photoResubmittedAt']) ||
             (resource.data.get('isPendingPhotoReview', false) == false &&
-             (!('lastPhotoApprovedAt' in resource.data) && !('profileApprovedAt' in resource.data) ||
-              request.time >= resource.data.get('lastPhotoApprovedAt', resource.data.get('profileApprovedAt', request.time)) + duration.value(180, 'd')))));
+             isPhotoCooldownSatisfied)));
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
@@ -600,6 +611,9 @@ service cloud.firestore {
               'isVerified', 'isProfileVerified',
               'isVehicleVerified', 'canGoOnline',
               'role', 'approved', 'profileApprovedAt',
+              'adminDocumentOverride', 'complianceOrderPaused',
+              'compliancePausedReason', 'complianceEvaluatedAt',
+              'profileStatus', 'profileRejectionReason',
               'phoneNumber', 'phoneNumberE164', 'phone',
               'email', 'normalizedEmail',
               'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
@@ -618,9 +632,10 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() || isOperationsAdmin() || isAgent()
       );
-      // On creation, driver cannot pre-seed approved verification, balances, ratings, sequential ID, or referral ID
+      // On creation, driver cannot pre-seed approved verification, compliance overrides, balances, ratings, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
+        (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
         (!request.resource.data.keys().hasAny(['isProfileVerified']) || request.resource.data.isProfileVerified == false) &&
         (!request.resource.data.keys().hasAny(['isVehicleVerified']) || request.resource.data.isVehicleVerified == false) &&
@@ -629,6 +644,7 @@ service cloud.firestore {
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['safetyBlocked']) || request.resource.data.safetyBlocked == false) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'driver') &&
+        (!request.resource.data.keys().hasAny(['adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'outstandingNegativeBalance', 'balance', 'mainWalletBalance', 'cancelStats', 'profileApprovedAt', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
@@ -1152,7 +1168,7 @@ service cloud.firestore {
           resource.data.get('assignedAgentId', '') == request.auth.uid
         ));
       allow create: if isAuthenticated() && isNotSuspended() &&
-        !('assignedAgentId' in request.resource.data) &&
+        (!('assignedAgentId' in request.resource.data) || request.resource.data.assignedAgentId == null) &&
         (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
         (!('userUid' in request.resource.data) || request.resource.data.userUid == request.auth.uid) &&
         (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid) &&
@@ -1189,6 +1205,7 @@ service cloud.firestore {
            request.resource.data.csatRating >= 1 &&
            request.resource.data.csatRating <= 5 &&
            (!('csatComment' in request.resource.data) ||
+             request.resource.data.csatComment == null ||
              (request.resource.data.csatComment is string && request.resource.data.csatComment.size() <= 1000)))
         );
     }
@@ -1795,15 +1812,26 @@ service cloud.firestore {
     // before mutating `isOnline`/`status` + the geospatial index.
     // The owning driver (and agents) may read the mirror for UI dispatch.
     match /driver_status/{driverId} {
+      function isActiveTripCustomerForDriver() {
+        let tripId = resource != null ? resource.data.get('activeTripId', '') : '';
+        return tripId is string &&
+          tripId != '' &&
+          exists(/databases/$(database)/documents/trips/$(tripId)) &&
+          get(/databases/$(database)/documents/trips/$(tripId)).data.get('customerId', '') == request.auth.uid &&
+          get(/databases/$(database)/documents/trips/$(tripId)).data.get('status', '') in [
+            'DRIVER_ACCEPTED',
+            'DRIVER_ARRIVING',
+            'DRIVER_ARRIVED',
+            'IN_PROGRESS',
+            'pending_customer_approval'
+          ];
+      }
+
       allow read: if isAuthenticated() && (
         driverId == request.auth.uid ||
-        resource.data.driverId == request.auth.uid ||
+        (resource != null && resource.data.get('driverId', '') == request.auth.uid) ||
         isHubStaff() || isAgent() || isAdminAuthClaim() || isOperationsAdmin() || isSuperAdmin() ||
-        (resource.data.keys().hasAll(['activeTripId']) &&
-         resource.data.activeTripId != null &&
-         resource.data.activeTripId != '' &&
-         exists(/databases/$(database)/documents/trips/$(resource.data.activeTripId)) &&
-         get(/databases/$(database)/documents/trips/$(resource.data.activeTripId)).data.customerId == request.auth.uid)
+        isActiveTripCustomerForDriver()
       );
       allow write: if false;
     }

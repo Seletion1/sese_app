@@ -103,7 +103,9 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
         .listen((status) {
       if (!mounted) return;
       final normalized = (status ?? '').toUpperCase();
-      if (normalized == 'SETTLED' || normalized == 'CREDITED') {
+      if (normalized == 'SUCCEEDED' ||
+          normalized == 'SETTLED' ||
+          normalized == 'CREDITED') {
         _intentSub?.cancel();
         Navigator.of(context).pop(true);
         ScaffoldMessenger.of(context).showSnackBar(

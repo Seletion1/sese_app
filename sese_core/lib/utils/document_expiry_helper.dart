@@ -129,6 +129,15 @@ class DocumentComplianceSummary {
     final idExp = parseDate(driverData['idExpiryDate']);
     final idType = (driverData['idType'] ?? '').toString().trim();
     final idFrontUrl = (driverData['idFrontUrl'] ?? '').toString().trim();
+    final licenseRenewalUrl =
+        (driverData['licenseRenewalUrl'] ?? '').toString().trim();
+    final inspectionRenewalUrl =
+        (driverData['inspectionRenewalUrl'] ?? '').toString().trim();
+    final insuranceRenewalUrl =
+        (driverData['insuranceRenewalUrl'] ?? '').toString().trim();
+    final effectiveLicenseUrl = licenseRenewalUrl.isNotEmpty
+        ? licenseRenewalUrl
+        : (idFrontUrl.isNotEmpty ? idFrontUrl : null);
 
     if (licenseExp != null) {
       items.add(TrackedDocumentExpiry(
@@ -136,7 +145,7 @@ class DocumentComplianceSummary {
         label: "Driver's License",
         source: 'driver',
         documentSlotKey: 'idFront',
-        documentUrl: idFrontUrl.isNotEmpty ? idFrontUrl : null,
+        documentUrl: effectiveLicenseUrl,
         expiresAt: licenseExp,
       ));
     }
@@ -160,6 +169,8 @@ class DocumentComplianceSummary {
         key: 'driver_inspection',
         label: 'Vehicle Inspection',
         source: 'driver',
+        documentUrl:
+            inspectionRenewalUrl.isNotEmpty ? inspectionRenewalUrl : null,
         expiresAt: inspectionExp,
       ));
     }
@@ -170,6 +181,8 @@ class DocumentComplianceSummary {
         key: 'driver_insurance',
         label: 'Vehicle Insurance',
         source: 'driver',
+        documentUrl:
+            insuranceRenewalUrl.isNotEmpty ? insuranceRenewalUrl : null,
         expiresAt: insuranceExp,
       ));
     }

@@ -128,7 +128,13 @@ export function evaluateDriverDocumentCompliance(
   for (const veh of vehiclesData) {
     const vData = veh.data;
     const lifecycle = String(vData.lifecycleStatus ?? "ACTIVE").toUpperCase();
-    if (lifecycle === "DELETED" || lifecycle === "DECOMMISSIONED") {
+    if (
+      lifecycle === "ARCHIVED" ||
+      lifecycle === "DELETION_REQUESTED" ||
+      lifecycle === "DELETED" ||
+      lifecycle === "DECOMMISSIONED" ||
+      vData.is_deletion_requested === true
+    ) {
       continue;
     }
     const expiriesRaw = vData.documentExpiries;
@@ -485,6 +491,10 @@ export const submitDocumentRenewal = guardedOnCall<RenewalPayload>(
       );
     } else {
       const docKey = String(data.docKey ?? "").trim();
+      const existingSnap = await db().collection("drivers").doc(uid).get();
+      const existingIdType = String(existingSnap.data()?.idType ?? "")
+        .trim()
+        .toLowerCase();
       const driverUpdate: Record<string, unknown> = {
         renewalSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: new Date().toISOString(),
@@ -495,12 +505,16 @@ export const submitDocumentRenewal = guardedOnCall<RenewalPayload>(
       } else if (docKey === "driver_insurance") {
         driverUpdate.insuranceExpiry = expIso;
         driverUpdate.insuranceRenewalUrl = documentUrl;
+      } else if (docKey === "driver_license") {
+        driverUpdate.licenseExpiry = expIso;
+        driverUpdate.licenseRenewalUrl = documentUrl;
+        if (existingIdType.includes("license")) {
+          driverUpdate.idExpiryDate = expIso;
+          driverUpdate.idFrontUrl = documentUrl;
+        }
       } else {
         driverUpdate.idExpiryDate = expIso;
         driverUpdate.idFrontUrl = documentUrl;
-        if (docKey === "driver_license") {
-          driverUpdate.licenseExpiry = expIso;
-        }
       }
       await db().collection("drivers").doc(uid).set(driverUpdate, { merge: true });
     }

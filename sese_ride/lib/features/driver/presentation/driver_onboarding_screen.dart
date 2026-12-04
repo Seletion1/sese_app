@@ -492,7 +492,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       lastDate: now.add(const Duration(days: 365 * 10)),
       helpText: 'Select Document Expiry Date',
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _idExpiryDate = picked;
       _idExpiry.text =
@@ -525,6 +525,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     }
     if (!_nonExpiringIdTypes.contains(_idType) && _idExpiryDate == null) {
       _snack('Select the expiry date for your $_idType.', isError: true);
+      return;
+    }
+    if (_idFront == null) {
+      _snack('Upload the front photo of your $_idType.', isError: true);
       return;
     }
     if (_selfie == null) {
@@ -641,7 +645,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       firstDate: DateTime(now.year - 100),
       lastDate: now,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _dob = picked);
       _scheduleAutoSave();
     }
