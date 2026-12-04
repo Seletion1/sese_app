@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -330,7 +331,18 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
                   point: _position,
                   color: const Color(0xFF10B981),
                   label: 'CUSTOMER',
-                  avatarUrl: widget.user?.photoUrl,
+                  avatarUrl: () {
+                    final uPhoto = (widget.user?.photoUrl ?? '').trim();
+                    if (uPhoto.isNotEmpty) return uPhoto;
+                    try {
+                      final authPhoto =
+                          (FirebaseAuth.instance.currentUser?.photoURL ?? '')
+                              .trim();
+                      return authPhoto.isNotEmpty ? authPhoto : null;
+                    } catch (_) {
+                      return null;
+                    }
+                  }(),
                   avatarName: widget.user?.fullName,
                 ),
               ],

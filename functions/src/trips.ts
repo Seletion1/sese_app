@@ -1265,7 +1265,24 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   const custUserSnap = await db().collection("users").doc(customerId).get();
   const custUserData = custUserSnap.data() ?? {};
   const rawUserSeq = String(custUserData.customerSequentialId ?? custUserData.sequentialId ?? "").trim();
-  const customerPhotoUrl = String(custUserData.photoUrl ?? custUserData.photoURL ?? "").trim();
+  let customerPhotoUrl = String(
+    custUserData.photoUrl ?? custUserData.photoURL ?? custUserData.avatarUrl ?? ""
+  ).trim();
+  if (!customerPhotoUrl) {
+    try {
+      const authRecord = await admin.auth().getUser(customerId);
+      const authPhoto = String(authRecord.photoURL ?? "").trim();
+      if (authPhoto) {
+        customerPhotoUrl = authPhoto;
+        // Backfill users/{customerId} non-fatally so driver/hub views also resolve it.
+        db()
+          .collection("users")
+          .doc(customerId)
+          .set({ photoUrl: authPhoto, photoURL: authPhoto }, { merge: true })
+          .catch(() => {});
+      }
+    } catch (_) {}
+  }
   let custSequentialId = rawUserSeq.startsWith("SC") ? rawUserSeq : "";
   if (!custSequentialId) {
     try {

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
@@ -4410,12 +4411,30 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
           )
         : pickup;
 
+    final previewAvatarUrl = () {
+      try {
+        final u = FirebaseAuth.instance.currentUser?.photoURL?.trim() ?? '';
+        return u.isNotEmpty ? u : null;
+      } catch (_) {
+        return null;
+      }
+    }();
+    final previewAvatarName = () {
+      try {
+        return FirebaseAuth.instance.currentUser?.displayName?.trim();
+      } catch (_) {
+        return null;
+      }
+    }();
+
     final markers = [
       SeSeMapView.pin(
         id: 'preview_pickup',
         point: pickup,
         color: const Color(0xFF10B981),
         label: 'CUSTOMER',
+        avatarUrl: previewAvatarUrl,
+        avatarName: previewAvatarName,
       ),
       if (dropoff != null)
         SeSeMapView.pin(

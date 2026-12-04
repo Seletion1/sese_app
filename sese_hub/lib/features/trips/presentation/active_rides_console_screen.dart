@@ -736,29 +736,41 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
               ],
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                if (isSplit)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(4)),
-                    child: Text('SPLIT PAYMENT', style: TextStyle(fontSize: 10, color: Colors.purple.shade800, fontWeight: FontWeight.bold)),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: isSplit ? WrapAlignment.spaceBetween : WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (isSplit)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(4)),
+                      child: Text('SPLIT PAYMENT', style: TextStyle(fontSize: 10, color: Colors.purple.shade800, fontWeight: FontWeight.bold)),
+                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (canReassign)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.swap_horiz, size: 16),
+                          onPressed: () => _showReassignDriverModal(context, tripId, data),
+                          label: const Text('Re-assign'),
+                        ),
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.shield_outlined, size: 16),
+                        onPressed: () => _showTripInspectionModal(context, tripId, data),
+                        label: const Text('Inspect & PIN Support'),
+                      ),
+                    ],
                   ),
-                const Spacer(),
-                if (canReassign) ...[
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.swap_horiz, size: 16),
-                    onPressed: () => _showReassignDriverModal(context, tripId, data),
-                    label: const Text('Re-assign'),
-                  ),
-                  const SizedBox(width: 8),
                 ],
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.shield_outlined, size: 16),
-                  onPressed: () => _showTripInspectionModal(context, tripId, data),
-                  label: const Text('Inspect & PIN Support'),
-                ),
-              ],
+              ),
             ),
           ],
         ),

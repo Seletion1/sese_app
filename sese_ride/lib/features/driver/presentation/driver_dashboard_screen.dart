@@ -172,6 +172,44 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   LatLng? _lastGpsPosition;
   DateTime? _lastRouteFetchTime;
   final Set<String> _ratedTripDocIds = {};
+  final Map<String, String> _resolvedCustomerPhotos = {};
+  final Set<String> _inFlightCustomerPhotoIds = {};
+
+  String? _resolveCustomerPhotoUrl(ActiveTrip trip) {
+    final direct = trip.customerPhotoUrl.trim();
+    if (direct.isNotEmpty) return direct;
+    final cid = trip.customerId.trim();
+    if (cid.isEmpty) return null;
+    final cached = _resolvedCustomerPhotos[cid];
+    if (cached != null) return cached.isNotEmpty ? cached : null;
+    if (!_inFlightCustomerPhotoIds.contains(cid)) {
+      _inFlightCustomerPhotoIds.add(cid);
+      unawaited(() async {
+        try {
+          final snap = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(cid)
+              .get();
+          final data = snap.data();
+          final url = (data?['photoUrl'] ??
+                  data?['photoURL'] ??
+                  data?['avatarUrl'] ??
+                  '')
+              .toString()
+              .trim();
+          _resolvedCustomerPhotos[cid] = url;
+          if (mounted && url.isNotEmpty) {
+            setState(() {});
+          }
+        } catch (_) {
+          _resolvedCustomerPhotos[cid] = '';
+        } finally {
+          _inFlightCustomerPhotoIds.remove(cid);
+        }
+      }());
+    }
+    return null;
+  }
 
   void _handleMapGestureStarted() {
     _mapInteractionController.notifyInteractionStarted(
@@ -2789,7 +2827,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 ? const Color(0xFFEF4444)
                 : const Color(0xFF10B981),
             label: isDropoffStage ? 'B' : 'CUSTOMER',
-            avatarUrl: isDropoffStage ? null : activeTrip.customerPhotoUrl,
+            avatarUrl: isDropoffStage ? null : _resolveCustomerPhotoUrl(activeTrip),
             avatarName: isDropoffStage ? null : activeTrip.customerName,
           ),
         );

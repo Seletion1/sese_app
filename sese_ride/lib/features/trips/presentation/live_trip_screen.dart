@@ -1095,6 +1095,53 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
 
   double? _assignedDriverHeading;
   int? _assignedDriverFixUpdatedAt;
+  String? _assignedDriverVehicleCategory;
+  final Map<String, String> _resolvedCustomerPhotos = {};
+  final Set<String> _inFlightCustomerPhotoIds = {};
+
+  String? _resolveCustomerPhotoUrl(ActiveTrip trip) {
+    final direct = trip.customerPhotoUrl.trim();
+    if (direct.isNotEmpty) return direct;
+    try {
+      final current = FirebaseAuth.instance.currentUser;
+      if (current != null &&
+          current.uid == trip.customerId &&
+          (current.photoURL ?? '').trim().isNotEmpty) {
+        return current.photoURL!.trim();
+      }
+    } catch (_) {}
+    final cid = trip.customerId.trim();
+    if (cid.isEmpty) return null;
+    final cached = _resolvedCustomerPhotos[cid];
+    if (cached != null) return cached.isNotEmpty ? cached : null;
+    if (!_inFlightCustomerPhotoIds.contains(cid)) {
+      _inFlightCustomerPhotoIds.add(cid);
+      unawaited(() async {
+        try {
+          final snap = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(cid)
+              .get();
+          final data = snap.data();
+          final url = (data?['photoUrl'] ??
+                  data?['photoURL'] ??
+                  data?['avatarUrl'] ??
+                  '')
+              .toString()
+              .trim();
+          _resolvedCustomerPhotos[cid] = url;
+          if (mounted && url.isNotEmpty) {
+            setState(() {});
+          }
+        } catch (_) {
+          _resolvedCustomerPhotos[cid] = '';
+        } finally {
+          _inFlightCustomerPhotoIds.remove(cid);
+        }
+      }());
+    }
+    return null;
+  }
 
   LatLng? get _effectiveDriverPos {
     final tripHasCoords =
@@ -1188,12 +1235,21 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
             updatedAtMs = rawTs.toInt();
           }
           final newFix = LatLng(lat, lng);
+          final liveVehicleCat = (data['vehicleCategory'] ??
+                  data['category'] ??
+                  data['vehicleType'] ??
+                  '')
+              .toString()
+              .trim();
 
           final prevDriverPos = _effectiveDriverPos;
           setState(() {
             _assignedDriverFix = newFix;
             if (heading != null && heading >= 0) {
               _assignedDriverHeading = heading;
+            }
+            if (liveVehicleCat.isNotEmpty) {
+              _assignedDriverVehicleCategory = liveVehicleCat;
             }
             _assignedDriverFixUpdatedAt = updatedAtMs;
           });
@@ -1551,19 +1607,13 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
             : [pickup, dropoff];
 
     final driverVehicleLabel = MapMarkerIconCache.markerLabelForVehicle(
-      widget.trip.vehicleCategory,
-      serviceType: widget.trip.serviceType,
+      (_assignedDriverVehicleCategory != null &&
+              _assignedDriverVehicleCategory!.isNotEmpty)
+          ? _assignedDriverVehicleCategory
+          : trip.vehicleCategory,
+      serviceType: trip.serviceType,
     );
-    final authPhotoUrl = () {
-      try {
-        return FirebaseAuth.instance.currentUser?.photoURL ?? '';
-      } catch (_) {
-        return '';
-      }
-    }();
-    final customerAvatarUrl = widget.trip.customerPhotoUrl.trim().isNotEmpty
-        ? widget.trip.customerPhotoUrl.trim()
-        : (authPhotoUrl.isNotEmpty ? authPhotoUrl : null);
+    final customerAvatarUrl = _resolveCustomerPhotoUrl(trip);
 
     final markers = [
       SeSeMapView.pin(
@@ -1572,7 +1622,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
         color: const Color(0xFF10B981),
         label: 'CUSTOMER',
         avatarUrl: customerAvatarUrl,
-        avatarName: widget.trip.customerName,
+        avatarName: trip.customerName,
       ),
       SeSeMapView.pin(
         id: 'dropoff_dest',
