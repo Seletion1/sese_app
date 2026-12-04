@@ -214,12 +214,18 @@ class SeseLocationForegroundService : Service(), LocationListener {
     override fun onProviderDisabled(provider: String) {}
 
     /**
-     * Best-effort authenticated GPS sync:
-     * 1. Mirrors driver lastLocation to `drivers/{uid}` when online.
-     * 2. When on an active trip (including `IN_PROGRESS` while backgrounded in
+     * Best-effort authenticated GPS sync WITHOUT ever initializing the native
+     * Android FirebaseFirestore singleton (which would race with Flutter's
+     * FlutterFirebaseFirestorePlugin.getFirestoreFromPigeon() calling
+     * setFirestoreSettings() and permanently break all Flutter Firestore streams).
+     *
+     * 1. When on an active trip (including `IN_PROGRESS` while backgrounded in
      *    Google Maps / Waze), invokes the `updateDriverLocation` HTTPS callable
      *    using the driver's Firebase Auth ID token so the server authoritatively
-     *    updates both `trips/{tripId}.driverLocation` and `driver_status/{uid}.lastFix`.
+     *    updates `trips/{tripId}.driverLocation`, `driver_status/{uid}.lastFix`,
+     *    and `drivers/{uid}.lastLocation`.
+     * 2. When online and idle, mirrors `lastLocation`/`latitude`/`longitude` to
+     *    `drivers/{uid}` via the authenticated Firestore REST API.
      */
     private fun syncLocationToFirestoreBestEffort(
         lat: Double,
@@ -230,6 +236,8 @@ class SeseLocationForegroundService : Service(), LocationListener {
         heading: Float?,
         isMocked: Boolean,
     ) {
+        if (isMocked) return
+        if (!isOnline && activeTripId.isEmpty()) return
         try {
             val authClass = Class.forName("com.google.firebase.auth.FirebaseAuth")
             val auth = authClass.getMethod("getInstance").invoke(null)
@@ -237,61 +245,78 @@ class SeseLocationForegroundService : Service(), LocationListener {
             val uid = currentUser.javaClass.getMethod("getUid").invoke(currentUser) as? String
             if (uid.isNullOrBlank()) return
 
-            val fsClass = Class.forName("com.google.firebase.firestore.FirebaseFirestore")
-            val fs = fsClass.getMethod("getInstance").invoke(null)
-            val setOptionsClass = Class.forName("com.google.firebase.firestore.SetOptions")
-            val mergeOpt = setOptionsClass.getMethod("merge").invoke(null)
-
-            val locMap = hashMapOf<String, Any>(
-                "lat" to lat,
-                "lng" to lng,
-                "updatedAt" to nowMs,
-            )
-            if (heading != null) {
-                locMap["heading"] = heading.toDouble()
-            }
-
-            if (isOnline) {
-                val driversCol = fsClass.getMethod("collection", String::class.java).invoke(fs, "drivers")
-                val driverDoc = driversCol.javaClass.getMethod("doc", String::class.java).invoke(driversCol, uid)
-                val driverPayload = hashMapOf<String, Any>(
-                    "lastLocation" to locMap,
-                    "latitude" to lat,
-                    "longitude" to lng,
-                )
-                driverDoc.javaClass
-                    .getMethod("set", Any::class.java, setOptionsClass)
-                    .invoke(driverDoc, driverPayload, mergeOpt)
-            }
-
-            if (activeTripId.isNotEmpty() && !isMocked) {
-                // Direct client writes to trips/{id} are blocked by Firestore Rules;
-                // invoke the authoritative updateDriverLocation callable instead.
-                val tokenTask = currentUser.javaClass
-                    .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
-                    .invoke(currentUser, false)
-                val addOnSuccess = tokenTask.javaClass.getMethod(
-                    "addOnSuccessListener",
-                    Class.forName("com.google.android.gms.tasks.OnSuccessListener"),
-                )
-                val listenerClass = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
-                val proxy = java.lang.reflect.Proxy.newProxyInstance(
-                    listenerClass.classLoader,
-                    arrayOf(listenerClass),
-                ) { _, _, args ->
-                    val tokenResult = args?.firstOrNull() ?: return@newProxyInstance null
-                    val idToken = tokenResult.javaClass.getMethod("getToken").invoke(tokenResult) as? String
-                    if (!idToken.isNullOrBlank()) {
-                        Thread {
+            val tokenTask = currentUser.javaClass
+                .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
+                .invoke(currentUser, false)
+            val listenerClass = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
+            val addOnSuccess = tokenTask.javaClass.getMethod("addOnSuccessListener", listenerClass)
+            val proxy = java.lang.reflect.Proxy.newProxyInstance(
+                listenerClass.classLoader,
+                arrayOf(listenerClass),
+            ) { _, _, args ->
+                val tokenResult = args?.firstOrNull() ?: return@newProxyInstance null
+                val idToken = tokenResult.javaClass.getMethod("getToken").invoke(tokenResult) as? String
+                if (!idToken.isNullOrBlank()) {
+                    Thread {
+                        if (activeTripId.isNotEmpty()) {
                             postDriverLocationCallable(idToken, activeTripId, lat, lng, heading)
-                        }.start()
-                    }
-                    null
+                        } else if (isOnline) {
+                            patchDriverLastLocationRest(idToken, uid, lat, lng, nowMs, heading)
+                        }
+                    }.start()
                 }
-                addOnSuccess.invoke(tokenTask, proxy)
+                null
             }
+            addOnSuccess.invoke(tokenTask, proxy)
         } catch (_: Exception) {
             // Non-fatal: Flutter foreground stream/callable handles sync when active.
+        }
+    }
+
+    private fun patchDriverLastLocationRest(
+        idToken: String,
+        uid: String,
+        lat: Double,
+        lng: Double,
+        nowMs: Long,
+        heading: Float?,
+    ) {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val encodedUid = java.net.URLEncoder.encode(uid, "UTF-8")
+            val url = java.net.URL(
+                "https://firestore.googleapis.com/v1/projects/sese-ride/databases/(default)/documents/drivers/$encodedUid" +
+                    "?updateMask.fieldPaths=lastLocation&updateMask.fieldPaths=latitude&updateMask.fieldPaths=longitude"
+            )
+            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "PATCH"
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+            val headingField = if (heading != null && heading >= 0f) {
+                ",\"heading\":{\"doubleValue\":${heading.toDouble()}}"
+            } else {
+                ""
+            }
+            val body = "{\"fields\":{" +
+                "\"latitude\":{\"doubleValue\":$lat}," +
+                "\"longitude\":{\"doubleValue\":$lng}," +
+                "\"lastLocation\":{\"mapValue\":{\"fields\":{" +
+                "\"lat\":{\"doubleValue\":$lat}," +
+                "\"lng\":{\"doubleValue\":$lng}," +
+                "\"updatedAt\":{\"integerValue\":\"$nowMs\"}$headingField" +
+                "}}}" +
+                "}}"
+            conn.outputStream.use { os ->
+                os.write(body.toByteArray(Charsets.UTF_8))
+            }
+            conn.responseCode
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
         }
     }
 

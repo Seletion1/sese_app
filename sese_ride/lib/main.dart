@@ -123,14 +123,11 @@ Future<void> _bootstrapAppServices(
     // App Check attestation MUST activate before Firestore network reads.
     await AppCheckService.initialize(appId: 'sese_ride');
 
-    try {
-      FirebaseFirestore.instance.settings = const Settings(
-        persistenceEnabled: true,
-        cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
-      );
-    } catch (e) {
-      debugPrint('Firestore persistence setting error: $e');
-    }
+    // Note: Offline persistence is already enabled by default on Android/iOS
+    // Firestore SDKs. Avoid mutating `FirebaseFirestore.instance.settings`
+    // asynchronously after `runApp()` or across warm/service restarts, which
+    // triggers native Android `IllegalStateException: FirebaseFirestore has
+    // already been started and its settings can no longer be changed`.
 
     SecurityCheckResult? securityResult;
     var installedVersion = '';

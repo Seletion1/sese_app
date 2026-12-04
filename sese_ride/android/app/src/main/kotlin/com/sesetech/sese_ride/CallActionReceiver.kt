@@ -28,35 +28,62 @@ class CallActionReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         try {
-            val fsClass = Class.forName("com.google.firebase.firestore.FirebaseFirestore")
-            val fs = fsClass.getMethod("getInstance").invoke(null)
-            val callsCol = fsClass.getMethod("collection", String::class.java).invoke(fs, "calls")
-            val callDoc = callsCol.javaClass.getMethod("document", String::class.java).invoke(callsCol, callId)
-            val fieldValueClass = Class.forName("com.google.firebase.firestore.FieldValue")
-            val serverTs = fieldValueClass.getMethod("serverTimestamp").invoke(null)
-
-            val updatePayload = hashMapOf<String, Any>(
-                "status" to "rejected",
-                "endReason" to "declined_from_notification",
-                "endedAt" to serverTs,
-                "updatedAt" to serverTs,
-            )
-
-            val task = callDoc.javaClass
-                .getMethod("update", Map::class.java)
-                .invoke(callDoc, updatePayload)
-
-            val onCompleteListenerClass = Class.forName("com.google.android.gms.tasks.OnCompleteListener")
+            // Avoid initializing native FirebaseFirestore directly (which would race
+            // with FlutterFirebaseFirestorePlugin.setFirestoreSettings() on next app open).
+            // Invoke the authenticated `terminateCall` Cloud Function over HTTPS instead.
+            val authClass = Class.forName("com.google.firebase.auth.FirebaseAuth")
+            val auth = authClass.getMethod("getInstance").invoke(null)
+            val currentUser = authClass.getMethod("getCurrentUser").invoke(auth)
+            if (currentUser == null) {
+                pendingResult.finish()
+                return
+            }
+            val tokenTask = currentUser.javaClass
+                .getMethod("getIdToken", Boolean::class.javaPrimitiveType)
+                .invoke(currentUser, false)
+            val listenerClass = Class.forName("com.google.android.gms.tasks.OnCompleteListener")
             val proxy = java.lang.reflect.Proxy.newProxyInstance(
                 context.classLoader,
-                arrayOf(onCompleteListenerClass),
-            ) { _, _, _ ->
-                pendingResult.finish()
+                arrayOf(listenerClass),
+            ) { _, _, args ->
+                val taskObj = args?.firstOrNull()
+                val isSuccessful = (taskObj?.javaClass?.getMethod("isSuccessful")?.invoke(taskObj) as? Boolean) == true
+                val tokenResult = if (isSuccessful) taskObj?.javaClass?.getMethod("getResult")?.invoke(taskObj) else null
+                val idToken = tokenResult?.javaClass?.getMethod("getToken")?.invoke(tokenResult) as? String
+                if (idToken.isNullOrBlank()) {
+                    pendingResult.finish()
+                    return@newProxyInstance null
+                }
+                Thread {
+                    var conn: java.net.HttpURLConnection? = null
+                    try {
+                        val url = java.net.URL("https://us-central1-sese-ride.cloudfunctions.net/terminateCall")
+                        conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            setRequestProperty("Authorization", "Bearer $idToken")
+                        }
+                        val escapedCallId = callId.replace("\\", "\\\\").replace("\"", "\\\"")
+                        val body = "{\"data\":{\"callId\":\"$escapedCallId\",\"status\":\"rejected\",\"reason\":\"declined_from_notification\"}}"
+                        conn.outputStream.use { os ->
+                            os.write(body.toByteArray(Charsets.UTF_8))
+                        }
+                        conn.responseCode
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to reject call $callId via HTTPS: ${e.message}")
+                    } finally {
+                        conn?.disconnect()
+                        pendingResult.finish()
+                    }
+                }.start()
                 null
             }
-            task.javaClass
-                .getMethod("addOnCompleteListener", onCompleteListenerClass)
-                .invoke(task, proxy)
+            tokenTask.javaClass
+                .getMethod("addOnCompleteListener", listenerClass)
+                .invoke(tokenTask, proxy)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to reject call $callId from notification: ${e.message}")
             pendingResult.finish()
