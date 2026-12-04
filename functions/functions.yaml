@@ -465,6 +465,72 @@
       "callableTrigger": {},
       "entryPoint": "submitCancellationFeedback"
     },
+    "createTripShareLink": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "createTripShareLink"
+    },
+    "revokeTripShareLink": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "revokeTripShareLink"
+    },
+    "getSharedTrip": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "httpsTrigger": {},
+      "entryPoint": "getSharedTrip"
+    },
+    "onTripStatusSyncShares": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "eventTrigger": {
+        "eventType": "google.cloud.firestore.document.v1.updated",
+        "eventFilters": {
+          "database": "(default)",
+          "namespace": "(default)"
+        },
+        "eventFilterPathPatterns": {
+          "document": "trips/{tripId}"
+        },
+        "retry": false
+      },
+      "entryPoint": "onTripStatusSyncShares"
+    },
     "goOnline": {
       "platform": "gcfv2",
       "availableMemoryMb": null,

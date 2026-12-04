@@ -221,14 +221,32 @@ service cloud.firestore {
       allow write: if false; // immutable append-only ledger via Cloud Functions
     }
     // Delivery PIN codes, written exclusively server-side at trip mint.
-    // The customer reads their own code to share with the recipient; the
-    // assigned driver must NEVER read it (they enter it blind at drop-off),
-    // so there is deliberately no driver branch here. `verifyDeliveryPin`
-    // reads it via Admin SDK.
+    // The customer and linked sender/recipient read the code to share at
+    // drop-off; the assigned driver must NEVER read it (they enter it blind
+    // at drop-off), so both flat `driverId` and nested `driver.driverId` are
+    // explicitly excluded. `verifyDeliveryPin` reads it via Admin SDK.
     match /delivery_pins/{tripId} {
+      function isAuthorizedPinHolder(tripData) {
+        return (
+          (resource != null && (
+            resource.data.get('customerId', '') == request.auth.uid ||
+            resource.data.get('recipientUid', '') == request.auth.uid ||
+            resource.data.get('senderUid', '') == request.auth.uid
+          )) ||
+          tripData.get('customerId', '') == request.auth.uid ||
+          tripData.get('recipientUid', '') == request.auth.uid ||
+          tripData.get('senderUid', '') == request.auth.uid
+        ) &&
+        tripData.get('driverId', '') != request.auth.uid &&
+        !(('driver' in tripData) &&
+          tripData.driver is map &&
+          tripData.driver.get('driverId', '') == request.auth.uid);
+      }
+
       allow read: if isSuperAdmin() || isOperationsAdmin() || isHubStaff() ||
         (isAuthenticated() &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.customerId == request.auth.uid);
+          exists(/databases/$(database)/documents/trips/$(tripId)) &&
+          isAuthorizedPinHolder(get(/databases/$(database)/documents/trips/$(tripId)).data));
       allow create, update, delete: if false;
     }
     match /terms_documents/{docId} {
@@ -385,6 +403,9 @@ service cloud.firestore {
       // use the flat `driverId` shape — accepted alongside the nested one.
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid ||
+        ('participantUids' in resource.data &&
+          resource.data.participantUids is list &&
+          resource.data.participantUids.hasAny([request.auth.uid])) ||
         (resource.data.keys().hasAll(['pingDriverId']) &&
           resource.data.pingDriverId == request.auth.uid) ||
         (resource.data.keys().hasAll(['pingDriverIds']) &&
@@ -423,6 +444,13 @@ service cloud.firestore {
           get(/databases/$(database)/documents/trips/$(tId)).data.customerId == request.auth.uid;
       }
 
+      function isTripParticipant(tId) {
+        return exists(/databases/$(database)/documents/trips/$(tId)) &&
+          'participantUids' in get(/databases/$(database)/documents/trips/$(tId)).data &&
+          get(/databases/$(database)/documents/trips/$(tId)).data.participantUids is list &&
+          get(/databases/$(database)/documents/trips/$(tId)).data.participantUids.hasAny([request.auth.uid]);
+      }
+
       function isTripDriver(tId) {
         return exists(/databases/$(database)/documents/trips/$(tId)) && (
           (get(/databases/$(database)/documents/trips/$(tId)).data.keys().hasAll(['driverId']) &&
@@ -436,6 +464,7 @@ service cloud.firestore {
 
       function isTripChatAuthorized(tId) {
         return isTripCustomer(tId) ||
+          isTripParticipant(tId) ||
           isTripDriver(tId) ||
           isAgent() ||
           isHubStaff() ||
@@ -524,6 +553,15 @@ service cloud.firestore {
           isTripChatAuthorized(tripId);
         allow update, delete: if false; // immutable chat history
       }
+    }
+
+    // ===== TRIP SHARES (Server-Only Ephemeral Tracking Tokens) =====
+    // Managed strictly server-side via Admin SDK and exposed only through
+    // the field-filtered public `getSharedTrip` HTTP endpoint. Direct client
+    // reads/writes are denied to prevent token enumeration, scraping, or
+    // tampering.
+    match /trip_shares/{token} {
+      allow read, write: if false;
     }
 
     // ===== BIDS COLLECTION-GROUP MIRROR (Driver Active Bids) =====
@@ -1812,19 +1850,26 @@ service cloud.firestore {
     // before mutating `isOnline`/`status` + the geospatial index.
     // The owning driver (and agents) may read the mirror for UI dispatch.
     match /driver_status/{driverId} {
-      function isActiveTripCustomerForDriver() {
-        let tripId = resource != null ? resource.data.get('activeTripId', '') : '';
-        return tripId is string &&
-          tripId != '' &&
-          exists(/databases/$(database)/documents/trips/$(tripId)) &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('customerId', '') == request.auth.uid &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('status', '') in [
+      function isAuthorizedActiveTripViewer(tripData) {
+        return (tripData.get('customerId', '') == request.auth.uid ||
+          ('participantUids' in tripData &&
+            tripData.participantUids is list &&
+            tripData.participantUids.hasAny([request.auth.uid]))) &&
+          tripData.get('status', '') in [
             'DRIVER_ACCEPTED',
             'DRIVER_ARRIVING',
             'DRIVER_ARRIVED',
             'IN_PROGRESS',
             'pending_customer_approval'
           ];
+      }
+
+      function isActiveTripCustomerForDriver() {
+        let tripId = resource != null ? resource.data.get('activeTripId', '') : '';
+        return tripId is string &&
+          tripId != '' &&
+          exists(/databases/$(database)/documents/trips/$(tripId)) &&
+          isAuthorizedActiveTripViewer(get(/databases/$(database)/documents/trips/$(tripId)).data);
       }
 
       allow read: if isAuthenticated() && (

@@ -369,6 +369,25 @@ Future<void> _handlePushTap(Map<String, String> data) async {
     return;
   }
 
+  if (type == 'shared_trip_linked' || type == 'shared_trip_update') {
+    debugPrint('sese_ride: 3-way shared trip notification tap ($type) — opening LiveTripScreen.');
+    final tripId = (data['tripId'] ?? '').trim();
+    if (tripId.isNotEmpty) {
+      final navState = IncomingCallOverlay.navigatorKey.currentState;
+      if (navState != null) {
+        navState.push(
+          MaterialPageRoute(
+            builder: (_) => LiveTripScreen(
+              tripId: tripId,
+              repository: FirestoreTripRepository(),
+            ),
+          ),
+        );
+      }
+    }
+    return;
+  }
+
   if (type == 'trip_chat_message' ||
       type == 'chat_message' ||
       type == 'chat') {

@@ -16,10 +16,12 @@ import '../models/trip_models.dart';
 import '../services/trip_service.dart';
 import 'cancel_trip_dialog.dart';
 import 'mutual_profile_modal.dart';
+import 'share_trip_sheet.dart';
 import 'trip_chat_screen.dart';
 import 'trip_rating_dialog.dart';
 import '../services/trip_chat_service.dart';
 import '../services/trip_rating_service.dart';
+import '../services/trip_share_service.dart';
 import '../../customer/presentation/customer_dispatch_screen.dart';
 
 /// Pops or returns to the home screen when a trip is closed or cancelled.
@@ -198,6 +200,7 @@ class _LiveTripScreenState extends State<LiveTripScreen> {
             } catch (_) {}
 
             final isCustomer = currentUid == null || trip.customerId == currentUid;
+            final isLinkedParticipant = trip.isLinkedParticipant(currentUid);
             final isAssignedDriver = currentUid != null &&
                 (trip.driver?.driverId == currentUid || trip.driverId == currentUid) &&
                 (trip.status == TripStatus.driverAccepted ||
@@ -208,10 +211,13 @@ class _LiveTripScreenState extends State<LiveTripScreen> {
                 !trip.isDriverSkipped(currentUid) &&
                 !trip.isDriverRejected(currentUid);
 
-            // Read-only safety guard: if viewer is authenticated as a non-customer user and NOT the assigned driver on an active trip
-            // (e.g. an unassigned driver opening an old, skipped, or broadcast trip link),
+            // Read-only safety guard: if viewer is authenticated as a non-customer,
+            // non-linked-participant user and NOT the assigned driver on an active trip,
             // render a static read-only summary view rather than customer dispatch controls.
-            if (currentUid != null && !isCustomer && !isAssignedDriver) {
+            if (currentUid != null &&
+                !isCustomer &&
+                !isLinkedParticipant &&
+                !isAssignedDriver) {
               return _ReadOnlyTripSummaryView(
                 trip: trip,
                 onClose: () => _handleBackPress(context),
@@ -219,11 +225,13 @@ class _LiveTripScreenState extends State<LiveTripScreen> {
             }
 
             if (trip.status == TripStatus.completed) {
+              TripShareService.instance.clearCachedLink(trip.tripId);
               unawaited(CallServiceManager.instance.endTripCalls(trip.tripId, reason: 'trip_completed'));
               return _CompletedTripView(trip: trip);
             }
             if (trip.status == TripStatus.cancelled ||
                 trip.status == TripStatus.cancelledWaitingCashSettlement) {
+              TripShareService.instance.clearCachedLink(trip.tripId);
               unawaited(CallServiceManager.instance.endTripCalls(trip.tripId, reason: 'trip_cancelled'));
               final isCashWaiting =
                   trip.status == TripStatus.cancelledWaitingCashSettlement;
@@ -270,6 +278,7 @@ class _LiveTripScreenState extends State<LiveTripScreen> {
               trip: trip,
               repository: widget.repository,
               isPushedFromDispatch: widget.isPushedFromDispatch,
+              isLinkedParticipant: isLinkedParticipant,
             );
           },
         ),
@@ -1025,11 +1034,13 @@ class _LiveTripBody extends StatefulWidget {
   final ActiveTrip trip;
   final TripRepository repository;
   final bool isPushedFromDispatch;
+  final bool isLinkedParticipant;
 
   const _LiveTripBody({
     required this.trip,
     required this.repository,
     this.isPushedFromDispatch = false,
+    this.isLinkedParticipant = false,
   });
 
   @override
@@ -1642,7 +1653,40 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
           ),
         ),
 
-        // 2. Map Recenter FAB (anchored above bottom sheet)
+        // 2. Map Share & Recenter FABs (anchored above bottom sheet)
+        AnimatedPositioned(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          right: 16,
+          bottom: recenterBottom + 56,
+          child: Tooltip(
+            message: 'Share Live Trip',
+            child: Material(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF1E1E24)
+                  : Colors.white,
+              elevation: 4,
+              shape: const CircleBorder(),
+              child: InkWell(
+                key: const Key('live_trip_share_fab'),
+                customBorder: const CircleBorder(),
+                onTap: () => ShareTripSheet.show(
+                  context,
+                  trip: trip,
+                  isDriver: false,
+                ),
+                child: const Padding(
+                  padding: EdgeInsets.all(11),
+                  child: Icon(
+                    Icons.share_location_rounded,
+                    size: 22,
+                    color: Color(0xFFD97706),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
         AnimatedPositioned(
           duration: const Duration(milliseconds: 300),
           curve: Curves.easeOutCubic,
@@ -1666,7 +1710,15 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
             repository: widget.repository,
             nearbyDriversCount: _nearbyDrivers.length,
             stageRadius: _activeStageRadiusKm,
-            onCancel: () => _cancel(context),
+            onCancel: widget.isLinkedParticipant
+                ? () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Only the person who booked this trip can cancel it.'),
+                      ),
+                    );
+                  }
+                : () => _cancel(context),
             dispatchTuning: _dispatchTuning,
             interactionController: _mapInteractionController,
           )
@@ -1692,7 +1744,8 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
                 repository: widget.repository,
                 driverPosOverride: driverPos,
                 noShowWaitMinutes: keys.noShowWaitMinutes,
-                onCancel: () => _cancel(context),
+                isLinkedParticipant: widget.isLinkedParticipant,
+                onCancel: widget.isLinkedParticipant ? null : () => _cancel(context),
                 onNavigateAway: () => _navigateBackToHomeOrPop(
                   context,
                   isPushedFromDispatch: widget.isPushedFromDispatch,
@@ -2216,6 +2269,9 @@ class _AcceptedDriverSheet extends StatefulWidget {
   /// Keeps the customer-side countdown in sync with the driver and server threshold.
   final int noShowWaitMinutes;
 
+  /// True when the viewer is a linked 3-way sender/recipient (not the original booker).
+  final bool isLinkedParticipant;
+
   const _AcceptedDriverSheet({
     required this.driver,
     required this.trip,
@@ -2225,6 +2281,7 @@ class _AcceptedDriverSheet extends StatefulWidget {
     this.driverPosOverride,
     this.interactionController,
     this.noShowWaitMinutes = 10,
+    this.isLinkedParticipant = false,
   });
 
   @override
@@ -2683,14 +2740,22 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
     );
   }
 
+  String get _effectiveChatUid {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (uid.isNotEmpty) return uid;
+    } catch (_) {}
+    return widget.trip.customerId;
+  }
+
   void _openTripChat(BuildContext context) {
     final bool hideDriverPhone = _hidePhones || !_isCallableNumber(widget.driver.phone);
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TripChatScreen(
           tripId: widget.trip.tripId,
-          currentUid: widget.trip.customerId,
-          senderRole: 'customer',
+          currentUid: _effectiveChatUid,
+          senderRole: widget.isLinkedParticipant ? 'recipient' : 'customer',
           peerName: widget.driver.fullName.isEmpty
               ? 'Driver'
               : widget.driver.fullName,
@@ -2998,7 +3063,7 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
                       child: StreamBuilder<int>(
                         stream: TripChatService().unreadCountStream(
                           tripId: trip.tripId,
-                          currentUid: widget.trip.customerId,
+                          currentUid: _effectiveChatUid,
                         ),
                         builder: (context, snapshot) {
                           return _CommunicationButton(
@@ -3015,7 +3080,43 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('customer_share_trip_button'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      side: BorderSide(
+                        color: AppColors.seseGold.withValues(alpha: 0.7),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => ShareTripSheet.show(
+                      context,
+                      trip: trip,
+                      isDriver: false,
+                    ),
+                    icon: const Icon(
+                      Icons.share_location_rounded,
+                      size: 18,
+                      color: Color(0xFFD97706),
+                    ),
+                    label: Text(
+                      widget.isLinkedParticipant
+                          ? 'Share Live Trip (${trip.linkedRoleLabel(_effectiveChatUid)} View)'
+                          : 'Share Live Trip Link',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: isDark ? const Color(0xFFFBBF24) : const Color(0xFF92400E),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
 
                 // Payment Breakdown Banner
                 if (_buildCustomerPaymentBreakdown(trip) != null) ...[

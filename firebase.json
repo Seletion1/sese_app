@@ -48,6 +48,21 @@
     ],
     "rewrites": [
       {
+        "source": "/api/shared-trip",
+        "function": {
+          "functionId": "getSharedTrip",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/track",
+        "destination": "/track.html"
+      },
+      {
+        "source": "/track/**",
+        "destination": "/track.html"
+      },
+      {
         "source": "/apps/seseride",
         "destination": "/apps/seseride/index.html"
       },

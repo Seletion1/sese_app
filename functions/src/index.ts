@@ -63,6 +63,13 @@ export {
   submitCancellationFeedback,
 } from "./trips";
 
+export {
+  createTripShareLink,
+  revokeTripShareLink,
+  getSharedTrip,
+  onTripStatusSyncShares,
+} from "./tripShare";
+
 export { goOnline, goOffline, hubSetDriverOnlineStatus } from "./driverStatus";
 
 export {

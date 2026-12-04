@@ -233,6 +233,32 @@ class ActiveTrip {
   final String customerPhone;
   final String serviceType;
 
+  /// Resolved SeSe UID of the pickup sender (defaults to [customerId]).
+  final String senderUid;
+
+  /// Resolved SeSe UID of the drop-off recipient when their phone belongs to a
+  /// registered SeSe user, enabling 3-way sender + recipient + driver live view.
+  final String recipientUid;
+
+  /// All registered customer-side UIDs linked to this trip (booker + sender +
+  /// recipient). Never includes the driver.
+  final List<String> participantUids;
+
+  /// True when [uid] is a linked sender/recipient watching this trip in-app
+  /// (not the original booker).
+  bool isLinkedParticipant(String? uid) {
+    if (uid == null || uid.isEmpty) return false;
+    return participantUids.contains(uid) && customerId != uid;
+  }
+
+  /// Human-readable role label for a linked 3-way participant.
+  String linkedRoleLabel(String? uid) {
+    if (uid == null || uid.isEmpty) return 'Participant';
+    if (recipientUid.isNotEmpty && recipientUid == uid) return 'Recipient';
+    if (senderUid.isNotEmpty && senderUid == uid) return 'Sender';
+    return 'Recipient';
+  }
+
   final double pickupLat;
   final double pickupLng;
   final String pickupAddress;
@@ -498,6 +524,9 @@ class ActiveTrip {
     this.customerPhotoUrl = '',
     this.customerPhone = '',
     this.serviceType = 'ride',
+    this.senderUid = '',
+    this.recipientUid = '',
+    this.participantUids = const [],
     this.pickupLat = 0,
     this.pickupLng = 0,
     this.pickupAddress = '',
@@ -853,6 +882,9 @@ class ActiveTrip {
               '')
           .toString(),
       serviceType: (map['serviceType'] ?? 'ride').toString(),
+      senderUid: (map['senderUid'] ?? '').toString(),
+      recipientUid: (map['recipientUid'] ?? '').toString(),
+      participantUids: stringList(map['participantUids']),
       pickupLat: numOf(pickup, 'lat'),
       pickupLng: numOf(pickup, 'lng'),
       pickupAddress: (pickup['address'] ?? '').toString(),

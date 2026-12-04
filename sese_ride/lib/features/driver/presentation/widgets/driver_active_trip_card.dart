@@ -8,6 +8,7 @@ import '../../../../core/services/call_service.dart';
 import '../../../customer/services/location_service.dart';
 import '../../../trips/models/trip_models.dart';
 import '../../../trips/presentation/mutual_profile_modal.dart';
+import '../../../trips/presentation/share_trip_sheet.dart';
 import '../../../trips/presentation/trip_chat_screen.dart';
 import '../../../trips/presentation/trip_rating_dialog.dart';
 import '../../../trips/services/trip_chat_service.dart';
@@ -2419,7 +2420,43 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const Key('driver_share_trip_button'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        side: BorderSide(
+                          color: AppColors.seseGold.withValues(alpha: 0.7),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () => ShareTripSheet.show(
+                        context,
+                        trip: trip,
+                        isDriver: true,
+                      ),
+                      icon: const Icon(
+                        Icons.share_location_rounded,
+                        size: 18,
+                        color: Color(0xFFD97706),
+                      ),
+                      label: Text(
+                        'Share Live Trip Link',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: isDark
+                              ? const Color(0xFFFBBF24)
+                              : const Color(0xFF92400E),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
 
             // Payment Breakdown & Collection Instructions
             _PaymentCollectionCard(trip: trip),

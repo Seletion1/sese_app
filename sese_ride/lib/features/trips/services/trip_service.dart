@@ -156,19 +156,75 @@ class FirestoreTripRepository implements TripRepository {
     if (customerId.isEmpty) return Stream.value(const []);
     final db = _safeDb;
     if (db == null) return Stream.value(const []);
-    // Single-field query on purpose: no composite index required.
-    // Terminal and cancelled states are filtered client-side via [ActiveTrip.isCustomerLive].
-    // Optimistically cancelled trips are purged immediately before server round-trip.
-    return db
-        .collection('trips')
-        .where('customerId', isEqualTo: customerId)
-        .snapshots()
-        .map((snap) => snap.docs
-            .map((d) => ActiveTrip.fromMap(d.id, d.data()))
-            .where((t) =>
-                t.isCustomerLive &&
-                !CancellationQueueService.instance.isTripCancelled(t.tripId))
-            .toList());
+    // Merges trips booked by [customerId] AND trips where [customerId] is a
+    // linked 3-way sender/recipient participant (`participantUids`).
+    // Both are single-field queries (zero composite index required).
+    late final StreamController<List<ActiveTrip>> controller;
+    StreamSubscription? ownSub;
+    StreamSubscription? linkedSub;
+
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> ownDocs = const [];
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> linkedDocs = const [];
+
+    void emitCombined() {
+      if (controller.isClosed) return;
+      final byId = <String, ActiveTrip>{};
+      for (final d in [...ownDocs, ...linkedDocs]) {
+        final trip = ActiveTrip.fromMap(d.id, d.data());
+        // Never treat a trip where this user is the assigned driver as a
+        // customer-mode active pill.
+        if (trip.driver?.driverId == customerId || trip.driverId == customerId) {
+          continue;
+        }
+        if (trip.isCustomerLive &&
+            !CancellationQueueService.instance.isTripCancelled(trip.tripId)) {
+          byId[trip.tripId] = trip;
+        }
+      }
+      final result = byId.values.toList()
+        ..sort((a, b) => _compareTripDate(a, b));
+      controller.add(result);
+    }
+
+    controller = StreamController<List<ActiveTrip>>.broadcast(
+      onListen: () {
+        ownSub = db
+            .collection('trips')
+            .where('customerId', isEqualTo: customerId)
+            .snapshots()
+            .listen(
+              (snap) {
+                ownDocs = snap.docs;
+                emitCombined();
+              },
+              onError: (e) {
+                debugPrint('activeTripsStream (own) error: $e');
+              },
+            );
+        linkedSub = db
+            .collection('trips')
+            .where('participantUids', arrayContains: customerId)
+            .snapshots()
+            .listen(
+              (snap) {
+                linkedDocs = snap.docs;
+                emitCombined();
+              },
+              onError: (e) {
+                debugPrint('activeTripsStream (linked) error: $e');
+              },
+            );
+      },
+      onCancel: () async {
+        await ownSub?.cancel();
+        await linkedSub?.cancel();
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      },
+    );
+
+    return controller.stream;
   }
 
   @override
@@ -179,26 +235,72 @@ class FirestoreTripRepository implements TripRepository {
     if (userId.isEmpty) return Stream.value(const []);
     try {
       if (!isDriver) {
-        // Customer history query: all historical trips booked by customerId.
-        // Excludes trips fulfilled by this user as a driver.
-        return _db
-            .collection('trips')
-            .where('customerId', isEqualTo: userId)
-            .snapshots()
-            .map((snap) {
-          final list = snap.docs
-              .map((d) => ActiveTrip.fromMap(d.id, d.data()))
-              .where((trip) =>
-                  trip.customerId == userId &&
-                  trip.driver?.driverId != userId &&
-                  trip.driverId != userId)
-              .toList();
-          list.sort((a, b) => _compareTripDate(a, b));
-          return list;
-        }).handleError((e) {
-          debugPrint('userTripHistoryStream (customer) error: $e');
-          return const <ActiveTrip>[];
-        });
+        // Customer history query: trips booked by userId OR where userId is a
+        // linked 3-way sender/recipient participant. Excludes driver-fulfilled trips.
+        late final StreamController<List<ActiveTrip>> controller;
+        StreamSubscription? ownSub;
+        StreamSubscription? linkedSub;
+
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> ownDocs = const [];
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> linkedDocs = const [];
+
+        void emitCombined() {
+          if (controller.isClosed) return;
+          final byId = <String, ActiveTrip>{};
+          for (final d in [...ownDocs, ...linkedDocs]) {
+            final trip = ActiveTrip.fromMap(d.id, d.data());
+            if (trip.driver?.driverId == userId || trip.driverId == userId) {
+              continue;
+            }
+            if (trip.customerId == userId ||
+                trip.participantUids.contains(userId)) {
+              byId[trip.tripId] = trip;
+            }
+          }
+          final list = byId.values.toList()
+            ..sort((a, b) => _compareTripDate(a, b));
+          controller.add(list);
+        }
+
+        controller = StreamController<List<ActiveTrip>>.broadcast(
+          onListen: () {
+            ownSub = _db
+                .collection('trips')
+                .where('customerId', isEqualTo: userId)
+                .snapshots()
+                .listen(
+                  (snap) {
+                    ownDocs = snap.docs;
+                    emitCombined();
+                  },
+                  onError: (e) {
+                    debugPrint('userTripHistoryStream (own) error: $e');
+                  },
+                );
+            linkedSub = _db
+                .collection('trips')
+                .where('participantUids', arrayContains: userId)
+                .snapshots()
+                .listen(
+                  (snap) {
+                    linkedDocs = snap.docs;
+                    emitCombined();
+                  },
+                  onError: (e) {
+                    debugPrint('userTripHistoryStream (linked) error: $e');
+                  },
+                );
+          },
+          onCancel: () async {
+            await ownSub?.cancel();
+            await linkedSub?.cancel();
+            if (!controller.isClosed) {
+              await controller.close();
+            }
+          },
+        );
+
+        return controller.stream;
       }
 
       // Driver lifetime history: queries historical trips where user was assigned

@@ -477,16 +477,31 @@ export const onTripChatMessage = onDocumentCreated(
       ? "SeSe Support"
       : senderIsDriver
         ? String(trip.driver?.fullName ?? trip.driverName ?? "Your driver")
-        : String(trip.customerName ?? "Your customer");
+        : String(msg.senderName ?? trip.customerName ?? "Trip participant");
 
-    const targets: string[] = [];
+    const linkedParticipants = Array.isArray(trip.participantUids)
+      ? (trip.participantUids as unknown[])
+          .map((v) => String(v).trim())
+          .filter((id) => id.length > 0)
+      : [];
+
+    const targetSet = new Set<string>();
     if (senderRole === "support") {
-      if (customerId) targets.push(customerId);
-      if (driverId) targets.push(driverId);
+      if (customerId) targetSet.add(customerId);
+      if (driverId) targetSet.add(driverId);
+      for (const pUid of linkedParticipants) targetSet.add(pUid);
+    } else if (senderIsDriver) {
+      if (customerId) targetSet.add(customerId);
+      for (const pUid of linkedParticipants) targetSet.add(pUid);
     } else {
-      const targetUid = senderIsDriver ? customerId : driverId;
-      if (targetUid) targets.push(targetUid);
+      if (driverId) targetSet.add(driverId);
+      if (customerId && customerId !== senderId) targetSet.add(customerId);
+      for (const pUid of linkedParticipants) {
+        if (pUid !== senderId) targetSet.add(pUid);
+      }
     }
+    targetSet.delete(senderId);
+    const targets = Array.from(targetSet);
     if (targets.length === 0) return;
 
     await Promise.allSettled(
@@ -810,6 +825,39 @@ async function maskedPhones(
   };
 }
 
+/**
+ * Resolves a registered SeSe user's UID from a normalized E.164 phone number
+ * (e.g. `+2348012345678`) for 3-way sender/recipient/driver trip visibility.
+ */
+async function resolveRegisteredUidByPhone(e164: string): Promise<string | null> {
+  const clean = e164.trim();
+  if (!clean) return null;
+  try {
+    const byE164 = await db()
+      .collection("users")
+      .where("phoneNumberE164", "==", clean)
+      .limit(1)
+      .get();
+    if (!byE164.empty) return byE164.docs[0].id;
+
+    const candidates = [clean];
+    const noPlus = clean.startsWith("+") ? clean.slice(1) : clean;
+    if (noPlus && noPlus !== clean) candidates.push(noPlus);
+    if (clean.startsWith("+234") && clean.length === 14) {
+      candidates.push(`0${clean.slice(4)}`);
+    }
+    const byPhone = await db()
+      .collection("users")
+      .where("phoneNumber", "in", candidates.slice(0, 10))
+      .limit(1)
+      .get();
+    if (!byPhone.empty) return byPhone.docs[0].id;
+  } catch (e) {
+    console.warn(`resolveRegisteredUidByPhone(${clean}) failed: ${e}`);
+  }
+  return null;
+}
+
 // ── createTrip ─────────────────────────────────────────────────────────────
 
 interface CreateTripData {
@@ -1032,6 +1080,29 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     };
   }
 
+  // ── 3-Way Sender / Recipient App Linking ────────────────────────────────
+  // When sender (pickupPhone) and/or recipient (dropoffPhone) phone numbers are
+  // provided and belong to registered SeSe users, attach their UIDs so both
+  // parties can track the trip live in-app alongside the driver.
+  const splitRecUid =
+    splitPaymentData && typeof splitPaymentData.receiverUid === "string"
+      ? splitPaymentData.receiverUid
+      : null;
+  const [resolvedPickupUid, resolvedDropoffUid] = await Promise.all([
+    pickupPhone ? resolveRegisteredUidByPhone(pickupPhone) : Promise.resolve(null),
+    splitRecUid
+      ? Promise.resolve(splitRecUid)
+      : (dropoffPhone ? resolveRegisteredUidByPhone(dropoffPhone) : Promise.resolve(null)),
+  ]);
+  const senderUid = resolvedPickupUid ?? customerId;
+  const recipientUid = resolvedDropoffUid && resolvedDropoffUid !== customerId
+    ? resolvedDropoffUid
+    : null;
+  const participantSet = new Set<string>([customerId]);
+  if (senderUid) participantSet.add(senderUid);
+  if (recipientUid) participantSet.add(recipientUid);
+  const participantUids = Array.from(participantSet);
+
   let customerName = "Customer";
   let customerPhone = "";
   let userNegativeBalance = 0;
@@ -1214,6 +1285,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
 
   const tripDocPayload: Record<string, any> = {
     customerId,
+    senderUid,
+    ...(recipientUid ? { recipientUid } : {}),
+    participantUids,
     ...(custSequentialId ? { customerSequentialId: custSequentialId } : {}),
     customerName,
     ...(customerPhotoUrl ? { customerPhotoUrl } : {}),
@@ -1500,6 +1574,8 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
       await db().collection("delivery_pins").doc(ref.id).set({
         tripId: ref.id,
         customerId,
+        ...(recipientUid ? { recipientUid } : {}),
+        ...(senderUid && senderUid !== customerId ? { senderUid } : {}),
         pin: pinCode,
         verified: false,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -1511,9 +1587,41 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
         `Your delivery verification code is ${pinCode}. Share it with your recipient — the driver will ask for it at drop-off.`,
         "delivery_pin_issued"
       );
+      if (recipientUid && recipientUid !== customerId) {
+        await notifyCustomer(
+          recipientUid,
+          ref.id,
+          "Delivery Verification PIN",
+          `Your delivery PIN from ${customerName} is ${pinCode}. Share this code with the driver at drop-off.`,
+          "delivery_pin_issued",
+          {},
+          `user_${recipientUid}`
+        );
+      }
     } catch (e) {
       console.warn(`createTrip: PIN issue failed: ${e}`);
     }
+  }
+
+  // Notify linked 3-way sender / recipient app users so the live trip appears
+  // in their SeSe app immediately alongside the driver.
+  const externalParticipants = participantUids.filter((id) => id !== customerId);
+  if (externalParticipants.length > 0) {
+    await Promise.allSettled(
+      externalParticipants.map((linkedUid) => {
+        const isRec = linkedUid === recipientUid;
+        const roleWord = isRec ? "recipient" : "sender";
+        return notifyCustomer(
+          linkedUid,
+          ref.id,
+          serviceType === "ride" ? "Shared Trip Live" : "Live Delivery Linked",
+          `${customerName} booked a trip with you as the ${roleWord}. Open SeSe to track it live with the driver.`,
+          "shared_trip_linked",
+          { role: roleWord },
+          `user_${linkedUid}`
+        );
+      })
+    );
   }
 
   return { tripId: ref.id };

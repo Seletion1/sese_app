@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Live Trip Tracker | SeSe</title>
+  <meta name="description" content="Track a live SeSe ride or delivery in real time from any browser.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#FFB800">
+  <meta property="og:site_name" content="SeSe Ride">
+  <meta property="og:title" content="Live Trip Tracker — SeSe">
+  <meta property="og:description" content="Follow this SeSe trip live in your browser. Tracking ends automatically when the trip completes.">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 500 500'%3E%3Crect width='500' height='500' rx='110' fill='%23121212'/%3E%3Cpath d='M 180,95 A 190,190 0 1,0 320,95' fill='none' stroke='%23FFB800' stroke-width='26' stroke-linecap='round'/%3E%3Ctext x='250' y='282' font-family='Arial, sans-serif' font-weight='900' font-size='96' fill='%23FFB800' text-anchor='middle'%3ESeSe%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-alt: #f0f2f6;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #111827;
+      --text-muted: #4b5563;
+      --gold: #ffb800;
+      --gold-ink: #111827;
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+      --radius: 18px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1015;
+        --surface: #181a22;
+        --surface-alt: #222531;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f3f4f6;
+        --text-muted: #9ca3af;
+        --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-block-size: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    :where(a:any-link, button):focus-visible {
+      outline: 3px solid var(--gold);
+      outline-offset: 3px;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      min-block-size: 100dvh;
+      max-inline-size: 1200px;
+      margin-inline: auto;
+    }
+
+    header.topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 600;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      min-block-size: 40px;
+    }
+
+    .brand-mark {
+      inline-size: 36px;
+      block-size: 36px;
+      border-radius: 10px;
+      background: #121212;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: clamp(1rem, 0.9rem + 0.5vw, 1.25rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: var(--green-soft);
+      color: var(--green);
+      white-space: nowrap;
+    }
+
+    .live-pill.ended {
+      background: var(--surface-alt);
+      color: var(--text-muted);
+    }
+
+    .live-pill.offline {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .live-dot {
+      inline-size: 8px;
+      block-size: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .live-pill:not(.ended):not(.offline) .live-dot {
+        animation: pulse 1.8s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.4; transform: scale(0.8); }
+      }
+    }
+
+    main.tracker-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: minmax(42dvh, 1fr) auto;
+      position: relative;
+    }
+
+    @media (min-width: 860px) {
+      main.tracker-layout {
+        grid-template-columns: 1.35fr minmax(340px, 420px);
+        grid-template-rows: 1fr;
+        gap: 16px;
+        padding: 16px;
+        min-block-size: calc(100dvh - 65px);
+      }
+    }
+
+    .map-stage {
+      position: relative;
+      inline-size: 100%;
+      min-block-size: 42dvh;
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+
+    @media (min-width: 860px) {
+      .map-stage {
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        min-block-size: 520px;
+      }
+    }
+
+    #map {
+      inline-size: 100%;
+      block-size: 100%;
+      min-block-size: 42dvh;
+      z-index: 1;
+    }
+
+    .map-controls {
+      position: absolute;
+      right: 14px;
+      bottom: 14px;
+      z-index: 450;
+      display: flex;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-inline-size: 42px;
+      min-block-size: 42px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+    }
+
+    @media (pointer: coarse) {
+      .icon-btn, .cta-btn {
+        min-block-size: 46px;
+      }
+    }
+
+    .panel {
+      container-type: inline-size;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 18px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      z-index: 500;
+    }
+
+    @media (min-width: 860px) {
+      .panel {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+        padding: 20px;
+        align-self: start;
+      }
+    }
+
+    .status-banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .status-heading {
+      margin: 0;
+      font-size: clamp(1.12rem, 1rem + 0.6vw, 1.4rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .status-sub {
+      margin: 4px 0 0;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
+    .order-badge {
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .stepper {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .stepper li {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .step-bar {
+      block-size: 5px;
+      border-radius: 99px;
+      background: var(--surface-alt);
+    }
+
+    .stepper li.done .step-bar {
+      background: var(--green);
+    }
+
+    .stepper li.current .step-bar {
+      background: var(--gold);
+    }
+
+    .step-label {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stepper li.current .step-label,
+    .stepper li.done .step-label {
+      color: var(--text);
+    }
+
+    .card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 13px 14px;
+    }
+
+    .driver-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .driver-avatar {
+      inline-size: 48px;
+      block-size: 48px;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      background: #121212;
+      color: var(--gold);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 1.05rem;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 2px solid var(--gold);
+    }
+
+    .driver-avatar img {
+      inline-size: 100%;
+      block-size: 100%;
+      object-fit: cover;
+    }
+
+    .driver-meta {
+      min-inline-size: 0;
+      flex: 1;
+    }
+
+    .driver-name {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+    }
+
+    .driver-vehicle {
+      margin: 2px 0 0;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .plate-chip {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+
+    .route-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .route-item {
+      display: grid;
+      grid-template-columns: 16px 1fr;
+      gap: 10px;
+      align-items: start;
+    }
+
+    .route-dot {
+      inline-size: 10px;
+      block-size: 10px;
+      border-radius: 50%;
+      margin-top: 5px;
+    }
+
+    .route-dot.pickup {
+      background: var(--green);
+      box-shadow: 0 0 0 4px var(--green-soft);
+    }
+
+    .route-dot.dropoff {
+      background: var(--red);
+      box-shadow: 0 0 0 4px var(--red-soft);
+    }
+
+    .route-kind {
+      display: block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    .route-addr {
+      display: block;
+      font-size: 0.9rem;
+      font-weight: 500;
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .privacy-note {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 0;
+    }
+
+    .cta-row {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    @container (min-width: 340px) {
+      .cta-row {
+        grid-template-columns: 1fr auto;
+      }
+    }
+
+    .cta-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: none;
+      background: var(--gold);
+      color: var(--gold-ink);
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 800;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .cta-btn.secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 600;
+    }
+
+    .state-screen {
+      display: grid;
+      place-items: center;
+      padding: 32px 18px;
+      min-block-size: calc(100dvh - 65px);
+    }
+
+    .state-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      max-inline-size: 460px;
+      inline-size: 100%;
+      text-align: center;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .state-icon {
+      inline-size: 56px;
+      block-size: 56px;
+      border-radius: 50%;
+      background: var(--surface-alt);
+      display: grid;
+      place-items: center;
+      color: var(--gold);
+    }
+
+    .state-card h2 {
+      margin: 0;
+      font-size: 1.25rem;
+    }
+
+    .state-card p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+
+    .ended-summary {
+      inline-size: 100%;
+      text-align: left;
+      margin-top: 6px;
+    }
+
+    .leaflet-div-icon {
+      background: transparent;
+      border: none;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="https://sesetech.com/" rel="noopener">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 100 100" width="28" height="28" aria-hidden="true">
+            <path d="M 30,20 A 38,38 0 1,0 70,20" fill="none" stroke="#FFB800" stroke-width="8" stroke-linecap="round"/>
+            <text x="50" y="61" text-anchor="middle" fill="#FFB800" font-family="Arial,sans-serif" font-weight="900" font-size="24">SeSe</text>
+          </svg>
+        </span>
+        <h1 class="brand-title">SeSe Live Trip</h1>
+      </a>
+      <span id="live-pill" class="live-pill ended">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="live-pill-text">Connecting…</span>
+      </span>
+    </header>
+
+    <!-- Centralized polite live-region announcer for meaningful status changes -->
+    <div id="status-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Loading / Error / Ended state container -->
+    <main id="state-view" class="state-screen">
+      <div class="state-card">
+        <div class="state-icon" aria-hidden="true" id="state-icon">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+        </div>
+        <h2 id="state-title">Loading live trip…</h2>
+        <p id="state-body">Fetching the latest trip details securely.</p>
+        <div id="ended-route-box" class="card ended-summary" hidden>
+          <ul class="route-list" role="list">
+            <li class="route-item">
+              <span class="route-dot pickup" aria-hidden="true"></span>
+              <span>
+                <span class="route-kind">Pickup</span>
+                <span id="ended-pickup" class="route-addr">—</span>
+              </span>
+            </li>
+            <li class="route-item">
+              <span class="route-dot dropoff" aria-hidden="true"></span>
+              <span>
+                <span class="route-kind">Drop-off</span>
+                <span id="ended-dropoff" class="route-addr">—</span>
+              </span>
+            </li>
+          </ul>
+        </div>
+        <div class="cta-row" style="inline-size: 100%; margin-top: 6px;">
+          <button id="retry-btn" type="button" class="cta-btn" hidden>Try again</button>
+          <a class="cta-btn secondary" href="https://sesetech.com/apps/seseride/" rel="noopener">Get SeSe App</a>
+        </div>
+      </div>
+    </main>
+
+    <!-- Active live tracking view -->
+    <main id="tracker-view" class="tracker-layout" hidden>
+      <section class="map-stage" aria-label="Live trip map">
+        <div id="map" role="region" aria-label="Interactive map showing pickup, drop-off, and driver position"></div>
+        <div class="map-controls">
+          <button id="recenter-btn" type="button" class="icon-btn" aria-label="Recenter map on trip route">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+            </svg>
+            <span>Recenter</span>
+          </button>
+        </div>
+      </section>
+
+      <aside class="panel" aria-label="Trip details">
+        <div class="status-banner">
+          <div>
+            <h2 id="status-heading" class="status-heading">Live trip</h2>
+            <p id="status-sub" class="status-sub">Shared live via SeSe</p>
+          </div>
+          <span id="order-code" class="order-badge" hidden></span>
+        </div>
+
+        <ol class="stepper" aria-label="Trip progress">
+          <li id="step-0"><span class="step-bar"></span><span class="step-label">Assigned</span></li>
+          <li id="step-1"><span class="step-bar"></span><span class="step-label">Arriving</span></li>
+          <li id="step-2"><span class="step-bar"></span><span class="step-label">On Trip</span></li>
+          <li id="step-3"><span class="step-bar"></span><span class="step-label">Complete</span></li>
+        </ol>
+
+        <div id="driver-card" class="card" hidden>
+          <div class="driver-row">
+            <div id="driver-avatar" class="driver-avatar" aria-hidden="true">D</div>
+            <div class="driver-meta">
+              <p id="driver-name" class="driver-name">Driver</p>
+              <p id="driver-vehicle" class="driver-vehicle">SeSe Vehicle</p>
+              <span id="driver-plate" class="plate-chip" hidden></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <ul class="route-list" role="list">
+            <li class="route-item">
+              <span class="route-dot pickup" aria-hidden="true"></span>
+              <span>
+                <span class="route-kind">Pickup</span>
+                <span id="pickup-addr" class="route-addr">—</span>
+              </span>
+            </li>
+            <li class="route-item">
+              <span class="route-dot dropoff" aria-hidden="true"></span>
+              <span>
+                <span class="route-kind">Drop-off</span>
+                <span id="dropoff-addr" class="route-addr">—</span>
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="meta-bar">
+          <span id="trip-eta"></span>
+          <span id="last-updated">Updating…</span>
+        </div>
+
+        <p class="privacy-note">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0; margin-top:2px;" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          <span>Private details (phone numbers &amp; fares) are hidden. Live tracking stops automatically when the trip ends.</span>
+        </p>
+
+        <div class="cta-row">
+          <a class="cta-btn" href="https://sesetech.com/apps/seseride/" rel="noopener">Get SeSe Ride App</a>
+          <button id="refresh-btn" type="button" class="cta-btn secondary">Refresh</button>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+  <script>
+    (() => {
+      "use strict";
+
+      const POLL_INTERVAL_MS = 3500;
+      const FALLBACK_API_URL = "https://us-central1-sese-ride.cloudfunctions.net/getSharedTrip";
+      const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
+      const els = {
+        livePill: document.getElementById("live-pill"),
+        livePillText: document.getElementById("live-pill-text"),
+        announcer: document.getElementById("status-announcer"),
+        stateView: document.getElementById("state-view"),
+        stateTitle: document.getElementById("state-title"),
+        stateBody: document.getElementById("state-body"),
+        endedRouteBox: document.getElementById("ended-route-box"),
+        endedPickup: document.getElementById("ended-pickup"),
+        endedDropoff: document.getElementById("ended-dropoff"),
+        retryBtn: document.getElementById("retry-btn"),
+        trackerView: document.getElementById("tracker-view"),
+        recenterBtn: document.getElementById("recenter-btn"),
+        refreshBtn: document.getElementById("refresh-btn"),
+        statusHeading: document.getElementById("status-heading"),
+        statusSub: document.getElementById("status-sub"),
+        orderCode: document.getElementById("order-code"),
+        driverCard: document.getElementById("driver-card"),
+        driverAvatar: document.getElementById("driver-avatar"),
+        driverName: document.getElementById("driver-name"),
+        driverVehicle: document.getElementById("driver-vehicle"),
+        driverPlate: document.getElementById("driver-plate"),
+        pickupAddr: document.getElementById("pickup-addr"),
+        dropoffAddr: document.getElementById("dropoff-addr"),
+        tripEta: document.getElementById("trip-eta"),
+        lastUpdated: document.getElementById("last-updated"),
+      };
+
+      let pollTimer = null;
+      let stoppedPermanently = false;
+      let lastAnnouncedStatus = "";
+      let map = null;
+      let pickupMarker = null;
+      let dropoffMarker = null;
+      let driverMarker = null;
+      let routeLine = null;
+      let userMovedMap = false;
+      let hasFittedOnce = false;
+      let lastBoundsPoints = [];
+
+      function extractToken() {
+        const params = new URLSearchParams(window.location.search);
+        const fromQuery = (params.get("token") || "").trim();
+        if (fromQuery) return fromQuery;
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        const idx = parts.indexOf("track");
+        if (idx >= 0 && parts[idx + 1]) return parts[idx + 1].trim();
+        return "";
+      }
+
+      const token = extractToken();
+
+      function announce(msg) {
+        if (!msg || msg === lastAnnouncedStatus) return;
+        lastAnnouncedStatus = msg;
+        els.announcer.textContent = msg;
+      }
+
+      function setPill(mode, text) {
+        els.livePill.className = "live-pill" + (mode ? " " + mode : "");
+        els.livePillText.textContent = text;
+      }
+
+      function stopPolling() {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function destroyDriverMarker() {
+        if (driverMarker && map) {
+          map.removeLayer(driverMarker);
+          driverMarker = null;
+        }
+      }
+
+      function showStateScreen({ title, body, showRetry = false, endedData = null, pillText = "Ended" }) {
+        els.trackerView.hidden = true;
+        els.stateView.hidden = false;
+        els.stateTitle.textContent = title;
+        els.stateBody.textContent = body;
+        els.retryBtn.hidden = !showRetry;
+        setPill("ended", pillText);
+        document.title = title + " | SeSe";
+        announce(title + ". " + body);
+
+        if (endedData && (endedData.pickup?.address || endedData.dropoff?.address)) {
+          els.endedPickup.textContent = endedData.pickup?.address || "—";
+          els.endedDropoff.textContent = endedData.dropoff?.address || "—";
+          els.endedRouteBox.hidden = false;
+        } else {
+          els.endedRouteBox.hidden = true;
+        }
+      }
+
+      function buildPickupIcon() {
+        return L.divIcon({
+          className: "leaflet-div-icon",
+          iconSize: [38, 42],
+          iconAnchor: [19, 36],
+          html:
+            '<svg viewBox="0 0 38 42" width="38" height="42" aria-hidden="true">' +
+            '<circle cx="19" cy="19" r="17" fill="#CDE6D0" opacity="0.72"/>' +
+            '<circle cx="19" cy="19" r="13.5" fill="#FFFFFF" stroke="#10B981" stroke-width="2.5"/>' +
+            '<circle cx="19" cy="19" r="6" fill="#10B981"/>' +
+            '<circle cx="19" cy="37" r="3" fill="#FFFFFF" stroke="#10B981" stroke-width="1.5"/>' +
+            "</svg>",
+        });
+      }
+
+      function buildDropoffIcon() {
+        return L.divIcon({
+          className: "leaflet-div-icon",
+          iconSize: [30, 30],
+          iconAnchor: [15, 15],
+          html:
+            '<svg viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">' +
+            '<circle cx="15" cy="15" r="13" fill="rgba(239,68,68,0.18)"/>' +
+            '<circle cx="15" cy="15" r="8.5" fill="#FFFFFF" stroke="#EF4444" stroke-width="2.5"/>' +
+            '<rect x="11.5" y="11.5" width="7" height="7" rx="1.5" fill="#EF4444"/>' +
+            "</svg>",
+        });
+      }
+
+      function buildVehicleIcon(category, headingDeg) {
+        const deg = Number.isFinite(headingDeg) ? Math.round(headingDeg) : 0;
+        const cat = String(category || "car").toLowerCase();
+        let bodySvg =
+          '<rect x="13" y="6" width="18" height="32" rx="7" fill="#18181B" stroke="#FFB800" stroke-width="2"/>' +
+          '<rect x="16" y="12" width="12" height="7" rx="2.5" fill="#38BDF8"/>' +
+          '<rect x="16.5" y="27" width="11" height="5" rx="2" fill="#475569"/>' +
+          '<circle cx="16.5" cy="8.5" r="1.5" fill="#FEF08A"/>' +
+          '<circle cx="27.5" cy="8.5" r="1.5" fill="#FEF08A"/>';
+
+        if (cat.includes("moto") || cat.includes("bike") || cat.includes("bicycle")) {
+          bodySvg =
+            '<rect x="19" y="5" width="6" height="34" rx="3" fill="#18181B" stroke="#FFB800" stroke-width="2"/>' +
+            '<rect x="12" y="11" width="20" height="3.2" rx="1.6" fill="#FFB800"/>' +
+            '<circle cx="22" cy="18" r="4" fill="#38BDF8"/>';
+        } else if (cat.includes("tricycle") || cat.includes("keke")) {
+          bodySvg =
+            '<path d="M22 6 L31 16 L31 35 Q31 38 28 38 L16 38 Q13 38 13 35 L13 16 Z" fill="#FFB800" stroke="#18181B" stroke-width="2"/>' +
+            '<rect x="16" y="15" width="12" height="6" rx="2" fill="#18181B"/>';
+        } else if (cat.includes("van") || cat.includes("truck")) {
+          bodySvg =
+            '<rect x="11" y="5" width="22" height="34" rx="5" fill="#1E293B" stroke="#FFB800" stroke-width="2"/>' +
+            '<rect x="14" y="9" width="16" height="6" rx="2" fill="#38BDF8"/>' +
+            '<rect x="14" y="18" width="16" height="17" rx="2" fill="#334155"/>';
+        }
+
+        return L.divIcon({
+          className: "leaflet-div-icon",
+          iconSize: [44, 44],
+          iconAnchor: [22, 22],
+          html:
+            '<div style="width:44px;height:44px;display:grid;place-items:center;transform:rotate(' +
+            deg +
+            'deg);transition:transform 0.35s ease-out;filter:drop-shadow(0 3px 5px rgba(0,0,0,0.35));">' +
+            '<svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">' +
+            bodySvg +
+            "</svg></div>",
+        });
+      }
+
+      function ensureMap(initialLat, initialLng) {
+        if (map || typeof L === "undefined") return;
+        map = L.map("map", {
+          zoomControl: true,
+          attributionControl: true,
+        }).setView([initialLat, initialLng], 14);
+
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+          attribution: "&copy; OpenStreetMap contributors",
+        }).addTo(map);
+
+        map.on("dragstart zoomstart", () => {
+          userMovedMap = true;
+        });
+      }
+
+      function fitTripBounds(force = false) {
+        if (!map || lastBoundsPoints.length === 0) return;
+        if (!force && userMovedMap && hasFittedOnce) return;
+        if (lastBoundsPoints.length === 1) {
+          map.setView(lastBoundsPoints[0], 15, { animate: hasFittedOnce });
+        } else {
+          map.fitBounds(L.latLngBounds(lastBoundsPoints), {
+            padding: [48, 48],
+            maxZoom: 16,
+            animate: hasFittedOnce,
+          });
+        }
+        hasFittedOnce = true;
+      }
+
+      function updateStepper(status) {
+        let activeIdx = 0;
+        if (status === "DRIVER_ACCEPTED") activeIdx = 0;
+        else if (status === "DRIVER_ARRIVING" || status === "DRIVER_ARRIVED") activeIdx = 1;
+        else if (status === "IN_PROGRESS" || status === "pending_customer_approval") activeIdx = 2;
+        else if (status === "COMPLETED") activeIdx = 4;
+        else activeIdx = -1;
+
+        for (let i = 0; i < 4; i++) {
+          const el = document.getElementById("step-" + i);
+          if (!el) continue;
+          el.className = "";
+          if (activeIdx >= 4 || i < activeIdx) el.classList.add("done");
+          else if (i === activeIdx) el.classList.add("current");
+        }
+      }
+
+      function renderActiveTrip(data) {
+        els.stateView.hidden = true;
+        els.trackerView.hidden = false;
+
+        const label = data.statusLabel || "Live trip";
+        els.statusHeading.textContent = label;
+        document.title = label + " | SeSe";
+        setPill("", "LIVE");
+        announce("Trip status: " + label);
+
+        const sharer = data.sharedByName ? "Shared by " + data.sharedByName : "Shared live via SeSe";
+        const kindLabel = data.serviceType === "ride" ? "Ride" : "Delivery";
+        els.statusSub.textContent = sharer + " • " + kindLabel;
+
+        if (data.orderCode) {
+          els.orderCode.textContent = data.orderCode;
+          els.orderCode.hidden = false;
+        } else {
+          els.orderCode.hidden = true;
+        }
+
+        updateStepper(data.status);
+
+        // Driver details (public-safe fields only)
+        if (data.driver) {
+          els.driverCard.hidden = false;
+          const first = data.driver.firstName || "Driver";
+          const ratingStr = data.driver.rating ? " ★ " + data.driver.rating.toFixed(1) : "";
+          els.driverName.textContent = first + ratingStr;
+
+          const vehicleParts = [data.driver.vehicleColor, data.driver.vehicleLabel].filter(Boolean);
+          els.driverVehicle.textContent = vehicleParts.join(" ") || "SeSe Vehicle";
+
+          if (data.driver.plateNumber) {
+            els.driverPlate.textContent = data.driver.plateNumber;
+            els.driverPlate.hidden = false;
+          } else {
+            els.driverPlate.hidden = true;
+          }
+
+          els.driverAvatar.textContent = "";
+          if (data.driver.photoUrl && data.driver.photoUrl.startsWith("https://")) {
+            const img = document.createElement("img");
+            img.src = data.driver.photoUrl;
+            img.alt = first;
+            img.onerror = () => {
+              els.driverAvatar.textContent = first.charAt(0).toUpperCase();
+            };
+            els.driverAvatar.appendChild(img);
+          } else {
+            els.driverAvatar.textContent = first.charAt(0).toUpperCase();
+          }
+        } else {
+          els.driverCard.hidden = true;
+        }
+
+        els.pickupAddr.textContent = data.pickup?.address || "Pickup point";
+        els.dropoffAddr.textContent = data.dropoff?.address || "Drop-off point";
+
+        const etaParts = [];
+        if (Number.isFinite(data.durationMins) && data.durationMins > 0) {
+          etaParts.push("Est. " + Math.round(data.durationMins) + " min");
+        }
+        if (Number.isFinite(data.distanceKm) && data.distanceKm > 0) {
+          etaParts.push(data.distanceKm.toFixed(1) + " km");
+        }
+        els.tripEta.textContent = etaParts.join(" • ");
+
+        const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        els.lastUpdated.textContent = "Updated " + nowTime;
+
+        // Map updates
+        const pts = [];
+        const hasPickup = Number.isFinite(data.pickup?.lat) && Number.isFinite(data.pickup?.lng);
+        const hasDropoff = Number.isFinite(data.dropoff?.lat) && Number.isFinite(data.dropoff?.lng);
+        const hasDriver = Number.isFinite(data.driverLocation?.lat) && Number.isFinite(data.driverLocation?.lng);
+
+        const seedLat = hasDriver ? data.driverLocation.lat : (hasPickup ? data.pickup.lat : 6.5244);
+        const seedLng = hasDriver ? data.driverLocation.lng : (hasPickup ? data.pickup.lng : 3.3792);
+        ensureMap(seedLat, seedLng);
+
+        if (map) {
+          setTimeout(() => map && map.invalidateSize(), 60);
+
+          if (hasPickup) {
+            const pPos = [data.pickup.lat, data.pickup.lng];
+            pts.push(pPos);
+            if (!pickupMarker) {
+              pickupMarker = L.marker(pPos, { icon: buildPickupIcon(), title: "Pickup" }).addTo(map);
+            } else {
+              pickupMarker.setLatLng(pPos);
+            }
+          }
+
+          if (hasDropoff) {
+            const dPos = [data.dropoff.lat, data.dropoff.lng];
+            pts.push(dPos);
+            if (!dropoffMarker) {
+              dropoffMarker = L.marker(dPos, { icon: buildDropoffIcon(), title: "Drop-off" }).addTo(map);
+            } else {
+              dropoffMarker.setLatLng(dPos);
+            }
+          }
+
+          if (hasDriver) {
+            const vPos = [data.driverLocation.lat, data.driverLocation.lng];
+            pts.push(vPos);
+            const vIcon = buildVehicleIcon(data.driver?.vehicleCategory, data.driverLocation.heading);
+            if (!driverMarker) {
+              driverMarker = L.marker(vPos, { icon: vIcon, zIndexOffset: 600, title: "Driver" }).addTo(map);
+            } else {
+              driverMarker.setLatLng(vPos);
+              driverMarker.setIcon(vIcon);
+            }
+          } else {
+            destroyDriverMarker();
+          }
+
+          // Connect active route visually
+          const linePts = [];
+          if (hasDriver && data.status === "IN_PROGRESS" && hasDropoff) {
+            linePts.push([data.driverLocation.lat, data.driverLocation.lng], [data.dropoff.lat, data.dropoff.lng]);
+          } else if (hasDriver && hasPickup) {
+            linePts.push([data.driverLocation.lat, data.driverLocation.lng], [data.pickup.lat, data.pickup.lng]);
+          } else if (hasPickup && hasDropoff) {
+            linePts.push([data.pickup.lat, data.pickup.lng], [data.dropoff.lat, data.dropoff.lng]);
+          }
+
+          if (linePts.length >= 2) {
+            if (!routeLine) {
+              routeLine = L.polyline(linePts, {
+                color: "#FFB800",
+                weight: 4,
+                opacity: 0.9,
+                dashArray: data.status === "IN_PROGRESS" ? null : "8 8",
+              }).addTo(map);
+            } else {
+              routeLine.setLatLngs(linePts);
+              routeLine.setStyle({ dashArray: data.status === "IN_PROGRESS" ? null : "8 8" });
+            }
+          }
+
+          lastBoundsPoints = pts;
+          fitTripBounds(false);
+        }
+      }
+
+      async function fetchSharedTripPayload() {
+        const primaryUrl = "/api/shared-trip?token=" + encodeURIComponent(token);
+        try {
+          const resp = await fetch(primaryUrl, { cache: "no-store" });
+          const ct = resp.headers.get("content-type") || "";
+          if (ct.includes("application/json")) {
+            return { ok: resp.ok, status: resp.status, body: await resp.json() };
+          }
+        } catch (_) {
+          // Fall through to direct Cloud Function URL.
+        }
+        const fallbackResp = await fetch(
+          FALLBACK_API_URL + "?token=" + encodeURIComponent(token),
+          { cache: "no-store" }
+        );
+        return { ok: fallbackResp.ok, status: fallbackResp.status, body: await fallbackResp.json() };
+      }
+
+      async function pollOnce() {
+        if (stoppedPermanently) return;
+        stopPolling();
+
+        if (!TOKEN_RE.test(token)) {
+          stoppedPermanently = true;
+          showStateScreen({
+            title: "Invalid tracking link",
+            body: "This link is incomplete or invalid. Ask the sender or driver to share a fresh link from SeSe.",
+            pillText: "Invalid",
+          });
+          return;
+        }
+
+        if (!navigator.onLine) {
+          setPill("offline", "Offline — reconnecting");
+          scheduleNext();
+          return;
+        }
+
+        try {
+          const { status, body } = await fetchSharedTripPayload();
+          if (status === 400 || status === 404) {
+            stoppedPermanently = true;
+            destroyDriverMarker();
+            showStateScreen({
+              title: "Trip link unavailable",
+              body: body?.message || "This trip link is invalid or has expired.",
+              pillText: "Unavailable",
+            });
+            return;
+          }
+
+          if (status >= 500) {
+            setPill("offline", "Reconnecting…");
+            scheduleNext();
+            return;
+          }
+
+          if (body && (body.ended === true || body.active === false)) {
+            stoppedPermanently = true;
+            destroyDriverMarker();
+            showStateScreen({
+              title: body.statusLabel || "Trip ended",
+              body: body.message || "Live location tracking has ended for privacy.",
+              endedData: body,
+              pillText: body.status === "COMPLETED" ? "Completed" : "Ended",
+            });
+            return;
+          }
+
+          if (body && body.active === true) {
+            renderActiveTrip(body);
+          }
+        } catch (_) {
+          if (els.trackerView.hidden) {
+            showStateScreen({
+              title: "Connection issue",
+              body: "We could not reach SeSe right now. Check your internet connection and try again.",
+              showRetry: true,
+              pillText: "Offline",
+            });
+          } else {
+            setPill("offline", "Reconnecting…");
+          }
+        }
+
+        scheduleNext();
+      }
+
+      function scheduleNext() {
+        if (stoppedPermanently || document.hidden) return;
+        stopPolling();
+        pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+      }
+
+      els.recenterBtn.addEventListener("click", () => {
+        userMovedMap = false;
+        fitTripBounds(true);
+      });
+
+      els.refreshBtn.addEventListener("click", () => {
+        if (!stoppedPermanently) pollOnce();
+      });
+
+      els.retryBtn.addEventListener("click", () => {
+        stoppedPermanently = false;
+        pollOnce();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          stopPolling();
+        } else if (!stoppedPermanently) {
+          pollOnce();
+        }
+      });
+
+      window.addEventListener("online", () => {
+        if (!stoppedPermanently) pollOnce();
+      });
+
+      window.addEventListener("offline", () => {
+        if (!stoppedPermanently) setPill("offline", "Offline");
+      });
+
+      window.addEventListener("beforeunload", stopPolling);
+
+      pollOnce();
+    })();
+  </script>
+</body>
+</html>
