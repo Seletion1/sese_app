@@ -615,6 +615,12 @@ class DriverProfileService {
         try {
           await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
         } catch (_) {}
+        try {
+          await PublicProfileAvatarService.instance.syncOwnPublicProfile(
+            uid: uid,
+            photoUrl: url,
+          );
+        } catch (_) {}
       }
     }
 

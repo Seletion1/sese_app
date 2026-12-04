@@ -191,7 +191,14 @@ class DriverInfo {
     return DriverInfo(
       driverId: (map['driverId'] ?? '').toString(),
       fullName: (map['fullName'] ?? map['name'] ?? 'Driver').toString(),
-      photoUrl: (map['photoUrl'] ?? '').toString(),
+      photoUrl: (map['photoUrl'] ??
+              map['photoURL'] ??
+              map['profileImageUrl'] ??
+              map['avatarUrl'] ??
+              map['driverPhotoUrl'] ??
+              map['driverPhoto'] ??
+              '')
+          .toString(),
       rating: safeNum(map['rating'])?.toDouble() ?? 0.0,
       phone: (map['phone'] ?? map['phoneNumber'] ?? map['phoneNumberE164'] ?? '').toString(),
       plateNumber: (map['plateNumber'] ?? map['licensePlate'] ?? '').toString(),
@@ -870,6 +877,8 @@ class ActiveTrip {
       customerPhotoUrl: (map['customerPhotoUrl'] ??
               map['customerPhoto'] ??
               map['customer']?['photoUrl'] ??
+              map['customer']?['photoURL'] ??
+              map['customer']?['profileImageUrl'] ??
               map['customer']?['photo'] ??
               map['customer']?['avatarUrl'] ??
               '')

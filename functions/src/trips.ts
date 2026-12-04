@@ -1265,24 +1265,11 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   const custUserSnap = await db().collection("users").doc(customerId).get();
   const custUserData = custUserSnap.data() ?? {};
   const rawUserSeq = String(custUserData.customerSequentialId ?? custUserData.sequentialId ?? "").trim();
-  let customerPhotoUrl = String(
-    custUserData.photoUrl ?? custUserData.photoURL ?? custUserData.avatarUrl ?? ""
-  ).trim();
-  if (!customerPhotoUrl) {
-    try {
-      const authRecord = await admin.auth().getUser(customerId);
-      const authPhoto = String(authRecord.photoURL ?? "").trim();
-      if (authPhoto) {
-        customerPhotoUrl = authPhoto;
-        // Backfill users/{customerId} non-fatally so driver/hub views also resolve it.
-        db()
-          .collection("users")
-          .doc(customerId)
-          .set({ photoUrl: authPhoto, photoURL: authPhoto }, { merge: true })
-          .catch(() => {});
-      }
-    } catch (_) {}
-  }
+  const customerPhotoUrl = await resolveAndSyncUserPhotoUrl(
+    customerId,
+    custUserData,
+    customerName
+  );
   let custSequentialId = rawUserSeq.startsWith("SC") ? rawUserSeq : "";
   if (!custSequentialId) {
     try {
@@ -2326,6 +2313,95 @@ export async function requirePingedDriver(
   return snap;
 }
 
+function extractPhotoUrlFromRecord(data?: Record<string, unknown> | null): string {
+  if (!data) return "";
+  for (const key of [
+    "photoUrl",
+    "photoURL",
+    "profileImageUrl",
+    "profilePhotoUrl",
+    "avatarUrl",
+    "photo",
+    "imageUrl",
+  ]) {
+    const val = String(data[key] ?? "").trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+async function resolveAndSyncUserPhotoUrl(
+  uid: string,
+  primaryData?: Record<string, unknown> | null,
+  displayName?: string
+): Promise<string> {
+  const cleanUid = String(uid ?? "").trim();
+  if (!cleanUid) return "";
+
+  let photoUrl = extractPhotoUrlFromRecord(primaryData);
+
+  if (!photoUrl) {
+    try {
+      const publicSnap = await db()
+        .collection("users")
+        .doc(cleanUid)
+        .collection("public")
+        .doc("profile")
+        .get();
+      photoUrl = extractPhotoUrlFromRecord(publicSnap.data());
+    } catch { /* optional */ }
+  }
+
+  if (!photoUrl) {
+    try {
+      const userSnap = await db().collection("users").doc(cleanUid).get();
+      photoUrl = extractPhotoUrlFromRecord(userSnap.data());
+    } catch { /* optional */ }
+  }
+
+  if (!photoUrl) {
+    try {
+      const driverSnap = await db().collection("drivers").doc(cleanUid).get();
+      photoUrl = extractPhotoUrlFromRecord(driverSnap.data());
+    } catch { /* optional */ }
+  }
+
+  if (!photoUrl) {
+    try {
+      const authRecord = await admin.auth().getUser(cleanUid);
+      photoUrl = String(authRecord.photoURL ?? "").trim();
+    } catch { /* optional */ }
+  }
+
+  if (photoUrl) {
+    const cleanName = String(displayName ?? "").trim();
+    const publicPayload: Record<string, unknown> = {
+      photoUrl,
+      photoURL: photoUrl,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (cleanName) {
+      publicPayload.fullName = cleanName;
+      publicPayload.displayName = cleanName;
+    }
+    db()
+      .collection("users")
+      .doc(cleanUid)
+      .collection("public")
+      .doc("profile")
+      .set(publicPayload, { merge: true })
+      .catch(() => {});
+
+    db()
+      .collection("users")
+      .doc(cleanUid)
+      .set({ photoUrl, photoURL: photoUrl }, { merge: true })
+      .catch(() => {});
+  }
+
+  return photoUrl;
+}
+
 async function driverSnapshot(driverId: string): Promise<Record<string, unknown>> {
   try {
     const doc = await db().collection("drivers").doc(driverId).get();
@@ -2351,12 +2427,13 @@ async function driverSnapshot(driverId: string): Promise<Record<string, unknown>
         seqId = String(uDoc.data()?.sequentialId ?? "").trim();
       } catch { /* optional */ }
     }
+    const resolvedPhotoUrl = await resolveAndSyncUserPhotoUrl(driverId, d, fullName);
     return {
       driverId,
       sequentialId: seqId,
       name: fullName,
       fullName,
-      photoUrl: String(d.photoUrl ?? ""),
+      photoUrl: resolvedPhotoUrl,
       rating: Number(d.rating ?? 0),
       phone,
       phoneMasked: hidePhone,
@@ -2642,6 +2719,9 @@ export const acceptTrip = guardedOnCall(async (request) => {
       driver: snapshot,
       driverId: driverId,
       driverName: String(snapshot.fullName ?? "Driver"),
+      ...(String(snapshot.photoUrl ?? "").trim()
+        ? { driverPhotoUrl: String(snapshot.photoUrl).trim() }
+        : {}),
       driverPhone: String(snapshot.phone ?? ""),
       vehiclePlate: String(snapshot.plateNumber ?? ""),
       driverSequentialId: String(snapshot.sequentialId ?? ""),
@@ -3090,6 +3170,51 @@ export const advanceTripStatus = guardedOnCall(async (request) => {
 
   if (alreadyInStatus) {
     return { ok: true, alreadyInStatus: true };
+  }
+
+  // Non-fatally self-heal missing participant photos on active trips so
+  // both Driver and Customer screens/maps immediately receive real avatars.
+  const afterData = snapAfterData as Record<string, any> | null;
+  if (afterData) {
+    const existingCustPhoto = String(afterData.customerPhotoUrl ?? "").trim();
+    const existingDriverPhoto = extractPhotoUrlFromRecord(
+      (afterData.driver as Record<string, unknown> | undefined) ?? null
+    );
+    const activeCustomerId = String(afterData.customerId ?? "").trim();
+    const activeDriverId = String(
+      afterData.driverId ?? request.auth?.uid ?? ""
+    ).trim();
+    if ((!existingCustPhoto && activeCustomerId) || (!existingDriverPhoto && activeDriverId)) {
+      Promise.all([
+        !existingCustPhoto && activeCustomerId
+          ? resolveAndSyncUserPhotoUrl(
+              activeCustomerId,
+              null,
+              String(afterData.customerName ?? "")
+            )
+          : Promise.resolve(""),
+        !existingDriverPhoto && activeDriverId
+          ? resolveAndSyncUserPhotoUrl(
+              activeDriverId,
+              null,
+              String(afterData.driverName ?? "")
+            )
+          : Promise.resolve(""),
+      ])
+        .then(([custUrl, drvUrl]) => {
+          const patch: Record<string, unknown> = {};
+          if (custUrl) patch.customerPhotoUrl = custUrl;
+          if (drvUrl) {
+            patch.driverPhotoUrl = drvUrl;
+            patch["driver.photoUrl"] = drvUrl;
+          }
+          if (Object.keys(patch).length > 0) {
+            return ref.update(patch);
+          }
+          return undefined;
+        })
+        .catch(() => {});
+    }
   }
 
   logTripTransition({
@@ -4112,6 +4237,13 @@ export const acceptBid = guardedOnCall(async (request) => {
   const tripRef = db().collection("trips").doc(String(tripId));
   const bidRef = tripRef.collection("bids").doc(String(driverId));
 
+  // Pre-resolve driver & customer avatars before opening the transaction so
+  // both participant profiles and the assigned trip document carry valid URLs.
+  const [preResolvedDriverPhoto, preResolvedCustomerPhoto] = await Promise.all([
+    resolveAndSyncUserPhotoUrl(String(driverId)),
+    resolveAndSyncUserPhotoUrl(customerId),
+  ]);
+
   await db().runTransaction(async (tx) => {
     const tripSnap = await tx.get(tripRef);
     if (!tripSnap.exists) {
@@ -4223,10 +4355,14 @@ export const acceptBid = guardedOnCall(async (request) => {
 
     const driverSnap = await tx.get(db().collection("drivers").doc(driverId));
     const d = driverSnap.exists ? driverSnap.data()! : {};
+    const resolvedDriverPhoto =
+      extractPhotoUrlFromRecord(bidData) ||
+      extractPhotoUrlFromRecord(d) ||
+      preResolvedDriverPhoto;
     const driverPayload = {
       driverId,
       fullName: String(bidData.driverName || d.fullName || d.name || "Driver"),
-      photoUrl: String(bidData.photoUrl || d.photoUrl || ""),
+      photoUrl: resolvedDriverPhoto,
       rating: Number(bidData.rating || d.rating || 0),
       phone: String(bidData.phone || d.phoneNumber || d.phone || ""),
       plateNumber: String(bidData.plateNumber || ""),
@@ -4264,6 +4400,10 @@ export const acceptBid = guardedOnCall(async (request) => {
       driver: driverPayload,
       driverId,
       driverName: String(driverPayload.fullName ?? "Driver"),
+      ...(resolvedDriverPhoto ? { driverPhotoUrl: resolvedDriverPhoto } : {}),
+      ...(!String(tripData.customerPhotoUrl ?? "").trim() && preResolvedCustomerPhoto
+        ? { customerPhotoUrl: preResolvedCustomerPhoto }
+        : {}),
       driverPhone: String(driverPayload.phone ?? ""),
       vehiclePlate: String(driverPayload.plateNumber ?? ""),
       driverSequentialId: String((driverPayload as any).sequentialId ?? ""),

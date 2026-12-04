@@ -415,6 +415,7 @@ class _OrderCardState extends State<OrderCard> {
                   clipBehavior: Clip.none,
                   children: [
                     UserAvatar(
+                      userId: trip.customerId,
                       displayName: name.isNotEmpty ? name : 'Customer',
                       photoUrl: trip.customerPhotoUrl,
                       radius: 18,

@@ -52,6 +52,7 @@ export 'models/country_states_map.dart';
 export 'services/country_detection_service.dart';
 export 'services/phone_sanitizer.dart';
 export 'services/privacy_service.dart';
+export 'services/public_profile_avatar_service.dart';
 export 'services/push_notification_service.dart';
 export 'services/support_media_service.dart';
 export 'services/media_permission_service.dart';

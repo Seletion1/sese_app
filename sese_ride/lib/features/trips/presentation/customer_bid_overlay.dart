@@ -440,6 +440,7 @@ class _BidBannerCardState extends State<_BidBannerCard> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   UserAvatar(
+                    userId: bid.driverId,
                     displayName: bid.driverName,
                     photoUrl: bid.photoUrl,
                     radius: 16,

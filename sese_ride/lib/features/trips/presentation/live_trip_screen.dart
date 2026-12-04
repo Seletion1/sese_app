@@ -1096,51 +1096,18 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   double? _assignedDriverHeading;
   int? _assignedDriverFixUpdatedAt;
   String? _assignedDriverVehicleCategory;
-  final Map<String, String> _resolvedCustomerPhotos = {};
-  final Set<String> _inFlightCustomerPhotoIds = {};
+
+  void _onPublicAvatarUpdated() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   String? _resolveCustomerPhotoUrl(ActiveTrip trip) {
-    final direct = trip.customerPhotoUrl.trim();
-    if (direct.isNotEmpty) return direct;
-    try {
-      final current = FirebaseAuth.instance.currentUser;
-      if (current != null &&
-          current.uid == trip.customerId &&
-          (current.photoURL ?? '').trim().isNotEmpty) {
-        return current.photoURL!.trim();
-      }
-    } catch (_) {}
-    final cid = trip.customerId.trim();
-    if (cid.isEmpty) return null;
-    final cached = _resolvedCustomerPhotos[cid];
-    if (cached != null) return cached.isNotEmpty ? cached : null;
-    if (!_inFlightCustomerPhotoIds.contains(cid)) {
-      _inFlightCustomerPhotoIds.add(cid);
-      unawaited(() async {
-        try {
-          final snap = await FirebaseFirestore.instance
-              .collection('users')
-              .doc(cid)
-              .get();
-          final data = snap.data();
-          final url = (data?['photoUrl'] ??
-                  data?['photoURL'] ??
-                  data?['avatarUrl'] ??
-                  '')
-              .toString()
-              .trim();
-          _resolvedCustomerPhotos[cid] = url;
-          if (mounted && url.isNotEmpty) {
-            setState(() {});
-          }
-        } catch (_) {
-          _resolvedCustomerPhotos[cid] = '';
-        } finally {
-          _inFlightCustomerPhotoIds.remove(cid);
-        }
-      }());
-    }
-    return null;
+    return PublicProfileAvatarService.instance.resolveOrTrigger(
+      trip.customerId,
+      directUrl: trip.customerPhotoUrl,
+    );
   }
 
   LatLng? get _effectiveDriverPos {
@@ -1276,6 +1243,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
   @override
   void initState() {
     super.initState();
+    PublicProfileAvatarService.instance.addListener(_onPublicAvatarUpdated);
     _saveActiveTripRouteState();
     _initAssignedDriverListener();
     _fitRoute();
@@ -1365,6 +1333,7 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
 
   @override
   void dispose() {
+    PublicProfileAvatarService.instance.removeListener(_onPublicAvatarUpdated);
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
       if (uid.isNotEmpty) {
@@ -2775,6 +2744,10 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
     debugPrint(
       '[InAppCall] Customer initiated call -> callId: $callId, targetUserId: $resolvedDriverId, tripId: ${widget.trip.tripId}',
     );
+    final resolvedAvatar = PublicProfileAvatarService.instance.resolveOrTrigger(
+      resolvedDriverId,
+      directUrl: widget.driver.photoUrl,
+    );
     InAppCallScreen.start(
       context: context,
       callId: callId,
@@ -2782,7 +2755,7 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
       targetUserName: widget.driver.fullName.isNotEmpty
           ? widget.driver.fullName
           : 'Driver',
-      targetUserAvatar: widget.driver.photoUrl,
+      targetUserAvatar: resolvedAvatar ?? widget.driver.photoUrl,
       metadata: {
         'tripId': widget.trip.tripId,
         'callerRole': 'customer',
@@ -2975,11 +2948,19 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
                   key: const Key('customer_driver_profile_card'),
                   borderRadius: BorderRadius.circular(14),
                   onTap: () {
+                    final resolvedDriverId = driver.driverId.trim().isNotEmpty
+                        ? driver.driverId.trim()
+                        : trip.driverId.trim();
                     MutualProfileModal.show(
                       context,
-                      userId: driver.driverId,
+                      userId: resolvedDriverId,
                       fallbackName: driver.fullName,
-                      fallbackPhotoUrl: driver.photoUrl,
+                      fallbackPhotoUrl: PublicProfileAvatarService.instance
+                              .resolveOrTrigger(
+                                resolvedDriverId,
+                                directUrl: driver.photoUrl,
+                              ) ??
+                          driver.photoUrl,
                       fallbackRating: driver.rating > 0 ? driver.rating : 5.0,
                       roleLabel: 'Driver',
                       vehicleInfo: driver.vehicleLabel,
@@ -2997,6 +2978,9 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
                     child: Row(
                       children: [
                         UserAvatar(
+                          userId: driver.driverId.trim().isNotEmpty
+                              ? driver.driverId.trim()
+                              : trip.driverId.trim(),
                           displayName: driver.fullName,
                           photoUrl: driver.photoUrl,
                           radius: 24,

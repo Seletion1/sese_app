@@ -388,57 +388,68 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: SeSeMapView(
-                        // Offer route preview (pre-accept browsing): Google Maps.
-                        mapContext: MapContext.browsing,
-                        mapController: _mapController,
-                        initialCenter: _pickup,
-                        initialZoom: 13.0,
-                        showMyLocation: false,
-                        markers: [
-                          SeSeMapView.pin(
-                            id: 'offer_pickup_customer',
-                            point: _pickup,
-                            color: const Color(0xFF10B981),
-                            label: 'CUSTOMER',
-                            avatarUrl: widget.trip.customerPhotoUrl,
-                            avatarName: widget.trip.customerName,
-                          ),
-                          SeSeMapView.pin(
-                            id: 'offer_dropoff',
-                            point: _dropoff,
-                            color: const Color(0xFFEF4444),
-                            label: 'B',
-                          ),
-                          if (_hasValidDriverPos)
-                            SeSeMapView.pin(
-                              id: 'offer_driver_self',
-                              point: widget.driverPosition,
-                              color: AppColors.seseGold,
-                              label: MapMarkerIconCache.markerLabelForVehicle(
-                                widget.trip.vehicleCategory,
-                                serviceType: widget.trip.serviceType,
+                      child: ListenableBuilder(
+                        listenable: PublicProfileAvatarService.instance,
+                        builder: (context, _) {
+                          final resolvedCustomerAvatar =
+                              PublicProfileAvatarService.instance
+                                  .resolveOrTrigger(
+                            widget.trip.customerId,
+                            directUrl: widget.trip.customerPhotoUrl,
+                          );
+                          return SeSeMapView(
+                            // Offer route preview (pre-accept browsing): Google Maps.
+                            mapContext: MapContext.browsing,
+                            mapController: _mapController,
+                            initialCenter: _pickup,
+                            initialZoom: 13.0,
+                            showMyLocation: false,
+                            markers: [
+                              SeSeMapView.pin(
+                                id: 'offer_pickup_customer',
+                                point: _pickup,
+                                color: const Color(0xFF10B981),
+                                label: 'CUSTOMER',
+                                avatarUrl: resolvedCustomerAvatar,
+                                avatarName: widget.trip.customerName,
                               ),
-                            ),
-                        ],
-                        polylines: [
-                          if (_routePoints.isNotEmpty)
-                            SeSeMapView.route(
-                              points: _routePoints,
-                              color: Colors.green.shade700,
-                              width: 5,
-                              id: 'offer-route',
-                              isDashed: _routeIsFallback,
-                            ),
-                          if (_driverLegPoints.isNotEmpty)
-                            SeSeMapView.route(
-                              points: _driverLegPoints,
-                              color: Colors.blue,
-                              width: 4,
-                              id: 'driver-leg',
-                              isDashed: _driverLegIsFallback,
-                            ),
-                        ],
+                              SeSeMapView.pin(
+                                id: 'offer_dropoff',
+                                point: _dropoff,
+                                color: const Color(0xFFEF4444),
+                                label: 'B',
+                              ),
+                              if (_hasValidDriverPos)
+                                SeSeMapView.pin(
+                                  id: 'offer_driver_self',
+                                  point: widget.driverPosition,
+                                  color: AppColors.seseGold,
+                                  label: MapMarkerIconCache.markerLabelForVehicle(
+                                    widget.trip.vehicleCategory,
+                                    serviceType: widget.trip.serviceType,
+                                  ),
+                                ),
+                            ],
+                            polylines: [
+                              if (_routePoints.isNotEmpty)
+                                SeSeMapView.route(
+                                  points: _routePoints,
+                                  color: Colors.green.shade700,
+                                  width: 5,
+                                  id: 'offer-route',
+                                  isDashed: _routeIsFallback,
+                                ),
+                              if (_driverLegPoints.isNotEmpty)
+                                SeSeMapView.route(
+                                  points: _driverLegPoints,
+                                  color: Colors.blue,
+                                  width: 4,
+                                  id: 'driver-leg',
+                                  isDashed: _driverLegIsFallback,
+                                ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     // Top-left: skip this offer.
@@ -563,6 +574,7 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                               value: trip.pickupAddress.isEmpty
                                   ? 'Pickup location (see map)'
                                   : trip.pickupAddress,
+                              userId: trip.customerId,
                               displayName: trip.pickupName.isNotEmpty
                                   ? trip.pickupName
                                   : trip.customerName,
@@ -577,6 +589,9 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                               value: trip.dropoffAddress.isEmpty
                                   ? 'Drop-off location (see map)'
                                   : trip.dropoffAddress,
+                              userId: trip.dropoffName.isNotEmpty
+                                  ? null
+                                  : trip.customerId,
                               displayName: trip.dropoffName.isNotEmpty
                                   ? trip.dropoffName
                                   : (trip.pickupName.isNotEmpty
@@ -673,12 +688,14 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
 }
 
 Widget _buildAvatarWithVerification({
+  String? userId,
   required String displayName,
   String? photoUrl,
   required bool isVerified,
   double radius = 18,
 }) {
   final avatar = UserAvatar(
+    userId: userId,
     displayName: displayName,
     photoUrl: photoUrl,
     radius: radius,
@@ -713,6 +730,7 @@ class _AddressRow extends StatelessWidget {
   final String badge;
   final String label;
   final String value;
+  final String? userId;
   final String? displayName;
   final String? photoUrl;
   final bool isVerified;
@@ -722,6 +740,7 @@ class _AddressRow extends StatelessWidget {
     required this.badge,
     required this.label,
     required this.value,
+    this.userId,
     this.displayName,
     this.photoUrl,
     this.isVerified = false,
@@ -734,6 +753,7 @@ class _AddressRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildAvatarWithVerification(
+          userId: userId,
           displayName: name.isNotEmpty ? name : label,
           photoUrl: photoUrl,
           isVerified: isVerified,

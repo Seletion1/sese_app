@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
 
+import '../services/public_profile_avatar_service.dart';
+
 /// Reusable profile-picture placeholder for every user in the SeSe apps.
 ///
 /// - Shows [photoUrl] when available (NetworkImage).
+/// - When [photoUrl] is empty and [userId] is provided, reactively resolves
+///   the user's public profile photo via [PublicProfileAvatarService] before
+///   falling back to initials.
 /// - Otherwise shows an initials placeholder derived from [displayName]
 ///   with a deterministic background colour, or a person icon when the
 ///   name is empty.
 ///
 /// Used by sese_ride (customer profile, driver menu, live-trip driver
-/// sheet) and sese_hub (dashboard rail) so every user always has an avatar.
+/// sheet, call screens) and sese_hub (dashboard rail) so every user always
+/// has an avatar.
 class UserAvatar extends StatelessWidget {
   final String displayName;
   final String? photoUrl;
+  final String? userId;
   final double radius;
   final double? fontSize;
   final Color? backgroundColor;
@@ -21,6 +28,7 @@ class UserAvatar extends StatelessWidget {
     super.key,
     required this.displayName,
     this.photoUrl,
+    this.userId,
     this.radius = 20,
     this.fontSize,
     this.backgroundColor,
@@ -63,13 +71,29 @@ class UserAvatar extends StatelessWidget {
     return palette[hash % palette.length];
   }
 
-  bool get _hasPhoto => photoUrl != null && photoUrl!.trim().isNotEmpty;
-
   @override
   Widget build(BuildContext context) {
+    final direct = (photoUrl ?? '').trim();
+    final uid = (userId ?? '').trim();
+    if (direct.isNotEmpty || uid.isEmpty) {
+      return _buildAvatar(context, direct);
+    }
+    return ListenableBuilder(
+      listenable: PublicProfileAvatarService.instance,
+      builder: (ctx, _) {
+        final resolved = PublicProfileAvatarService.instance
+                .resolveOrTrigger(uid, directUrl: direct) ??
+            '';
+        return _buildAvatar(ctx, resolved);
+      },
+    );
+  }
+
+  Widget _buildAvatar(BuildContext context, String effectivePhotoUrl) {
+    final hasPhoto = effectivePhotoUrl.isNotEmpty;
     final initials = initialsFor(displayName);
     final bg = backgroundColor ??
-        (_hasPhoto ? Colors.grey.shade300 : colorFor(displayName, context));
+        (hasPhoto ? Colors.grey.shade300 : colorFor(displayName, context));
     final fg = foregroundColor ?? Colors.white;
     final resolvedFontSize = fontSize ?? radius * 0.55;
     final diameter = radius * 2;
@@ -92,10 +116,10 @@ class UserAvatar extends StatelessWidget {
       );
     }
 
-    if (!_hasPhoto) {
+    if (!hasPhoto) {
       return CircleAvatar(
         radius: radius,
-        backgroundColor: colorFor(displayName, context),
+        backgroundColor: backgroundColor ?? colorFor(displayName, context),
         child: placeholderChild,
       );
     }
@@ -104,7 +128,7 @@ class UserAvatar extends StatelessWidget {
     // falls back to the same initials placeholder instead of a grey box.
     return ClipOval(
       child: Image.network(
-        photoUrl!.trim(),
+        effectivePhotoUrl,
         width: diameter,
         height: diameter,
         fit: BoxFit.cover,
@@ -112,7 +136,7 @@ class UserAvatar extends StatelessWidget {
           width: diameter,
           height: diameter,
           alignment: Alignment.center,
-          color: colorFor(displayName, context),
+          color: backgroundColor ?? colorFor(displayName, context),
           child: placeholderChild,
         ),
         loadingBuilder: (context, child, loadingProgress) {

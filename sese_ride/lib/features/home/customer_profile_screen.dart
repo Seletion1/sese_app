@@ -117,6 +117,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                       child: Row(
                         children: [
                           UserAvatar(
+                            userId: widget.user.uid,
                             displayName: widget.user.fullName,
                             photoUrl: widget.user.photoUrl,
                             radius: 28,

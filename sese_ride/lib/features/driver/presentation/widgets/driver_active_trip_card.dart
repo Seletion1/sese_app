@@ -1441,6 +1441,10 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
           targetUserId: trip.customerId,
           targetUserName:
               trip.customerName.isNotEmpty ? trip.customerName : 'Customer',
+          targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
+            trip.customerId,
+            directUrl: trip.customerPhotoUrl,
+          ),
           metadata: {
             'tripId': trip.tripId,
             'callerRole': 'driver',
@@ -1676,6 +1680,12 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
         callId: callId,
         targetUserId: target.targetUserId!,
         targetUserName: target.contactName,
+        targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
+          target.targetUserId!,
+          directUrl: target.targetUserId == trip.customerId
+              ? trip.customerPhotoUrl
+              : null,
+        ),
         metadata: {
           'tripId': trip.tripId,
           'callerRole': 'driver',
@@ -1707,6 +1717,10 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
         targetUserId: trip.customerId,
         targetUserName:
             trip.customerName.isNotEmpty ? trip.customerName : 'Customer',
+        targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
+          trip.customerId,
+          directUrl: trip.customerPhotoUrl,
+        ),
         metadata: {
           'tripId': trip.tripId,
           'callerRole': 'driver',
@@ -2248,6 +2262,12 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                   context,
                   userId: trip.customerId,
                   fallbackName: trip.customerName.isEmpty ? 'Customer' : trip.customerName,
+                  fallbackPhotoUrl: PublicProfileAvatarService.instance
+                          .resolveOrTrigger(
+                            trip.customerId,
+                            directUrl: trip.customerPhotoUrl,
+                          ) ??
+                      trip.customerPhotoUrl,
                   roleLabel: 'Customer',
                 );
               },
@@ -2262,22 +2282,13 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                 ),
                 child: Row(
                   children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF78350F).withValues(alpha: 0.3)
-                            : const Color(0xFFFEF3C7),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.person,
-                          color: Color(0xFFD97706),
-                          size: 28,
-                        ),
-                      ),
+                    UserAvatar(
+                      userId: trip.customerId,
+                      displayName: trip.customerName.isEmpty
+                          ? 'Customer'
+                          : trip.customerName,
+                      photoUrl: trip.customerPhotoUrl,
+                      radius: 24,
                     ),
                     const SizedBox(width: 12),
                     Expanded(

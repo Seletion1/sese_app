@@ -1141,6 +1141,13 @@ class _AuthGateState extends State<_AuthGate> {
 
         if (_lastAuthUid != user.uid) {
           _lastAuthUid = user.uid;
+          unawaited(
+            PublicProfileAvatarService.instance.syncOwnPublicProfile(
+              uid: user.uid,
+              fullName: user.fullName,
+              photoUrl: user.photoUrl,
+            ),
+          );
           // Chain CallServiceManager.initialize AFTER bindActiveUser finishes so
           // any prior-account clearUserSession() completes BEFORE subscribing the
           // new user's incoming-call listener.

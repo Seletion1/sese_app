@@ -382,6 +382,7 @@ class _MenuTab extends StatelessWidget {
                 ),
                 child: ListTile(
                   leading: UserAvatar(
+                    userId: user.uid,
                     displayName: user.fullName,
                     photoUrl: user.photoUrl,
                   ),

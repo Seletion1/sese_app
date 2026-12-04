@@ -7,6 +7,7 @@ import '../services/call/call_service_manager.dart';
 import '../services/call/i_call_service.dart';
 import '../services/push_notification_service.dart';
 import 'in_app_call_screen.dart';
+import 'user_avatar.dart';
 
 /// Global overlay widget that listens to [CallServiceManager.incomingCallStream]
 /// and presents an interactive top incoming-call invitation banner across any screen.
@@ -377,26 +378,20 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 child: Row(
                   children: [
-                    // Avatar circle
+                    // Caller profile avatar circle
                     Container(
-                      width: 46,
-                      height: 46,
+                      padding: const EdgeInsets.all(2),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
                         shape: BoxShape.circle,
                         border: Border.all(color: Colors.greenAccent, width: 2),
                       ),
-                      child: Center(
-                        child: Text(
-                          _incomingSession!.callerName.isNotEmpty
-                              ? _incomingSession!.callerName[0].toUpperCase()
-                              : '?',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 20,
-                          ),
-                        ),
+                      child: UserAvatar(
+                        userId: _incomingSession!.callerId,
+                        photoUrl: _incomingSession!.callerAvatar,
+                        displayName: _incomingSession!.callerName,
+                        radius: 21,
+                        backgroundColor: const Color(0xFF1E293B),
+                        foregroundColor: Colors.white,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -486,110 +481,198 @@ class _IncomingCallOverlayState extends State<IncomingCallOverlay>
         else if (_hasMinimizedActiveCall)
           Positioned(
             top: topPadding + 8,
-            left: 16,
-            right: 16,
-            child: Material(
-              key: const Key('minimized_call_pill'),
-              elevation: 10,
-              borderRadius: BorderRadius.circular(28),
-              color: const Color(0xFF0F172A),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(28),
-                onTap: _expandActiveCall,
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _callState == CallState.connected
-                              ? Colors.greenAccent
-                              : Colors.amberAccent,
-                        ),
+            left: 12,
+            right: 12,
+            child: Builder(
+              builder: (_) {
+                final session = _callManager.currentSession;
+                if (session == null) return const SizedBox.shrink();
+                final isCaller =
+                    session.callerId == _callManager.currentUserId;
+                final peerId = isCaller ? session.receiverId : session.callerId;
+                final peerName =
+                    isCaller ? session.receiverName : session.callerName;
+                final peerAvatar =
+                    isCaller ? session.receiverAvatar : session.callerAvatar;
+                final isMuted = _callManager.isMuted;
+                final isSpeakerOn = _callManager.isSpeakerOn;
+
+                // NOTE: IncomingCallOverlay mounts inside MaterialApp.builder
+                // (ABOVE Navigator/Overlay). NEVER use Tooltip or IconButton
+                // with `tooltip` here — Tooltip calls Overlay.of(context) and
+                // crashes into ErrorWidget inside the pill Row!
+                return Material(
+                  key: const Key('minimized_call_pill'),
+                  elevation: 10,
+                  borderRadius: BorderRadius.circular(28),
+                  color: const Color(0xFF0F172A),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(28),
+                    onTap: _expandActiveCall,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              () {
-                                final s = _callManager.currentSession!;
-                                final isCaller =
-                                    s.callerId == _callManager.currentUserId;
-                                return isCaller ? s.receiverName : s.callerName;
-                              }(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
+                      child: Row(
+                        children: [
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              UserAvatar(
+                                userId: peerId,
+                                photoUrl: peerAvatar,
+                                displayName:
+                                    peerName.isNotEmpty ? peerName : 'In Call',
+                                radius: 17,
+                                backgroundColor: const Color(0xFF1E293B),
+                                foregroundColor: Colors.white,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              '${_miniBarStatusLabel()} • Tap to return to call',
-                              style: TextStyle(
-                                color: _callState == CallState.connected
-                                    ? Colors.greenAccent
-                                    : Colors.white70,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
+                              Positioned(
+                                right: -1,
+                                bottom: -1,
+                                child: Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _callState == CallState.connected
+                                        ? Colors.greenAccent
+                                        : Colors.amberAccent,
+                                    border: Border.all(
+                                      color: const Color(0xFF0F172A),
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            ],
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  peerName.isNotEmpty ? peerName : 'In Call',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  '${_miniBarStatusLabel()} • Tap to expand',
+                                  style: TextStyle(
+                                    color: _callState == CallState.connected
+                                        ? Colors.greenAccent
+                                        : Colors.white70,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        key: const Key('minimized_call_mute_button'),
-                        icon: Icon(
-                          _callManager.isMuted
-                              ? Icons.mic_off_rounded
-                              : Icons.mic_rounded,
-                          color: _callManager.isMuted
-                              ? Colors.amberAccent
-                              : Colors.white,
-                          size: 20,
-                        ),
-                        onPressed: () async {
-                          await _callManager.toggleMute(!_callManager.isMuted);
-                          if (mounted) setState(() {});
-                        },
-                        tooltip: _callManager.isMuted ? 'Unmute' : 'Mute',
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        key: const Key('minimized_call_hangup_button'),
-                        onTap: () {
-                          unawaited(_callManager.endCall(
-                              reason: 'User tapped hangup from mini-bar'));
-                        },
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFFEF4444),
-                            shape: BoxShape.circle,
                           ),
-                          child: const Icon(
-                            Icons.call_end_rounded,
-                            color: Colors.white,
-                            size: 18,
+                          const SizedBox(width: 6),
+                          Semantics(
+                            button: true,
+                            label: isMuted ? 'Unmute' : 'Mute',
+                            child: GestureDetector(
+                              key: const Key('minimized_call_mute_button'),
+                              onTap: () async {
+                                await _callManager.toggleMute(!isMuted);
+                                if (mounted) setState(() {});
+                              },
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: isMuted
+                                      ? Colors.amberAccent.withValues(alpha: 0.2)
+                                      : Colors.white.withValues(alpha: 0.12),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  isMuted
+                                      ? Icons.mic_off_rounded
+                                      : Icons.mic_rounded,
+                                  color: isMuted
+                                      ? Colors.amberAccent
+                                      : Colors.white,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          Semantics(
+                            button: true,
+                            label: isSpeakerOn ? 'Earpiece' : 'Speaker',
+                            child: GestureDetector(
+                              key: const Key('minimized_call_speaker_button'),
+                              onTap: () async {
+                                await _callManager.toggleSpeaker(!isSpeakerOn);
+                                if (mounted) setState(() {});
+                              },
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: isSpeakerOn
+                                      ? Colors.cyanAccent.withValues(alpha: 0.2)
+                                      : Colors.white.withValues(alpha: 0.12),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  isSpeakerOn
+                                      ? Icons.volume_up_rounded
+                                      : Icons.volume_down_rounded,
+                                  color: isSpeakerOn
+                                      ? Colors.cyanAccent
+                                      : Colors.white,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Semantics(
+                            button: true,
+                            label: 'End call',
+                            child: GestureDetector(
+                              key: const Key('minimized_call_hangup_button'),
+                              onTap: () {
+                                unawaited(_callManager.endCall(
+                                    reason: 'User tapped hangup from mini-bar'));
+                              },
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFFEF4444),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.call_end_rounded,
+                                  color: Colors.white,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
       ],

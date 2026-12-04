@@ -172,43 +172,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   LatLng? _lastGpsPosition;
   DateTime? _lastRouteFetchTime;
   final Set<String> _ratedTripDocIds = {};
-  final Map<String, String> _resolvedCustomerPhotos = {};
-  final Set<String> _inFlightCustomerPhotoIds = {};
+
+  void _onPublicAvatarUpdated() {
+    if (mounted) setState(() {});
+  }
 
   String? _resolveCustomerPhotoUrl(ActiveTrip trip) {
-    final direct = trip.customerPhotoUrl.trim();
-    if (direct.isNotEmpty) return direct;
-    final cid = trip.customerId.trim();
-    if (cid.isEmpty) return null;
-    final cached = _resolvedCustomerPhotos[cid];
-    if (cached != null) return cached.isNotEmpty ? cached : null;
-    if (!_inFlightCustomerPhotoIds.contains(cid)) {
-      _inFlightCustomerPhotoIds.add(cid);
-      unawaited(() async {
-        try {
-          final snap = await FirebaseFirestore.instance
-              .collection('users')
-              .doc(cid)
-              .get();
-          final data = snap.data();
-          final url = (data?['photoUrl'] ??
-                  data?['photoURL'] ??
-                  data?['avatarUrl'] ??
-                  '')
-              .toString()
-              .trim();
-          _resolvedCustomerPhotos[cid] = url;
-          if (mounted && url.isNotEmpty) {
-            setState(() {});
-          }
-        } catch (_) {
-          _resolvedCustomerPhotos[cid] = '';
-        } finally {
-          _inFlightCustomerPhotoIds.remove(cid);
-        }
-      }());
-    }
-    return null;
+    return PublicProfileAvatarService.instance.resolveOrTrigger(
+      trip.customerId,
+      directUrl: trip.customerPhotoUrl,
+    );
   }
 
   void _handleMapGestureStarted() {
@@ -431,6 +404,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     _streaks.driverId ??= widget.driverId;
     _activeTripStream = _streaks.activeTripStream(widget.driverId);
     WidgetsBinding.instance.addObserver(this);
+    PublicProfileAvatarService.instance.addListener(_onPublicAvatarUpdated);
     final fast = LocationService.lastKnownPosition;
     // Fall back to last GPS fix persisted by [DriverSessionCache] so the map
     // centres instantly on cold-start before the first live position arrives.
@@ -723,6 +697,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     _activeTripSheetController.removeListener(_onActiveTripSheetChanged);
     _mapInteractionController.dispose();
     WidgetsBinding.instance.removeObserver(this);
+    PublicProfileAvatarService.instance.removeListener(_onPublicAvatarUpdated);
     if (_locationPermListener != null) {
       PermissionOnboardingService.locationGrantedNotifier
           .removeListener(_locationPermListener!);

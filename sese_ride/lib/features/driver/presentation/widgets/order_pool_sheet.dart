@@ -509,7 +509,9 @@ class _PoolRow extends StatelessWidget {
               Row(
                 children: [
                   UserAvatar(
+                    userId: trip.customerId,
                     displayName: senderName,
+                    photoUrl: trip.customerPhotoUrl,
                     radius: 18,
                   ),
                   const SizedBox(width: 10),
@@ -1250,59 +1252,71 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                               _mapController.fitPoints(_pickup, _dropoff,
                                   padding: 88);
                             },
-                            child: SeSeMapView(
-                              // Use the policy-aware resolver so that
-                              // embedded maps use Mapbox or Google Maps.
-                              preferredProvider:
-                                  MapProviderPolicy.resolveEmbedded(),
-                              mapController: _mapController,
-                              initialCenter: _pickup,
-                              initialZoom: 13.0,
-                              showMyLocation: false,
-                              markers: [
-                                SeSeMapView.pin(
-                                  id: 'pool_pickup_customer',
-                                  point: _pickup,
-                                  color: const Color(0xFF10B981),
-                                  label: 'CUSTOMER',
-                                  avatarUrl: trip.customerPhotoUrl,
-                                  avatarName: trip.customerName,
-                                ),
-                                SeSeMapView.pin(
-                                  id: 'pool_dropoff',
-                                  point: _dropoff,
-                                  color: const Color(0xFFEF4444),
-                                  label: 'B',
-                                ),
-                                if (_hasValidDriverPos)
-                                  SeSeMapView.pin(
-                                    id: 'pool_driver_self',
-                                    point: widget.driverPosition,
-                                    color: AppColors.seseGold,
-                                    label: MapMarkerIconCache.markerLabelForVehicle(
-                                      trip.vehicleCategory,
-                                      serviceType: trip.serviceType,
+                            child: ListenableBuilder(
+                              listenable: PublicProfileAvatarService.instance,
+                              builder: (context, _) {
+                                final resolvedCustomerAvatar =
+                                    PublicProfileAvatarService.instance
+                                        .resolveOrTrigger(
+                                  trip.customerId,
+                                  directUrl: trip.customerPhotoUrl,
+                                );
+                                return SeSeMapView(
+                                  // Use the policy-aware resolver so that
+                                  // embedded maps use Mapbox or Google Maps.
+                                  preferredProvider:
+                                      MapProviderPolicy.resolveEmbedded(),
+                                  mapController: _mapController,
+                                  initialCenter: _pickup,
+                                  initialZoom: 13.0,
+                                  showMyLocation: false,
+                                  markers: [
+                                    SeSeMapView.pin(
+                                      id: 'pool_pickup_customer',
+                                      point: _pickup,
+                                      color: const Color(0xFF10B981),
+                                      label: 'CUSTOMER',
+                                      avatarUrl: resolvedCustomerAvatar,
+                                      avatarName: trip.customerName,
                                     ),
-                                  ),
-                              ],
-                              polylines: [
-                                if (_routePoints.isNotEmpty)
-                                  SeSeMapView.route(
-                                    points: _routePoints,
-                                    color: Colors.green.shade700,
-                                    width: 4,
-                                    id: 'pool-trip-route',
-                                    isDashed: _routeIsFallback,
-                                  ),
-                                if (_driverLegPoints.isNotEmpty)
-                                  SeSeMapView.route(
-                                    points: _driverLegPoints,
-                                    color: Colors.blue,
-                                    width: 3,
-                                    id: 'pool-driver-route',
-                                    isDashed: _driverLegIsFallback,
-                                  ),
-                              ],
+                                    SeSeMapView.pin(
+                                      id: 'pool_dropoff',
+                                      point: _dropoff,
+                                      color: const Color(0xFFEF4444),
+                                      label: 'B',
+                                    ),
+                                    if (_hasValidDriverPos)
+                                      SeSeMapView.pin(
+                                        id: 'pool_driver_self',
+                                        point: widget.driverPosition,
+                                        color: AppColors.seseGold,
+                                        label: MapMarkerIconCache
+                                            .markerLabelForVehicle(
+                                          trip.vehicleCategory,
+                                          serviceType: trip.serviceType,
+                                        ),
+                                      ),
+                                  ],
+                                  polylines: [
+                                    if (_routePoints.isNotEmpty)
+                                      SeSeMapView.route(
+                                        points: _routePoints,
+                                        color: Colors.green.shade700,
+                                        width: 4,
+                                        id: 'pool-trip-route',
+                                        isDashed: _routeIsFallback,
+                                      ),
+                                    if (_driverLegPoints.isNotEmpty)
+                                      SeSeMapView.route(
+                                        points: _driverLegPoints,
+                                        color: Colors.blue,
+                                        width: 3,
+                                        id: 'pool-driver-route',
+                                        isDashed: _driverLegIsFallback,
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -1424,8 +1438,11 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
                                     Row(
                                       children: [
                                         UserAvatar(
-                                            displayName: senderName,
-                                            radius: 22),
+                                          userId: trip.customerId,
+                                          displayName: senderName,
+                                          photoUrl: trip.customerPhotoUrl,
+                                          radius: 22,
+                                        ),
                                         const SizedBox(width: 12),
                                         Expanded(
                                           child: Column(

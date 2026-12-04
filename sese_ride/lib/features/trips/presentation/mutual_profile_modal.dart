@@ -64,27 +64,76 @@ class MutualProfileModal extends StatelessWidget {
     return '${months[dt.month - 1]} ${dt.year}';
   }
 
+  Future<Map<String, dynamic>> _loadPeerProfile() async {
+    final trimmedUid = userId.trim();
+    if (trimmedUid.isEmpty) return const {};
+    final merged = <String, dynamic>{};
+    final db = FirebaseFirestore.instance;
+
+    // 1. Read the public profile document first (allowed for all signed-in users).
+    try {
+      final publicSnap = await db
+          .collection('users')
+          .doc(trimmedUid)
+          .collection('public')
+          .doc('profile')
+          .get();
+      if (publicSnap.exists && publicSnap.data() != null) {
+        merged.addAll(publicSnap.data()!);
+      }
+    } catch (_) {}
+
+    // 2. For drivers, also check drivers/{uid}/profile/public_profile.
+    if (roleLabel.toLowerCase().contains('driver')) {
+      try {
+        final driverPublic = await db
+            .collection('drivers')
+            .doc(trimmedUid)
+            .collection('profile')
+            .doc('public_profile')
+            .get();
+        if (driverPublic.exists && driverPublic.data() != null) {
+          for (final entry in driverPublic.data()!.entries) {
+            merged.putIfAbsent(entry.key, () => entry.value);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3. Best-effort read of users/{uid} (succeeds for owner/staff; safely ignored if denied).
+    try {
+      final userSnap = await db.collection('users').doc(trimmedUid).get();
+      if (userSnap.exists && userSnap.data() != null) {
+        merged.addAll(userSnap.data()!);
+      }
+    } catch (_) {}
+
+    return merged;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
-    return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      future: userId.isNotEmpty
-          ? FirebaseFirestore.instance.collection('users').doc(userId).get()
-          : null,
+    return FutureBuilder<Map<String, dynamic>>(
+      future: userId.isNotEmpty ? _loadPeerProfile() : null,
       builder: (context, snapshot) {
-        final data = snapshot.data?.data();
+        final data = snapshot.data;
 
         final fullName =
             (data?['fullName'] as String?)?.trim().isNotEmpty == true
                 ? (data!['fullName'] as String).trim()
-                : fallbackName.isNotEmpty
-                    ? fallbackName
-                    : 'Sese User';
+                : (data?['displayName'] as String?)?.trim().isNotEmpty == true
+                    ? (data!['displayName'] as String).trim()
+                    : fallbackName.isNotEmpty
+                        ? fallbackName
+                        : 'Sese User';
 
-        final photoUrl = (data?['photoUrl'] as String?) ?? fallbackPhotoUrl;
+        final extractedPhoto = PublicProfileAvatarService.extractPhotoUrl(data);
+        final photoUrl =
+            extractedPhoto.isNotEmpty ? extractedPhoto : fallbackPhotoUrl;
 
         // Live average star rating — server-computed from totalRatingSum/Count.
         final rating =
@@ -163,6 +212,7 @@ class MutualProfileModal extends StatelessWidget {
                 alignment: Alignment.bottomRight,
                 children: [
                   UserAvatar(
+                    userId: userId,
                     displayName: fullName,
                     photoUrl: photoUrl,
                     radius: 44,

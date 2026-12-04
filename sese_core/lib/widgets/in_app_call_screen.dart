@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../services/call/call_service_manager.dart';
 import '../services/call/i_call_service.dart';
+import 'user_avatar.dart';
 
 /// Full-screen in-app VoIP audio call screen.
 ///
@@ -374,15 +375,14 @@ class _InAppCallScreenState extends State<InAppCallScreen>
                         ],
                       ),
                       child: Center(
-                        child: Text(
-                          widget.targetUserName.isNotEmpty
-                              ? widget.targetUserName[0].toUpperCase()
-                              : '?',
-                          style: const TextStyle(
-                            fontSize: 48,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
+                        child: UserAvatar(
+                          userId: widget.targetUserId,
+                          photoUrl: widget.targetUserAvatar,
+                          displayName: widget.targetUserName,
+                          radius: 67,
+                          fontSize: 48,
+                          backgroundColor: const Color(0xFF1E293B),
+                          foregroundColor: Colors.white,
                         ),
                       ),
                     ),
@@ -392,13 +392,19 @@ class _InAppCallScreenState extends State<InAppCallScreen>
 
               const SizedBox(height: 28),
 
-              Text(
-                widget.targetUserName,
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                  letterSpacing: 0.3,
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Text(
+                  widget.targetUserName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                    letterSpacing: 0.3,
+                  ),
                 ),
               ),
 
