@@ -4,7 +4,12 @@ import { HttpsError } from "firebase-functions/v2/https";
 
 import { guardedOnCall } from "./accountGuard";
 import { assertHubStaffOrAdmin } from "./verification";
-import { respondTo, SAFETY_REPLY, HANDOVER_TEXT } from "./supportBrain";
+import {
+  respondTo,
+  SAFETY_REPLY,
+  HANDOVER_TEXT,
+  buildLivePolicyGroundingPrompt,
+} from "./supportBrain";
 
 /**
  * SeSe Support Chat — AI Level-1 triage and live-agent escalation.
@@ -85,21 +90,29 @@ export function parseGeminiReply(raw: string): { needsHuman: boolean; reply: str
  * is a thin persona wrapper so a model, if ever enabled, is told to defer to
  * those facts rather than invent its own.
  */
-const SYSTEM_INSTRUCTION = `You are the SeSe Virtual Support Assistant for a ride-hailing and delivery platform (Nigeria). Be concise, polite, and helpful. Reply in plain language, matching the user's language.
+const BASE_SYSTEM_INSTRUCTION = `You are the SeSe Virtual Support Assistant for a ride-hailing and delivery platform (Nigeria). Be concise, polite, and helpful. Reply in plain language, matching the user's language.
 
-Authoritative product facts are in the conversation's earlier AI messages. Never invent a fare, fee, threshold, or policy — if it is not stated there, say you will connect the user to a support agent.
+STRICT GROUNDING RULES:
+1. Quote ONLY the live values provided in the [LIVE SESE HUB PLATFORM RULES] block below or earlier AI messages in this conversation.
+2. NEVER invent, guess, or recall old/hardcoded fares, top-up ceilings (never say ₦500,000 for top-ups), daily caps, cooldown durations, fees, or policies.
+3. Clearly distinguish between Customer Mode (direct per-trip payments with NO stored customer wallet) and Driver Mode (non-withdrawable Driver Sese Credits for commission settlement).
+4. If a user asks about a rule or policy NOT stated in the live rules block, set needsHuman: true and offer to connect them to a human support agent.
 
-ESCALATE (needsHuman: true) when the user asks for a human, or the issue involves accidents, injury, crime, theft, money disputes, refunds, blocked/suspended accounts, or anything you cannot answer from the stated facts.
+ESCALATE (needsHuman: true) when the user asks for a human, or the issue involves accidents, injury, crime, theft, money disputes, refunds, blocked/suspended accounts, or anything you cannot answer strictly from the stated facts.
 
 REPLY FORMAT: strict JSON only, no markdown fences:
 {"needsHuman": <true|false>, "reply": "<1-3 sentence user-facing reply>"}`;
 
 async function askGemini(
   userText: string,
-  history: Array<{ senderType: string; text: string }>
+  history: Array<{ senderType: string; text: string }>,
+  userRole: "customer" | "driver"
 ): Promise<{ needsHuman: boolean; reply: string } | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
+
+  const livePolicyBlock = await buildLivePolicyGroundingPrompt(userRole);
+  const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\n${livePolicyBlock}`;
 
   const contents = [
     ...history.slice(-8).map((turn) => ({
@@ -113,9 +126,9 @@ async function askGemini(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      system_instruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+      system_instruction: { parts: [{ text: systemInstruction }] },
       contents,
-      generationConfig: { temperature: 0.4, maxOutputTokens: 300 },
+      generationConfig: { temperature: 0.3, maxOutputTokens: 320 },
     }),
   });
   if (!res.ok) {
@@ -381,7 +394,7 @@ export const onSupportMessageCreated = onDocumentCreated(
     if (process.env.GEMINI_API_KEY && process.env.SUPPORT_BOT_USE_LLM !== "false") {
       let verdict: { needsHuman: boolean; reply: string } | null = null;
       try {
-        verdict = await askGemini(userText, history);
+        verdict = await askGemini(userText, history, userRole);
       } catch (e) {
         console.warn(`supportBot: Gemini call failed: ${e}`);
       }

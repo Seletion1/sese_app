@@ -1173,18 +1173,28 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
         return StreamBuilder<BidModel?>(
           stream: _bidStream,
           builder: (context, bidSnap) {
-            final activeBid = bidSnap.data;
+            // The trip document is the source of truth for assignment. A bid
+            // doc still marked "accepted" from an earlier assignment that the
+            // driver later cancelled (e.g. Cancel as No-Show) must NOT count as
+            // accepted once the trip is back in the pool — otherwise this sheet
+            // auto-dismisses and the driver can never re-pick the order.
+            final bool tripAssignedToMe = driverId.isNotEmpty &&
+                trip.driverId == driverId &&
+                (trip.status == TripStatus.driverAccepted ||
+                    trip.status == TripStatus.driverArriving ||
+                    trip.status == TripStatus.driverArrived ||
+                    trip.status == TripStatus.inProgress);
+            final rawBid = bidSnap.data;
+            final activeBid = (rawBid != null &&
+                    rawBid.status == BidStatus.accepted &&
+                    !tripAssignedToMe)
+                ? null
+                : rawBid;
             _syncBidCountdown(activeBid);
 
-            // 1. Check if customer accepted this driver's price/bid
-            final isAccepted = (activeBid != null &&
-                    activeBid.status == BidStatus.accepted) ||
-                (driverId.isNotEmpty &&
-                    trip.driverId == driverId &&
-                    (trip.status == TripStatus.driverAccepted ||
-                        trip.status == TripStatus.driverArriving ||
-                        trip.status == TripStatus.driverArrived ||
-                        trip.status == TripStatus.inProgress));
+            // 1. Accepted only when the live trip is assigned to this driver
+            // (customer bid acceptance assigns the trip in the same transaction).
+            final isAccepted = tripAssignedToMe;
 
             if (isAccepted && !_hasPoppedOnAccept) {
               _hasPoppedOnAccept = true;

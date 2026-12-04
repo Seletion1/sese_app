@@ -33,9 +33,170 @@ const db = () => admin.firestore();
 const PAYSTACK_BASE =
   process.env.PAYSTACK_BASE_URL ?? "https://api.paystack.co";
 
-/** Floor/ceiling per payment in kobo (₦100 – ₦500,000). */
+/** Floor/ceiling per direct trip payment in kobo (₦100 – ₦500,000). */
 const MIN_AMOUNT_KOBO = 10_000;
-const MAX_AMOUNT_KOBO = 50_000_000;
+const MAX_TRIP_PAYMENT_KOBO = 50_000_000;
+
+/** Default driver Sese Credits top-up policy (overridden live by system_configs/financials). */
+export interface TopUpPolicyConfig {
+  minTopUpAmount: number; // Naira (default 1300)
+  maxTopUpAmount: number; // Naira (default 20000)
+  maxDailyTopUps: number; // Successful top-ups per WAT day (default 3)
+  topUpCooldownMinutes: number; // Min minutes between consecutive top-ups (default 60)
+  enforceTopUpFrequencyLimits: boolean; // Default true
+}
+
+export const DEFAULT_TOPUP_POLICY: TopUpPolicyConfig = {
+  minTopUpAmount: 1300,
+  maxTopUpAmount: 20000,
+  maxDailyTopUps: 3,
+  topUpCooldownMinutes: 60,
+  enforceTopUpFrequencyLimits: true,
+};
+
+const TOPUP_TX_TYPES = new Set([
+  "credit_topup",
+  "driver_credit_topup",
+  "wallet_topup",
+  "topup",
+]);
+
+function formatNairaShort(amountNaira: number): string {
+  const rounded = Math.round(amountNaira * 100) / 100;
+  const hasDecimals = Math.abs(rounded - Math.trunc(rounded)) > 0.001;
+  return `₦${rounded.toLocaleString("en-NG", {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  })}`;
+}
+
+export function formatIntervalMinutes(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hrs = minutes / 60;
+    return hrs === 1 ? "1 hour" : `${hrs} hours`;
+  }
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+/** WAT (Africa/Lagos, UTC+1) calendar day bucket for consistent daily limits. */
+function watDayIndex(epochMs: number): number {
+  return Math.floor((epochMs + 60 * 60 * 1000) / (24 * 60 * 60 * 1000));
+}
+
+export function parseTopUpPolicy(
+  raw?: Record<string, unknown> | null
+): TopUpPolicyConfig {
+  const data = raw ?? {};
+  const num = (k: string, fb: number): number =>
+    typeof data[k] === "number" && Number.isFinite(data[k] as number)
+      ? (data[k] as number)
+      : fb;
+  const minTopUp = Math.max(
+    100,
+    num("minTopUpAmount", DEFAULT_TOPUP_POLICY.minTopUpAmount)
+  );
+  const rawMax = num("maxTopUpAmount", DEFAULT_TOPUP_POLICY.maxTopUpAmount);
+  const maxTopUp = rawMax < minTopUp ? minTopUp : rawMax;
+  const maxDailyTopUps = Math.max(
+    0,
+    Math.floor(num("maxDailyTopUps", DEFAULT_TOPUP_POLICY.maxDailyTopUps))
+  );
+  const topUpCooldownMinutes = Math.max(
+    0,
+    Math.floor(
+      num("topUpCooldownMinutes", DEFAULT_TOPUP_POLICY.topUpCooldownMinutes)
+    )
+  );
+  const enforceTopUpFrequencyLimits =
+    typeof data["enforceTopUpFrequencyLimits"] === "boolean"
+      ? (data["enforceTopUpFrequencyLimits"] as boolean)
+      : DEFAULT_TOPUP_POLICY.enforceTopUpFrequencyLimits;
+  return {
+    minTopUpAmount: minTopUp,
+    maxTopUpAmount: maxTopUp,
+    maxDailyTopUps,
+    topUpCooldownMinutes,
+    enforceTopUpFrequencyLimits,
+  };
+}
+
+export async function loadTopUpPolicy(): Promise<TopUpPolicyConfig> {
+  if (admin.apps.length === 0) return DEFAULT_TOPUP_POLICY;
+  try {
+    const snap = await db().collection("system_configs").doc("financials").get();
+    if (snap.exists) {
+      return parseTopUpPolicy(snap.data() as Record<string, unknown>);
+    }
+  } catch (e) {
+    console.warn(`[payments] Failed to load system_configs/financials, using defaults: ${e}`);
+  }
+  return DEFAULT_TOPUP_POLICY;
+}
+
+/**
+ * Pure validator for Driver Sese Credits top-up limits (amount bounds, daily
+ * frequency cap, and cooldown spacing between consecutive top-ups).
+ */
+export function validateTopUpAgainstPolicy(params: {
+  amountKobo: number;
+  policy: TopUpPolicyConfig;
+  recentSuccessTopUpMs: number[];
+  nowMs?: number;
+}): { ok: true } | { ok: false; code: "invalid-argument" | "resource-exhausted"; message: string } {
+  const { amountKobo, policy, recentSuccessTopUpMs } = params;
+  const now = params.nowMs ?? Date.now();
+  const minKobo = Math.round(policy.minTopUpAmount * 100);
+  const maxKobo = Math.round(policy.maxTopUpAmount * 100);
+
+  if (!Number.isFinite(amountKobo) || amountKobo < minKobo) {
+    return {
+      ok: false,
+      code: "invalid-argument",
+      message: `Minimum top-up is ${formatNairaShort(policy.minTopUpAmount)}.`,
+    };
+  }
+  if (amountKobo > maxKobo) {
+    return {
+      ok: false,
+      code: "invalid-argument",
+      message: `Maximum top-up is ${formatNairaShort(policy.maxTopUpAmount)} per transaction.`,
+    };
+  }
+
+  if (policy.enforceTopUpFrequencyLimits) {
+    const todayIdx = watDayIndex(now);
+    const todaysCount = recentSuccessTopUpMs.filter(
+      (ms) => Number.isFinite(ms) && watDayIndex(ms) === todayIdx
+    ).length;
+
+    if (policy.maxDailyTopUps > 0 && todaysCount >= policy.maxDailyTopUps) {
+      return {
+        ok: false,
+        code: "resource-exhausted",
+        message: `Daily top-up limit reached (${todaysCount}/${policy.maxDailyTopUps} top-ups used today). Please try again tomorrow.`,
+      };
+    }
+
+    if (policy.topUpCooldownMinutes > 0 && recentSuccessTopUpMs.length > 0) {
+      const latestMs = Math.max(...recentSuccessTopUpMs.filter((ms) => Number.isFinite(ms)));
+      if (Number.isFinite(latestMs)) {
+        const cooldownMs = policy.topUpCooldownMinutes * 60 * 1000;
+        const elapsedMs = now - latestMs;
+        if (elapsedMs >= 0 && elapsedMs < cooldownMs) {
+          const remainingMins = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 60000));
+          const intervalLabel = formatIntervalMinutes(policy.topUpCooldownMinutes);
+          return {
+            ok: false,
+            code: "resource-exhausted",
+            message: `Please wait ${remainingMins} minute${remainingMins === 1 ? "" : "s"} before making another top-up (minimum ${intervalLabel} interval between top-ups).`,
+          };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+}
 
 type PaymentPurpose = "driver_credit" | "trip_payment";
 
@@ -463,25 +624,74 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
 
     const d = request.data ?? {};
     const gateway = d.gateway === "opay" ? "opay" : "paystack";
-
-    const amountKobo =
-      typeof d.amountKobo === "number" ? Math.round(d.amountKobo) : NaN;
-    if (!Number.isFinite(amountKobo) || amountKobo < MIN_AMOUNT_KOBO) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Min payment ₦100"
-      );
-    }
-    if (amountKobo > MAX_AMOUNT_KOBO) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Max payment ₦500,000"
-      );
-    }
-
     const rawPurpose = String(d.purpose ?? "");
     const purpose: PaymentPurpose =
       rawPurpose === "trip_payment" ? "trip_payment" : "driver_credit";
+
+    const amountKobo =
+      typeof d.amountKobo === "number" ? Math.round(d.amountKobo) : NaN;
+
+    if (purpose === "trip_payment") {
+      if (!Number.isFinite(amountKobo) || amountKobo < MIN_AMOUNT_KOBO) {
+        throw new HttpsError("invalid-argument", "Min payment ₦100");
+      }
+      if (amountKobo > MAX_TRIP_PAYMENT_KOBO) {
+        throw new HttpsError("invalid-argument", "Max trip payment ₦500,000");
+      }
+    } else {
+      // Enforce live Hub rules from system_configs/financials for Sese Credits top-ups:
+      // min amount, max amount (default ₦20,000), max daily count (default 3/day),
+      // and cooldown interval between consecutive top-ups (default 60 mins).
+      const topUpPolicy = await loadTopUpPolicy();
+      const recentSuccessTopUpMs: number[] = [];
+      if (
+        topUpPolicy.enforceTopUpFrequencyLimits &&
+        (topUpPolicy.maxDailyTopUps > 0 || topUpPolicy.topUpCooldownMinutes > 0)
+      ) {
+        try {
+          const txSnap = await db()
+            .collection("wallets")
+            .doc(uid)
+            .collection("transactions")
+            .orderBy("createdAt", "desc")
+            .limit(25)
+            .get();
+          for (const doc of txSnap.docs) {
+            const tx = doc.data();
+            const txType = String(tx["type"] ?? "").toLowerCase();
+            const txStatus = String(tx["status"] ?? "").toLowerCase();
+            if (!TOPUP_TX_TYPES.has(txType) || txStatus !== "success") {
+              continue;
+            }
+            const created = tx["createdAt"] as
+              | admin.firestore.Timestamp
+              | { toMillis?: () => number }
+              | number
+              | undefined;
+            let ms: number | null = null;
+            if (typeof created === "number" && Number.isFinite(created)) {
+              ms = created;
+            } else if (created && typeof (created as { toMillis?: () => number }).toMillis === "function") {
+              ms = (created as { toMillis: () => number }).toMillis();
+            }
+            if (ms != null && Number.isFinite(ms)) {
+              recentSuccessTopUpMs.push(ms);
+            }
+          }
+        } catch (e) {
+          console.warn(`[payments] Could not inspect recent top-up history for ${uid}: ${e}`);
+        }
+      }
+
+      const check = validateTopUpAgainstPolicy({
+        amountKobo,
+        policy: topUpPolicy,
+        recentSuccessTopUpMs,
+      });
+      if (!check.ok) {
+        throw new HttpsError(check.code, check.message);
+      }
+    }
 
     const tripId = typeof d.tripId === "string" ? d.tripId.trim() : "";
     let authoritativeAmountKobo = amountKobo;
@@ -868,6 +1078,7 @@ async function settleIntent(
           mainWalletBalance: admin.firestore.FieldValue.increment(creditKobo / 100),
           driverBalance: admin.firestore.FieldValue.increment(creditKobo / 100),
           currency: "NGN",
+          lastTopUpAt: admin.firestore.FieldValue.serverTimestamp(),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }

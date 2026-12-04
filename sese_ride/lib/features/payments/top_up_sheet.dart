@@ -42,20 +42,69 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
   /// Set once the checkout page is open: a single auto-verify on resume.
   PaymentAuthorization? _pending;
   bool _autoVerifyInFlight = false;
+  StreamSubscription<FinancialConfig>? _finConfigSub;
   StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
+  StreamSubscription<List<WalletTransaction>>? _historySub;
   StreamSubscription<String?>? _intentSub;
+  Timer? _cooldownTicker;
+  List<DateTime> _recentTopUpTimes = const [];
 
-  static const _quickAmounts = [1300.0, 2000.0, 5000.0, 10000.0, 20000.0];
+  static const _candidateQuickAmounts = [
+    1300.0,
+    2000.0,
+    5000.0,
+    10000.0,
+    15000.0,
+    20000.0,
+  ];
+
+  static const _topUpTxTypes = {
+    'credit_topup',
+    'driver_credit_topup',
+    'wallet_topup',
+    'topup',
+  };
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    const FinancialConfigService().getConfig().then((c) {
-      if (!mounted) return;
-      setState(() {
-        _config = c;
-      });
+    _finConfigSub = const FinancialConfigService().configStream().listen(
+      (c) {
+        if (!mounted) return;
+        setState(() {
+          _config = c;
+          if (_selectedQuick != null &&
+              (_selectedQuick! < c.minTopUpAmount ||
+                  _selectedQuick! > c.maxTopUpAmount)) {
+            _selectedQuick = null;
+          }
+        });
+      },
+      onError: (_) {},
+    );
+    _historySub = widget.service
+        .walletHistoryStream(widget.user.uid, limit: 25, role: 'driver')
+        .listen(
+      (txs) {
+        if (!mounted) return;
+        final times = txs
+            .where((t) =>
+                t.createdAt != null &&
+                _topUpTxTypes.contains(t.type.toLowerCase()))
+            .map((t) => t.createdAt!)
+            .toList()
+          ..sort((a, b) => b.compareTo(a));
+        setState(() {
+          _recentTopUpTimes = times;
+        });
+      },
+      onError: (_) {},
+    );
+    _cooldownTicker = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && _cooldownRemainingMinutes > 0) {
+        setState(() {});
+      }
     });
     _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
       (keys) {
@@ -76,10 +125,94 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _finConfigSub?.cancel();
     _remoteKeysSub?.cancel();
+    _historySub?.cancel();
     _intentSub?.cancel();
+    _cooldownTicker?.cancel();
     _amountCtrl.dispose();
     super.dispose();
+  }
+
+  /// WAT (Africa/Lagos, UTC+1) calendar day bucket — mirrors Cloud Functions.
+  static int _watDayIndex(DateTime dt) {
+    final utcMs = dt.toUtc().millisecondsSinceEpoch;
+    return (utcMs + 60 * 60 * 1000) ~/ (24 * 60 * 60 * 1000);
+  }
+
+  int get _todaysTopUpCount {
+    final todayIdx = _watDayIndex(DateTime.now());
+    return _recentTopUpTimes
+        .where((dt) => _watDayIndex(dt) == todayIdx)
+        .length;
+  }
+
+  int get _cooldownRemainingMinutes {
+    if (!_config.enforceTopUpFrequencyLimits ||
+        _config.topUpCooldownMinutes <= 0 ||
+        _recentTopUpTimes.isEmpty) {
+      return 0;
+    }
+    final latest = _recentTopUpTimes.first;
+    final cooldownMs = _config.topUpCooldownMinutes * 60 * 1000;
+    final elapsedMs =
+        DateTime.now().toUtc().millisecondsSinceEpoch -
+        latest.toUtc().millisecondsSinceEpoch;
+    if (elapsedMs < 0 || elapsedMs >= cooldownMs) return 0;
+    return ((cooldownMs - elapsedMs) / 60000).ceil().clamp(1, 1440);
+  }
+
+  bool get _dailyLimitReached =>
+      _config.enforceTopUpFrequencyLimits &&
+      _config.maxDailyTopUps > 0 &&
+      _todaysTopUpCount >= _config.maxDailyTopUps;
+
+  String? get _frequencyBlockMessage {
+    if (!_config.enforceTopUpFrequencyLimits) return null;
+    if (_dailyLimitReached) {
+      return 'Daily top-up limit reached ($_todaysTopUpCount/${_config.maxDailyTopUps} top-ups used today). Please try again tomorrow.';
+    }
+    final rem = _cooldownRemainingMinutes;
+    if (rem > 0) {
+      final intervalLabel = _formatInterval(_config.topUpCooldownMinutes);
+      return 'Please wait $rem minute${rem == 1 ? '' : 's'} before making another top-up (minimum $intervalLabel interval between top-ups).';
+    }
+    return null;
+  }
+
+  static String _formatNairaAmount(double amount) {
+    final hasDecimals = (amount - amount.truncateToDouble()).abs() > 0.001;
+    if (hasDecimals) {
+      return SeseService.formatNaira(amount);
+    }
+    final digits = amount.round().toString().split('').reversed.toList();
+    final out = <String>[];
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && i % 3 == 0) out.add(',');
+      out.add(digits[i]);
+    }
+    return '₦${out.reversed.join()}';
+  }
+
+  static String _formatInterval(int minutes) {
+    if (minutes >= 60 && minutes % 60 == 0) {
+      final hrs = minutes ~/ 60;
+      return hrs == 1 ? '1-hour' : '$hrs-hour';
+    }
+    return '$minutes-minute';
+  }
+
+  List<double> get _effectiveQuickAmounts {
+    final min = _config.minTopUpAmount;
+    final max = _config.maxTopUpAmount;
+    final values = <double>{
+      min,
+      for (final q in _candidateQuickAmounts)
+        if (q >= min && q <= max) q,
+      max,
+    }.toList()
+      ..sort();
+    return values.take(5).toList();
   }
 
   @override
@@ -121,16 +254,20 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
+    final freqBlock = _frequencyBlockMessage;
+    if (freqBlock != null) {
+      setState(() => _error = freqBlock);
+      return;
+    }
     final amount = _amount;
     final min = _config.minTopUpAmount;
-    const max = 50000.0;
+    final max = _config.maxTopUpAmount;
     if (amount == null || amount < min) {
-      final minStr = min >= 1000 ? '1,300' : min.toStringAsFixed(0);
-      setState(() => _error = 'Min: ₦$minStr');
+      setState(() => _error = 'Minimum top-up is ${_formatNairaAmount(min)}.');
       return;
     }
     if (amount > max) {
-      setState(() => _error = 'Max: ₦50,000');
+      setState(() => _error = 'Maximum top-up is ${_formatNairaAmount(max)}.');
       return;
     }
 
@@ -297,8 +434,12 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final pending = _pending;
     final min = _config.minTopUpAmount;
-    const max = 50000.0;
+    final max = _config.maxTopUpAmount;
+    final freqBlock = _frequencyBlockMessage;
+    final quickAmounts = _effectiveQuickAmounts;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final canProceed = !_busy &&
+        freqBlock == null &&
         _amount != null &&
         _amount! >= min &&
         _amount! <= max;
@@ -328,9 +469,18 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
                 const Icon(Icons.stars_rounded, color: AppColors.seseGold),
                 const SizedBox(width: 8),
                 const Expanded(
-                  child: Text('Purchase Sese Credits',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Top Up Driver Sese Credits',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold)),
+                      Text(
+                        'Non-withdrawable dispatch credits for trip commissions',
+                        style: TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
+                  ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.close),
@@ -341,32 +491,107 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
             ),
             if (pending == null) ...[
               const SizedBox(height: 8),
+              // Live Hub Top-Up Policy summary strip
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF1F2430)
+                      : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0xFF334155)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.policy_outlined,
+                        size: 16, color: AppColors.seseGold),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _config.enforceTopUpFrequencyLimits
+                            ? 'Limits: ${_formatNairaAmount(min)}–${_formatNairaAmount(max)}'
+                                '${_config.maxDailyTopUps > 0 ? ' • $_todaysTopUpCount/${_config.maxDailyTopUps} today' : ''}'
+                                '${_config.topUpCooldownMinutes > 0 ? ' • ${_formatInterval(_config.topUpCooldownMinutes)} gap' : ''}'
+                            : 'Limits: ${_formatNairaAmount(min)}–${_formatNairaAmount(max)} per top-up',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: isDark
+                              ? Colors.grey.shade300
+                              : Colors.grey.shade800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (freqBlock != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF451A03).withValues(alpha: 0.45)
+                        : const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.5),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.schedule_rounded,
+                          size: 18, color: Color(0xFFD97706)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          freqBlock,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isDark
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  for (final q in _quickAmounts)
+                  for (final q in quickAmounts)
                     Builder(
                       builder: (ctx) {
-                        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+                        final isDarkChip = Theme.of(ctx).brightness == Brightness.dark;
                         final isSelected = _selectedQuick == q;
                         return ChoiceChip(
                           side: BorderSide.none,
                           selectedColor: AppColors.seseGold,
-                          backgroundColor: isDark
+                          backgroundColor: isDarkChip
                               ? AppColors.darkFieldFill
                               : AppColors.lightFieldFill,
                           checkmarkColor: Colors.black,
                           labelStyle: TextStyle(
                             color: isSelected
                                 ? Colors.black
-                                : (isDark ? Colors.white : Colors.black87),
+                                : (isDarkChip ? Colors.white : Colors.black87),
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
                           ),
-                          label: Text('₦${q.toStringAsFixed(0)}'),
+                          label: Text(_formatNairaAmount(q)),
                           selected: isSelected,
-                          onSelected: _busy
+                          onSelected: _busy || freqBlock != null
                               ? null
                               : (v) {
                                   // Mirror the chip into the amount field so the
@@ -392,8 +617,9 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
                   labelText: 'Amount',
-                  hintText: 'Min ₦${min >= 1000 ? "1,300" : min.toStringAsFixed(0)}',
-                  helperText: 'Max: ₦50,000',
+                  hintText: 'Min ${_formatNairaAmount(min)}',
+                  helperText:
+                      'Min: ${_formatNairaAmount(min)} • Max: ${_formatNairaAmount(max)}',
                   prefixText: '₦ ',
                   filled: true,
                   fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -418,7 +644,7 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
                     borderSide: BorderSide.none,
                   ),
                 ),
-                enabled: !_busy,
+                enabled: !_busy && freqBlock == null,
                 onChanged: (val) {
                   // Ignore the synchronous echo from a quick-chip write.
                   if (_chipEcho) return;
@@ -426,10 +652,9 @@ class _TopUpSheetState extends State<TopUpSheet> with WidgetsBindingObserver {
                   setState(() {
                     _selectedQuick = null;
                     if (parsed != null && parsed < min) {
-                      final minStr = min >= 1000 ? '1,300' : min.toStringAsFixed(0);
-                      _error = 'Min: ₦$minStr';
+                      _error = 'Minimum top-up is ${_formatNairaAmount(min)}.';
                     } else if (parsed != null && parsed > max) {
-                      _error = 'Max: ₦50,000';
+                      _error = 'Maximum top-up is ${_formatNairaAmount(max)}.';
                     } else {
                       _error = null;
                     }

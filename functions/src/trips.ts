@@ -3691,13 +3691,52 @@ export const cancelTrip = guardedOnCall(async (request) => {
       ? [...data.reassignmentHistory, { driverId: callerId, cancelledAt: nowMs(), reason }]
       : [{ driverId: callerId, cancelledAt: nowMs(), reason }];
 
+    // Clear stale bid docs from the cancelled assignment. A leftover
+    // `bids/{driverId}` with status "accepted" made the driver app treat the
+    // re-opened pool order as already accepted and auto-dismiss the bidding
+    // sheet, so the cancelling driver could never re-pick it. Deleting lets
+    // any driver (including the one who cancelled) bid or accept afresh.
+    try {
+      const staleBids = await ref
+        .collection("bids")
+        .where("status", "in", ["accepted", "pending"])
+        .get();
+      if (!staleBids.empty) {
+        const bidBatch = db().batch();
+        for (const b of staleBids.docs) bidBatch.delete(b.ref);
+        await bidBatch.commit();
+      }
+    } catch (e) {
+      console.warn(`cancelTrip: stale bid cleanup failed for ${tripId}: ${e}`);
+    }
+
+    // Reset every assignment-scoped field so the re-opened trip behaves
+    // exactly like a fresh open order for the same or a new driver.
+    const assignmentReset: Record<string, unknown> = {
+      driver: null,
+      driverLocation: null,
+      driverId: null,
+      driverName: null,
+      driverPhone: null,
+      driverPhotoUrl: null,
+      driverSequentialId: null,
+      vehiclePlate: null,
+      arrivedAt: null,
+      startedAt: null,
+      tripStartedAt: null,
+      driverAcceptedAt: null,
+      driverAcceptedFinancialsReleased: false,
+      acceptedBidDriverId: null,
+      hasActiveBids: false,
+      biddingCompleted: false,
+      dropoffApprovalStatus: null,
+      dropoffArrivedAt: null,
+    };
+
     if (nextCount <= 3) {
       // Auto-reassign to next nearest driver — DO NOT cancel for the customer!
       await ref.update({
-        driver: null,
-        driverLocation: null,
-        driverId: null,
-        arrivedAt: null,
+        ...assignmentReset,
         reassignmentCount: nextCount,
         reassignmentHistory: history,
         attemptedDriverIds: admin.firestore.FieldValue.arrayUnion(callerId),
@@ -3744,10 +3783,7 @@ export const cancelTrip = guardedOnCall(async (request) => {
         reassignmentCount: nextCount,
         reassignmentHistory: history,
         attemptedDriverIds: admin.firestore.FieldValue.arrayUnion(callerId),
-        driver: null,
-        driverLocation: null,
-        driverId: null,
-        arrivedAt: null,
+        ...assignmentReset,
         pingDriverId: null,
         pingDriverIds: [],
         pingExpiresAt: null,

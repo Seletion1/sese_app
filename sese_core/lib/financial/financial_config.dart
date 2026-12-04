@@ -17,8 +17,20 @@ class FinancialConfig {
   /// Alias for non-financial credit terminology.
   double get minCreditUnitsToOnline => minWalletBalanceToOnline;
 
-  /// Minimum driver Sese Credits purchase amount. Default ₦1,000.00.
+  /// Minimum driver Sese Credits purchase amount. Default ₦1,300.00.
   final double minTopUpAmount;
+
+  /// Maximum driver Sese Credits purchase amount per top-up. Default ₦20,000.00.
+  final double maxTopUpAmount;
+
+  /// Maximum number of top-ups allowed per user/driver per calendar day. Default 3.
+  final int maxDailyTopUps;
+
+  /// Minimum spacing interval in minutes between consecutive top-ups. Default 60 (1 hour).
+  final int topUpCooldownMinutes;
+
+  /// Whether daily top-up count and cooldown spacing limits are enforced. Default true.
+  final bool enforceTopUpFrequencyLimits;
 
   /// Standard referrers (customers & drivers) commission. Default 0.01 (1%).
   final double userReferralCommissionRate;
@@ -40,7 +52,11 @@ class FinancialConfig {
 
   const FinancialConfig({
     this.minWalletBalanceToOnline = 1.0,
-    this.minTopUpAmount = 1000.0,
+    this.minTopUpAmount = 1300.0,
+    this.maxTopUpAmount = 20000.0,
+    this.maxDailyTopUps = 3,
+    this.topUpCooldownMinutes = 60,
+    this.enforceTopUpFrequencyLimits = true,
     this.userReferralCommissionRate = 0.01,
     this.agentReferralCommissionRate = 0.02,
     this.standardReferralDurationDays = 365,
@@ -55,11 +71,20 @@ class FinancialConfig {
         (map![k] is num) ? (map[k] as num).toDouble() : fb;
     int i(String k, int fb) =>
         (map![k] is num) ? (map[k] as num).toInt() : fb;
+    bool b(String k, bool fb) =>
+        (map![k] is bool) ? (map[k] as bool) : fb;
+    final minTopUp = d('minTopUpAmount', 1300.0).clamp(100.0, 1000000.0).toDouble();
+    final rawMaxTopUp = d('maxTopUpAmount', 20000.0);
+    final maxTopUp = rawMaxTopUp < minTopUp ? minTopUp : rawMaxTopUp;
     return FinancialConfig(
       minWalletBalanceToOnline: (map['minCreditUnitsToOnline'] is num)
           ? (map['minCreditUnitsToOnline'] as num).toDouble()
           : d('minWalletBalanceToOnline', 1.0),
-      minTopUpAmount: d('minTopUpAmount', 1000.0),
+      minTopUpAmount: minTopUp,
+      maxTopUpAmount: maxTopUp,
+      maxDailyTopUps: i('maxDailyTopUps', 3).clamp(0, 100),
+      topUpCooldownMinutes: i('topUpCooldownMinutes', 60).clamp(0, 1440),
+      enforceTopUpFrequencyLimits: b('enforceTopUpFrequencyLimits', true),
       userReferralCommissionRate: d('userReferralCommissionRate', 0.01),
       agentReferralCommissionRate: d('agentReferralCommissionRate', 0.02),
       standardReferralDurationDays: i('standardReferralDurationDays', 365),
@@ -73,6 +98,10 @@ class FinancialConfig {
         'minCreditUnitsToOnline': minWalletBalanceToOnline,
         'minWalletBalanceToOnline': minWalletBalanceToOnline,
         'minTopUpAmount': minTopUpAmount,
+        'maxTopUpAmount': maxTopUpAmount,
+        'maxDailyTopUps': maxDailyTopUps,
+        'topUpCooldownMinutes': topUpCooldownMinutes,
+        'enforceTopUpFrequencyLimits': enforceTopUpFrequencyLimits,
         'userReferralCommissionRate': userReferralCommissionRate,
         'agentReferralCommissionRate': agentReferralCommissionRate,
         'standardReferralDurationDays': standardReferralDurationDays,
@@ -85,15 +114,26 @@ class FinancialConfig {
   FinancialConfig copyWith({
     double? minWalletBalanceToOnline,
     double? minTopUpAmount,
+    double? maxTopUpAmount,
+    int? maxDailyTopUps,
+    int? topUpCooldownMinutes,
+    bool? enforceTopUpFrequencyLimits,
     double? userReferralCommissionRate,
     double? agentReferralCommissionRate,
     int? standardReferralDurationDays,
     int? agentReferralDurationDays,
+    double? minReferralCashOutNaira,
+    double? maxDailyReferralCashOutNaira,
   }) {
     return FinancialConfig(
       minWalletBalanceToOnline:
           minWalletBalanceToOnline ?? this.minWalletBalanceToOnline,
       minTopUpAmount: minTopUpAmount ?? this.minTopUpAmount,
+      maxTopUpAmount: maxTopUpAmount ?? this.maxTopUpAmount,
+      maxDailyTopUps: maxDailyTopUps ?? this.maxDailyTopUps,
+      topUpCooldownMinutes: topUpCooldownMinutes ?? this.topUpCooldownMinutes,
+      enforceTopUpFrequencyLimits:
+          enforceTopUpFrequencyLimits ?? this.enforceTopUpFrequencyLimits,
       userReferralCommissionRate:
           userReferralCommissionRate ?? this.userReferralCommissionRate,
       agentReferralCommissionRate:
@@ -102,6 +142,10 @@ class FinancialConfig {
           standardReferralDurationDays ?? this.standardReferralDurationDays,
       agentReferralDurationDays:
           agentReferralDurationDays ?? this.agentReferralDurationDays,
+      minReferralCashOutNaira:
+          minReferralCashOutNaira ?? this.minReferralCashOutNaira,
+      maxDailyReferralCashOutNaira:
+          maxDailyReferralCashOutNaira ?? this.maxDailyReferralCashOutNaira,
     );
   }
 }
@@ -131,7 +175,24 @@ class FinancialFieldMeta {
     FinancialFieldMeta(
       key: 'minTopUpAmount',
       label: 'Minimum Sese Credits Top-Up (₦)',
-      help: 'Minimum credit purchase amount on Paystack.',
+      help: 'Minimum credit purchase amount on Paystack / OPay.',
+    ),
+    FinancialFieldMeta(
+      key: 'maxTopUpAmount',
+      label: 'Maximum Sese Credits Top-Up (₦)',
+      help: 'Maximum credit purchase amount per top-up transaction (default ₦20,000).',
+    ),
+    FinancialFieldMeta(
+      key: 'maxDailyTopUps',
+      label: 'Max Daily Top-Ups',
+      help: 'Maximum number of successful top-ups allowed per user/driver per day (default 3).',
+      isInt: true,
+    ),
+    FinancialFieldMeta(
+      key: 'topUpCooldownMinutes',
+      label: 'Top-Up Cooldown Interval (mins)',
+      help: 'Minimum waiting interval in minutes between consecutive top-ups (default 60 = 1 hour).',
+      isInt: true,
     ),
     FinancialFieldMeta(
       key: 'userReferralCommissionRate',

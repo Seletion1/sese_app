@@ -352,11 +352,17 @@ class _FunctionsPaymentsBackend implements PaymentsBackend {
 /// money and credit movement happens server-side; the client only opens Paystack's
 /// hosted checkout and asks the backend to verify.
 class SeseService {
-  /// Minimum top-up in naira (mirrors the backend floor of ₦100).
-  static const double minTopUpNaira = 100.0;
+  /// Minimum direct trip payment in naira (mirrors backend floor of ₦100).
+  static const double minTripPaymentNaira = 100.0;
 
-  /// Maximum top-up in naira (mirrors the backend ceiling of ₦500,000).
-  static const double maxTopUpNaira = 500000.0;
+  /// Maximum direct trip payment in naira (mirrors backend ceiling of ₦500,000).
+  static const double maxTripPaymentNaira = 500000.0;
+
+  /// Default minimum top-up fallback (overridden live by `system_configs/financials`).
+  static const double minTopUpNaira = 1300.0;
+
+  /// Default maximum top-up fallback (overridden live by `system_configs/financials`).
+  static const double maxTopUpNaira = 20000.0;
 
   final FirebaseFirestore? _firestore;
   final PaymentsBackend? _backend;
@@ -520,13 +526,29 @@ class SeseService {
     String? tripId,
     String gateway = 'paystack',
   }) async {
-    if (amountNaira < minTopUpNaira) {
-      throw const PaymentException(
-          'amount-too-small', 'Minimum payment amount is ₦100.');
-    }
-    if (amountNaira > maxTopUpNaira) {
-      throw const PaymentException(
-          'amount-too-large', 'Maximum top-up is ₦500,000.');
+    if (purpose == 'trip_payment') {
+      if (amountNaira < minTripPaymentNaira) {
+        throw const PaymentException(
+            'amount-too-small', 'Minimum payment amount is ₦100.');
+      }
+      if (amountNaira > maxTripPaymentNaira) {
+        throw const PaymentException(
+            'amount-too-large', 'Maximum trip payment is ₦500,000.');
+      }
+    } else {
+      final finConfig = await const FinancialConfigService().getConfig();
+      if (amountNaira < finConfig.minTopUpAmount) {
+        throw PaymentException(
+          'amount-too-small',
+          'Minimum top-up is ${formatNaira(finConfig.minTopUpAmount)}.',
+        );
+      }
+      if (amountNaira > finConfig.maxTopUpAmount) {
+        throw PaymentException(
+          'amount-too-large',
+          'Maximum top-up is ${formatNaira(finConfig.maxTopUpAmount)} per transaction.',
+        );
+      }
     }
     final amountKobo = (amountNaira * 100).round();
     try {
@@ -773,6 +795,10 @@ class SeseService {
         // a message like "OPay error (XXXXX): some description". Show the
         // message directly so the driver/admin can act on it.
         return rawMsg.isNotEmpty ? rawMsg : 'This payment can no longer be completed.';
+      case 'resource-exhausted':
+        return rawMsg.isNotEmpty
+            ? rawMsg
+            : 'Top-up limit reached. Please try again later.';
       case 'permission-denied':
         return 'This payment belongs to a different account.';
       case 'internal':

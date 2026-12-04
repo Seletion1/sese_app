@@ -189,6 +189,10 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   // Financial System Parameters Controllers (/system_configs/financials)
   final _minWalletBalanceToOnlineCtrl = TextEditingController(text: '1.0');
   final _minTopUpAmountCtrl = TextEditingController(text: '1300');
+  final _maxTopUpAmountCtrl = TextEditingController(text: '20000');
+  final _maxDailyTopUpsCtrl = TextEditingController(text: '3');
+  final _topUpCooldownMinutesCtrl = TextEditingController(text: '60');
+  bool _enforceTopUpFrequencyLimits = true;
   final _userReferralCommissionRateCtrl = TextEditingController(text: '1.0');
   final _agentReferralCommissionRateCtrl = TextEditingController(text: '2.0');
   final _standardReferralDurationDaysCtrl = TextEditingController(text: '365');
@@ -211,7 +215,6 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _resendApiKeyCtrl = TextEditingController();
   final _exchangeRateApiKeyCtrl = TextEditingController();
   final _osmTileServerUrlCtrl = TextEditingController();
-  final _remoteMinTopUpCtrl = TextEditingController(text: '1000');
   final _maxCashTripAmountCtrl = TextEditingController(text: '50000');
   String _activeMapProvider = 'google';
   String _manualOverrideProvider = 'auto';
@@ -313,10 +316,15 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _dispatchAdminReferralDurationDaysCtrl.dispose();
     _minWalletBalanceToOnlineCtrl.dispose();
     _minTopUpAmountCtrl.dispose();
+    _maxTopUpAmountCtrl.dispose();
+    _maxDailyTopUpsCtrl.dispose();
+    _topUpCooldownMinutesCtrl.dispose();
     _userReferralCommissionRateCtrl.dispose();
     _agentReferralCommissionRateCtrl.dispose();
     _standardReferralDurationDaysCtrl.dispose();
     _agentReferralDurationDaysCtrl.dispose();
+    _minReferralCashOutCtrl.dispose();
+    _maxDailyReferralCashOutCtrl.dispose();
     _paystackPublicKeyCtrl.dispose();
     _paystackSecretKeyCtrl.dispose();
     _opayMerchantIdCtrl.dispose();
@@ -330,7 +338,6 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _resendApiKeyCtrl.dispose();
     _exchangeRateApiKeyCtrl.dispose();
     _osmTileServerUrlCtrl.dispose();
-    _remoteMinTopUpCtrl.dispose();
     _maxCashTripAmountCtrl.dispose();
     _driverBreakOption1Ctrl.dispose();
     _driverBreakOption2Ctrl.dispose();
@@ -474,7 +481,6 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       if (googleCapText != null) _googleQuotaCapCtrl.text = googleCapText;
       if (mapboxCapText != null) _mapboxQuotaCapCtrl.text = mapboxCapText;
       _osmTileServerUrlCtrl.text = remoteKeys.osmTileServerUrl.trim();
-      _remoteMinTopUpCtrl.text = remoteKeys.minimumWalletTopUp.toStringAsFixed(0);
       _maxCashTripAmountCtrl.text = remoteKeys.maxCashTripAmountNaira.toStringAsFixed(0);
       _appMaintenanceMode = remoteKeys.appMaintenanceMode;
       _splitPaymentMasterEnabled = remoteKeys.splitPaymentMasterEnabled;
@@ -521,6 +527,10 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           vehicleRec.motorcycleMinDistanceKm.toString();
       _minWalletBalanceToOnlineCtrl.text = finConfig.minWalletBalanceToOnline.toStringAsFixed(2);
       _minTopUpAmountCtrl.text = finConfig.minTopUpAmount.toStringAsFixed(0);
+      _maxTopUpAmountCtrl.text = finConfig.maxTopUpAmount.toStringAsFixed(0);
+      _maxDailyTopUpsCtrl.text = finConfig.maxDailyTopUps.toString();
+      _topUpCooldownMinutesCtrl.text = finConfig.topUpCooldownMinutes.toString();
+      _enforceTopUpFrequencyLimits = finConfig.enforceTopUpFrequencyLimits;
       _userReferralCommissionRateCtrl.text = (finConfig.userReferralCommissionRate * 100).toStringAsFixed(2);
       _agentReferralCommissionRateCtrl.text = (finConfig.agentReferralCommissionRate * 100).toStringAsFixed(2);
       _standardReferralDurationDaysCtrl.text = finConfig.standardReferralDurationDays.toString();
@@ -725,13 +735,30 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         ),
       );
 
-      // Save Financial System Parameters
+      // Save Financial System Parameters (/system_configs/financials — single source of truth)
+      final parsedMinTopUp =
+          (double.tryParse(_minTopUpAmountCtrl.text.trim()) ?? 1300.0)
+              .clamp(100.0, 1000000.0)
+              .toDouble();
+      final rawMaxTopUp =
+          double.tryParse(_maxTopUpAmountCtrl.text.trim()) ?? 20000.0;
+      final parsedMaxTopUp =
+          rawMaxTopUp < parsedMinTopUp ? parsedMinTopUp : rawMaxTopUp;
+      final parsedMaxDailyTopUps =
+          (int.tryParse(_maxDailyTopUpsCtrl.text.trim()) ?? 3).clamp(0, 100);
+      final parsedTopUpCooldownMinutes =
+          (int.tryParse(_topUpCooldownMinutesCtrl.text.trim()) ?? 60)
+              .clamp(0, 1440);
+
       await const FinancialConfigService().saveConfig(
         FinancialConfig(
           minWalletBalanceToOnline:
               double.tryParse(_minWalletBalanceToOnlineCtrl.text.trim()) ?? 1.0,
-          minTopUpAmount:
-              double.tryParse(_minTopUpAmountCtrl.text.trim()) ?? 1000.0,
+          minTopUpAmount: parsedMinTopUp,
+          maxTopUpAmount: parsedMaxTopUp,
+          maxDailyTopUps: parsedMaxDailyTopUps,
+          topUpCooldownMinutes: parsedTopUpCooldownMinutes,
+          enforceTopUpFrequencyLimits: _enforceTopUpFrequencyLimits,
           userReferralCommissionRate:
               (double.tryParse(_userReferralCommissionRateCtrl.text.trim()) ?? 1.0) / 100.0,
           agentReferralCommissionRate:
@@ -807,8 +834,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         osmTileServerUrl: _osmTileServerUrlCtrl.text.trim(),
         manualOverrideProvider:
             _manualOverrideProvider == 'auto' ? '' : _manualOverrideProvider,
-        minimumWalletTopUp:
-            double.tryParse(_remoteMinTopUpCtrl.text.trim()) ?? 1000.0,
+        // Mirror authoritative minTopUpAmount from /system_configs/financials
+        minimumWalletTopUp: parsedMinTopUp,
         appMaintenanceMode: _appMaintenanceMode,
         splitPaymentMasterEnabled: _splitPaymentMasterEnabled,
         forceDeliveryPinSystemWide: _forceDeliveryPinSystemWide,
@@ -1593,19 +1620,6 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                   ),
                 ),
                 _CappedField(
-                  preferredWidth: 200,
-                  child: TextFormField(
-                    controller: _remoteMinTopUpCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Minimum Sese Credits Top-Up',
-                      prefixText: '₦ ',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                _CappedField(
                   preferredWidth: 250,
                   child: SwitchListTile(
                     title: const Text('Maintenance Mode'),
@@ -1824,8 +1838,62 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Min Sese Credits Top-Up',
                       prefixText: '₦ ',
+                      helperText: 'Default: ₦1,300',
                       border: OutlineInputBorder(),
                     ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _maxTopUpAmountCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Max Sese Credits Top-Up',
+                      prefixText: '₦ ',
+                      helperText: 'Per top-up ceiling (default: ₦20,000)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _maxDailyTopUpsCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Max Daily Top-Ups',
+                      suffixText: 'per day',
+                      helperText: 'Max successful top-ups/day (default: 3)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _topUpCooldownMinutesCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Top-Up Cooldown Interval',
+                      suffixText: 'mins',
+                      helperText: 'Min gap between top-ups (default: 60)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 320,
+                  child: SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Enforce Daily & Cooldown Limits'),
+                    subtitle: const Text(
+                      'Require daily top-up cap and spacing interval between top-ups',
+                    ),
+                    value: _enforceTopUpFrequencyLimits,
+                    onChanged: (val) {
+                      setState(() => _enforceTopUpFrequencyLimits = val);
+                    },
                   ),
                 ),
                 _CappedField(

@@ -25,19 +25,245 @@ const PRICING: Record<string, { base: number; perKm: number; perMin: number }> =
   truck: { base: 1500, perKm: 400, perMin: 50 },
 };
 
-/** Top-up bounds. Minimum top-up is strictly ₦1,300.00 (130,000 kobo). */
+/** Default top-up bounds (overridden live by system_configs/financials). */
 export const MIN_TOPUP_KOBO = 130_000; // ₦1,300.00
-export const MAX_TOPUP_KOBO = 50_000_000; // ₦500,000.00
+export const MAX_TOPUP_KOBO = 2_000_000; // ₦20,000.00
+export const DEFAULT_MAX_DAILY_TOPUPS = 3;
+export const DEFAULT_TOPUP_COOLDOWN_MINUTES = 60;
 
-/** Driver online minimum balance rule: Drivers can toggle ONLINE at any balance.
- * If mainWalletBalance < ₦1.00, a warning is shown and backend holds trip dispatches. */
+/** Driver online minimum balance rule (overridden live by system_configs/financials). */
 export const MIN_WALLET_TO_ONLINE = 1.0; // ₦1.00
 
-function naira(kobo: number): string {
-  return `₦${(kobo / 100).toLocaleString("en-NG", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+export interface LiveHubPolicySnapshot {
+  minTopUpAmount: number;
+  maxTopUpAmount: number;
+  maxDailyTopUps: number;
+  topUpCooldownMinutes: number;
+  enforceTopUpFrequencyLimits: boolean;
+  minWalletBalanceToOnline: number;
+  platformBaseCommissionRate: number; // percent, e.g. 20
+  userReferralCommissionRate: number; // fraction, e.g. 0.01
+  agentReferralCommissionRate: number; // fraction, e.g. 0.02
+  standardReferralDurationDays: number;
+  agentReferralDurationDays: number;
+  minReferralCashOutNaira: number;
+  maxDailyReferralCashOutNaira: number;
+  enablePaystack: boolean;
+  enableOpay: boolean;
+}
+
+const DEFAULT_HUB_POLICY: LiveHubPolicySnapshot = {
+  minTopUpAmount: 1300,
+  maxTopUpAmount: 20000,
+  maxDailyTopUps: DEFAULT_MAX_DAILY_TOPUPS,
+  topUpCooldownMinutes: DEFAULT_TOPUP_COOLDOWN_MINUTES,
+  enforceTopUpFrequencyLimits: true,
+  minWalletBalanceToOnline: MIN_WALLET_TO_ONLINE,
+  platformBaseCommissionRate: 20,
+  userReferralCommissionRate: 0.01,
+  agentReferralCommissionRate: 0.02,
+  standardReferralDurationDays: 365,
+  agentReferralDurationDays: 547,
+  minReferralCashOutNaira: 5000,
+  maxDailyReferralCashOutNaira: 20000,
+  enablePaystack: true,
+  enableOpay: true,
+};
+
+let cachedHubPolicy: { value: LiveHubPolicySnapshot; fetchedAt: number } | null = null;
+const HUB_POLICY_CACHE_TTL_MS = 30_000;
+
+export async function loadLiveHubPolicySnapshot(
+  bypassCache = false
+): Promise<LiveHubPolicySnapshot> {
+  if (admin.apps.length === 0) return DEFAULT_HUB_POLICY;
+  if (
+    !bypassCache &&
+    cachedHubPolicy &&
+    Date.now() - cachedHubPolicy.fetchedAt < HUB_POLICY_CACHE_TTL_MS
+  ) {
+    return cachedHubPolicy.value;
+  }
+
+  try {
+    const [finSnap, refSnap, keysSnap] = await Promise.all([
+      db().collection("system_configs").doc("financials").get().catch(() => null),
+      db().collection("system_config").doc("referral_settings").get().catch(() => null),
+      db().collection("system_config").doc("remote_keys").get().catch(() => null),
+    ]);
+
+    const fin = (finSnap?.exists ? finSnap.data() : {}) as Record<string, unknown>;
+    const ref = (refSnap?.exists ? refSnap.data() : {}) as Record<string, unknown>;
+    const keys = (keysSnap?.exists ? keysSnap.data() : {}) as Record<string, unknown>;
+
+    const num = (src: Record<string, unknown>, k: string, fb: number): number =>
+      typeof src[k] === "number" && Number.isFinite(src[k] as number)
+        ? (src[k] as number)
+        : fb;
+    const bool = (src: Record<string, unknown>, k: string, fb: boolean): boolean =>
+      typeof src[k] === "boolean" ? (src[k] as boolean) : fb;
+
+    const minTopUpAmount = Math.max(
+      100,
+      num(fin, "minTopUpAmount", DEFAULT_HUB_POLICY.minTopUpAmount)
+    );
+    const rawMaxTopUp = num(
+      fin,
+      "maxTopUpAmount",
+      DEFAULT_HUB_POLICY.maxTopUpAmount
+    );
+    const maxTopUpAmount =
+      rawMaxTopUp < minTopUpAmount ? minTopUpAmount : rawMaxTopUp;
+
+    const value: LiveHubPolicySnapshot = {
+      minTopUpAmount,
+      maxTopUpAmount,
+      maxDailyTopUps: Math.max(
+        0,
+        Math.floor(num(fin, "maxDailyTopUps", DEFAULT_HUB_POLICY.maxDailyTopUps))
+      ),
+      topUpCooldownMinutes: Math.max(
+        0,
+        Math.floor(
+          num(
+            fin,
+            "topUpCooldownMinutes",
+            DEFAULT_HUB_POLICY.topUpCooldownMinutes
+          )
+        )
+      ),
+      enforceTopUpFrequencyLimits: bool(
+        fin,
+        "enforceTopUpFrequencyLimits",
+        DEFAULT_HUB_POLICY.enforceTopUpFrequencyLimits
+      ),
+      minWalletBalanceToOnline:
+        typeof fin["minCreditUnitsToOnline"] === "number"
+          ? (fin["minCreditUnitsToOnline"] as number)
+          : num(
+              fin,
+              "minWalletBalanceToOnline",
+              DEFAULT_HUB_POLICY.minWalletBalanceToOnline
+            ),
+      platformBaseCommissionRate: num(
+        ref,
+        "platformBaseCommissionRate",
+        DEFAULT_HUB_POLICY.platformBaseCommissionRate
+      ),
+      userReferralCommissionRate: num(
+        fin,
+        "userReferralCommissionRate",
+        DEFAULT_HUB_POLICY.userReferralCommissionRate
+      ),
+      agentReferralCommissionRate: num(
+        fin,
+        "agentReferralCommissionRate",
+        DEFAULT_HUB_POLICY.agentReferralCommissionRate
+      ),
+      standardReferralDurationDays: Math.floor(
+        num(
+          fin,
+          "standardReferralDurationDays",
+          DEFAULT_HUB_POLICY.standardReferralDurationDays
+        )
+      ),
+      agentReferralDurationDays: Math.floor(
+        num(
+          fin,
+          "agentReferralDurationDays",
+          DEFAULT_HUB_POLICY.agentReferralDurationDays
+        )
+      ),
+      minReferralCashOutNaira: num(
+        fin,
+        "minReferralCashOutNaira",
+        DEFAULT_HUB_POLICY.minReferralCashOutNaira
+      ),
+      maxDailyReferralCashOutNaira: num(
+        fin,
+        "maxDailyReferralCashOutNaira",
+        DEFAULT_HUB_POLICY.maxDailyReferralCashOutNaira
+      ),
+      enablePaystack: bool(keys, "enablePaystack", true),
+      enableOpay: bool(keys, "enableOpay", true),
+    };
+
+    cachedHubPolicy = { value, fetchedAt: Date.now() };
+    return value;
+  } catch (e) {
+    console.warn(`[supportBrain] Failed to read live Hub config: ${e}`);
+    return DEFAULT_HUB_POLICY;
+  }
+}
+
+function formatCooldownPhrase(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hrs = minutes / 60;
+    return hrs === 1
+      ? `1 hour (${minutes} minutes)`
+      : `${hrs} hours (${minutes} minutes)`;
+  }
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+function formatEnabledGateways(p: LiveHubPolicySnapshot): string {
+  if (p.enablePaystack && p.enableOpay) return "Paystack or OPay Checkout";
+  if (p.enablePaystack) return "Paystack";
+  if (p.enableOpay) return "OPay Checkout";
+  return "the active online payment gateway";
+}
+
+function formatTopUpRulesBullets(p: LiveHubPolicySnapshot): string {
+  const lines: string[] = [
+    `• Minimum top-up: ${nairaFloat(p.minTopUpAmount)}`,
+    `• Maximum top-up: ${nairaFloat(p.maxTopUpAmount)} per transaction`,
+  ];
+  if (p.enforceTopUpFrequencyLimits) {
+    if (p.maxDailyTopUps > 0) {
+      lines.push(
+        `• Daily limit: Maximum of ${p.maxDailyTopUps} top-up${p.maxDailyTopUps === 1 ? "" : "s"} per day`
+      );
+    }
+    if (p.topUpCooldownMinutes > 0) {
+      lines.push(
+        `• Interval between top-ups: At least ${formatCooldownPhrase(p.topUpCooldownMinutes)} between consecutive top-ups`
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Builds a live, authoritative system-context block for the optional Gemini
+ * fallback model in `supportBot.ts`, grounded directly in `sese_hub` configs.
+ */
+export async function buildLivePolicyGroundingPrompt(
+  userRole: "customer" | "driver"
+): Promise<string> {
+  const p = await loadLiveHubPolicySnapshot();
+  const gateways = formatEnabledGateways(p);
+  const userRefPct = (p.userReferralCommissionRate * 100).toFixed(
+    Number.isInteger(p.userReferralCommissionRate * 100) ? 0 : 2
+  );
+  const agentRefPct = (p.agentReferralCommissionRate * 100).toFixed(
+    Number.isInteger(p.agentReferralCommissionRate * 100) ? 0 : 2
+  );
+  return (
+    `[LIVE SESE HUB PLATFORM RULES — AUTHORITATIVE SOURCE OF TRUTH]\n` +
+    `Active User Role: ${userRole}\n` +
+    `- Customer Payments: SESE does NOT operate a stored-value customer wallet or customer deposit system. Customers pay directly per trip via Cash or ${gateways} at checkout.\n` +
+    `- Driver Sese Credits Top-Up:\n` +
+    `  * Available via Driver Menu → Sese Credits → "Top Up Sese Credits" using ${gateways}.\n` +
+    `  * Minimum top-up amount: ${nairaFloat(p.minTopUpAmount)}\n` +
+    `  * Maximum top-up amount: ${nairaFloat(p.maxTopUpAmount)} per top-up\n` +
+    (p.enforceTopUpFrequencyLimits
+      ? `  * Daily top-up frequency cap: Maximum ${p.maxDailyTopUps} top-ups per day\n` +
+        `  * Cooldown interval: Minimum ${formatCooldownPhrase(p.topUpCooldownMinutes)} between consecutive top-ups\n`
+      : `  * Daily frequency / cooldown limits: Currently disabled by admin\n`) +
+    `  * Driver Sese Credits are strictly non-withdrawable platform service credits used to settle dispatch commissions.\n` +
+    `- Driver Online Rule: Minimum Sese Credits balance to receive dispatches is ${nairaFloat(p.minWalletBalanceToOnline)}; standard platform commission is ${p.platformBaseCommissionRate}% on completed trips.\n` +
+    `- Referral Program: Standard users earn ${userRefPct}% for ${p.standardReferralDurationDays} days; agents/staff earn ${agentRefPct}% for ${p.agentReferralDurationDays} days. Min cash-out is ${nairaFloat(p.minReferralCashOutNaira)}; max daily cash-out is ${nairaFloat(p.maxDailyReferralCashOutNaira)}.`
+  );
 }
 
 function nairaFloat(amount: number): string {
@@ -495,26 +721,46 @@ interface Article {
   triggers: string[];
   answer: string;
   standalone?: boolean;
-  dynamicAnswer?: () => Promise<string>;
+  dynamicAnswer?: (ctx: BrainContext) => Promise<string>;
 }
 
 const ARTICLES: Article[] = [
   {
     topic: "topup",
     triggers: [
-      "top up", "topup", "credit account", "credit my account", "fund account",
-      "fund wallet", "add credits", "credits topup", "sese credits topup",
-      "minimum topup", "how do i credit", "how to credit", "how do i fund",
+      "top up", "topup", "credit account", "credit my account", "credit my wallet",
+      "fund account", "fund wallet", "add credits", "credits topup", "sese credits topup",
+      "minimum topup", "maximum topup", "max topup", "topup limit", "top up limit",
+      "daily topup", "daily top up", "topup cooldown", "top up cooldown",
+      "how many times can i top up", "how do i credit", "how to credit", "how do i fund",
       "how to fund", "recharge wallet", "paystack topup", "opay topup", "buy credits",
     ],
-    answer:
-      `To top up your Driver Sese Credits:\n\n` +
-      `1. Open Sese Credits from the driver menu and tap "Top Up Sese Credits".\n` +
-      `2. Select your gateway (Paystack or OPay Checkout).\n` +
-      `3. Enter the amount (Minimum top-up is ${naira(MIN_TOPUP_KOBO)}, maximum is ${naira(MAX_TOPUP_KOBO)}).\n` +
-      `4. Pay securely via Paystack or OPay.\n\n` +
-      `Your dispatch credits balance is updated immediately upon payment confirmation.\n\n` +
-      `Note: Driver Sese Credits are strictly non-withdrawable platform service credits used to settle dispatch commissions.`,
+    answer: "",
+    dynamicAnswer: async (ctx: BrainContext) => {
+      const p = await loadLiveHubPolicySnapshot();
+      const gateways = formatEnabledGateways(p);
+      const limitsBlock = formatTopUpRulesBullets(p);
+      const driverSteps =
+        `To top up your Driver Sese Credits:\n\n` +
+        `1. Open Sese Credits from the driver menu and tap "Top Up Sese Credits".\n` +
+        `2. Select your gateway (${gateways}).\n` +
+        `3. Enter an amount between ${nairaFloat(p.minTopUpAmount)} and ${nairaFloat(p.maxTopUpAmount)}.\n` +
+        `4. Complete payment securely via ${gateways}.\n\n` +
+        `Active Top-Up Limits:\n` +
+        `${limitsBlock}\n\n` +
+        `Your dispatch credits balance is updated immediately upon payment confirmation.\n\n` +
+        `Note: Driver Sese Credits are strictly non-withdrawable platform service credits used to settle dispatch commissions.`;
+
+      if (ctx.userRole === "customer") {
+        return (
+          `Customer Payments vs. Driver Sese Credits:\n\n` +
+          `• Customer Mode: SESE does not use a stored-value customer wallet — customers pay directly per ride or delivery using Cash or ${gateways} at checkout.\n` +
+          `• Driver Mode (Sese Credits): If you also drive on SESE and want to top up your dispatch credits, switch to Driver Mode and follow these steps:\n\n` +
+          driverSteps
+        );
+      }
+      return driverSteps;
+    },
   },
   {
     topic: "customer_payment_rules",
@@ -523,11 +769,17 @@ const ARTICLES: Article[] = [
       "pay for delivery", "customer wallet", "customer deposit", "do customers have wallet",
       "paystack card", "opay card", "how does customer pay",
     ],
-    answer:
-      `Customer Trip Payment Rules:\n\n` +
-      `• Direct Trip Payments: Customer trips are paid directly per booking via Cash or Paystack/OPay online card payment at checkout.\n` +
-      `• No Customer Stored Wallet: SESE does not operate a stored-value customer wallet or customer deposit system.\n` +
-      `• PCI-DSS Gateway Security: Online card payments are processed directly through licensed PCI-DSS Level 1 payment gateways (Paystack/OPay). SESE never stores raw card details.`,
+    answer: "",
+    dynamicAnswer: async () => {
+      const p = await loadLiveHubPolicySnapshot();
+      const gateways = formatEnabledGateways(p);
+      return (
+        `Customer Trip Payment Rules:\n\n` +
+        `• Direct Trip Payments: Customer trips are paid directly per booking via Cash or ${gateways} online payment at checkout.\n` +
+        `• No Customer Stored Wallet: SESE does not operate a stored-value customer wallet or customer deposit system.\n` +
+        `• PCI-DSS Gateway Security: Online payments are processed directly through licensed PCI-DSS Level 1 payment gateways (${gateways}). SESE never stores raw card details.`
+      );
+    },
   },
   {
     topic: "cancellation_policy",
@@ -548,12 +800,17 @@ const ARTICLES: Article[] = [
       "hold dispatch", "dispatch hold", "why am i not getting trips", "driver balance requirement",
       "commission rate", "platform commission",
     ],
-    answer:
-      `Driver Online Status & Sese Credits Rules:\n\n` +
-      `• Toggle Status: You can toggle your status to ONLINE at any credit balance.\n` +
-      `• Minimum Dispatch Credits: If your Sese Credits fall below ₦1.00, a warning is displayed and trip dispatches are held.\n` +
-      `• Commission Rate: Standard platform commission is 20% on completed trips, settled via Sese Credits.\n` +
-      `• Top Up: To receive new trip offers immediately, top up your Sese Credits.`,
+    answer: "",
+    dynamicAnswer: async () => {
+      const p = await loadLiveHubPolicySnapshot();
+      return (
+        `Driver Online Status & Sese Credits Rules:\n\n` +
+        `• Toggle Status: You can toggle your status to ONLINE at any credit balance.\n` +
+        `• Minimum Dispatch Credits: If your Sese Credits fall below ${nairaFloat(p.minWalletBalanceToOnline)}, a warning is displayed and trip dispatches are held.\n` +
+        `• Commission Rate: Standard platform commission is ${p.platformBaseCommissionRate}% on completed trips, settled via Sese Credits.\n` +
+        `• Top Up: To receive new trip offers immediately, top up your Sese Credits (${nairaFloat(p.minTopUpAmount)} – ${nairaFloat(p.maxTopUpAmount)} per top-up).`
+      );
+    },
   },
   {
     topic: "sese_coin_rules",
@@ -627,11 +884,23 @@ const ARTICLES: Article[] = [
       "referral code", "referral reward", "referral bonus", "invite friend",
       "how referral works", "1% referral", "residual revenue",
     ],
-    answer:
-      `SESE Referral Program Rules:\n\n` +
-      `• Unified Code: You share a single referral code (e.g. MB4321) across customer and driver modes.\n` +
-      `• Residual Revenue: Referrers earn 1% residual revenue from completed base fares.\n` +
-      `• Active Windows: Standard users enjoy a 365-day active referral window (548 days for elevated staff).`,
+    answer: "",
+    dynamicAnswer: async () => {
+      const p = await loadLiveHubPolicySnapshot();
+      const userPct = (p.userReferralCommissionRate * 100).toFixed(
+        Number.isInteger(p.userReferralCommissionRate * 100) ? 0 : 2
+      );
+      const agentPct = (p.agentReferralCommissionRate * 100).toFixed(
+        Number.isInteger(p.agentReferralCommissionRate * 100) ? 0 : 2
+      );
+      return (
+        `SESE Referral Program Rules:\n\n` +
+        `• Unified Code: You share a single referral code (e.g. MB4321) across customer and driver modes.\n` +
+        `• Residual Revenue: Standard referrers earn ${userPct}% residual revenue from completed base fares (${agentPct}% for approved agents/staff).\n` +
+        `• Active Windows: Standard users enjoy a ${p.standardReferralDurationDays}-day active referral window (${p.agentReferralDurationDays} days for agents/staff).\n` +
+        `• Referral Cash-Out Thresholds: Minimum ${nairaFloat(p.minReferralCashOutNaira)}, maximum ${nairaFloat(p.maxDailyReferralCashOutNaira)} per day.`
+      );
+    },
   },
   {
     topic: "calling_and_chat",
@@ -670,11 +939,18 @@ const ARTICLES: Article[] = [
       "withdraw", "withdrawal", "cash out", "cashout", "payout", "payout desk",
       "external bank payout", "bank transfer payout", "sese credits",
     ],
-    answer:
-      `Payment & Sese Credits Policy:\n\n` +
-      `• Direct Trip Payments: Customer trips are paid directly per order via Cash or Paystack/OPay card/online payment. SESE does not operate a stored-value customer wallet or bank withdrawal system.\n` +
-      `• Sese Credits: Driver service credits are non-withdrawable platform credits strictly used to settle dispatch commissions. Drivers can top up their Sese Credits balance via Paystack or OPay whenever needed.\n` +
-      `• Zero Cash-Out: Sese Credits cannot be withdrawn, transferred, or cashed out.`,
+    answer: "",
+    dynamicAnswer: async () => {
+      const p = await loadLiveHubPolicySnapshot();
+      const gateways = formatEnabledGateways(p);
+      return (
+        `Payment & Sese Credits Policy:\n\n` +
+        `• Direct Trip Payments: Customer trips are paid directly per order via Cash or ${gateways} online payment. SESE does not operate a stored-value customer wallet or bank withdrawal system.\n` +
+        `• Sese Credits: Driver service credits are non-withdrawable platform credits strictly used to settle dispatch commissions. Drivers can top up via ${gateways}.\n` +
+        `• Active Top-Up Rules:\n${formatTopUpRulesBullets(p)}\n` +
+        `• Zero Cash-Out: Sese Credits cannot be withdrawn, transferred, or cashed out.`
+      );
+    },
   },
   {
     topic: "fare",
@@ -776,12 +1052,17 @@ const ARTICLES: Article[] = [
       "no orders", "floating bubble", "overlay permission", "gps not working", "location permission",
       "expired document", "renew document", "document renewal",
     ],
-    answer:
-      `Driver Online & Dispatch Checklist:\n\n` +
-      `1. Verification: Make sure your Driver Profile AND at least one Vehicle are Approved, and no documents (Driver's License, Vehicle License, Insurance, Inspection) are expired — renew expired docs under Profile → Document Compliance.\n` +
-      `2. Sese Credits: Ensure your Sese Credits balance is at least ₦1.00.\n` +
-      `3. Permissions: Enable Location (Allow all the time / While in use), Notifications, and Display Over Other Apps (for the floating bubble & incoming order alerts).\n` +
-      `If all 3 look good and you still can't go online, reply 'Agent' and we'll inspect your account live.`,
+    answer: "",
+    dynamicAnswer: async () => {
+      const p = await loadLiveHubPolicySnapshot();
+      return (
+        `Driver Online & Dispatch Checklist:\n\n` +
+        `1. Verification: Make sure your Driver Profile AND at least one Vehicle are Approved, and no documents (Driver's License, Vehicle License, Insurance, Inspection) are expired — renew expired docs under Profile → Document Compliance.\n` +
+        `2. Sese Credits: Ensure your Sese Credits balance is at least ${nairaFloat(p.minWalletBalanceToOnline)}.\n` +
+        `3. Permissions: Enable Location (Allow all the time / While in use), Notifications, and Display Over Other Apps (for the floating bubble & incoming order alerts).\n` +
+        `If all 3 look good and you still can't go online, reply 'Agent' and we'll inspect your account live.`
+      );
+    },
   },
   {
     topic: "login_and_account",
@@ -1087,7 +1368,9 @@ export async function respondTo(
   // 5. Policy Knowledge Base Match
   const article = bestArticle(norm);
   if (article) {
-    const reply = article.dynamicAnswer ? await article.dynamicAnswer() : article.answer;
+    const reply = article.dynamicAnswer
+      ? await article.dynamicAnswer(ctx)
+      : article.answer;
     return { kind: "reply", topic: article.topic, intent, reply };
   }
 
