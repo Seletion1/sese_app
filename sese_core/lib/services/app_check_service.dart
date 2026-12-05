@@ -45,12 +45,12 @@ abstract final class AppCheckService {
       if (kIsWeb) {
         if (webSiteKey.isEmpty) {
           debugPrint(
-            '[$appId] Web App Check skipped: RECAPTCHA_V3_SITE_KEY is not configured.',
+            '[$appId] Web App Check skipped: RECAPTCHA_ENTERPRISE_SITE_KEY is not configured.',
           );
           return;
         }
         await FirebaseAppCheck.instance.activate(
-          providerWeb: ReCaptchaV3Provider(webSiteKey),
+          providerWeb: ReCaptchaEnterpriseProvider(webSiteKey),
         );
       } else {
         await FirebaseAppCheck.instance.activate(
