@@ -8,6 +8,7 @@ import '../../staff/services/hub_access_service.dart';
 import '../../settings/map_api_key_config_screen.dart';
 import '../../settings/calling_config_screen.dart';
 import 'email_documents_config_screen.dart';
+import 'referral_payouts_screen.dart';
 
 class GlobalConfigScreen extends StatefulWidget {
   final SystemConfigService configService;
@@ -3133,6 +3134,58 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                 ),
               ),
             ),
+            if (widget.isOwner == true || widget.staffRole == UserRole.admin) ...[
+              const SizedBox(height: 16),
+              Card(
+                elevation: 2,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.account_balance_outlined,
+                              color: AppColors.seseGold),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Referral Withdrawals & Payouts (Super Admin)',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Review pending referral withdrawals, execute automated Paystack payouts, manage the ₦5,000 minimum threshold, and configure the locked payment secret key.',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        key: const Key('open_referral_payouts_btn'),
+                        icon: const Icon(Icons.payments_outlined),
+                        label: const Text('Manage Referral Withdrawals & Limits'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.seseGold,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const ReferralPayoutsScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

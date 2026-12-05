@@ -38,6 +38,7 @@ dev_dependencies:
 
 dependency_overrides:
   record_platform_interface: 1.2.0
+  record_web: 1.1.7
 
 flutter:
   uses-material-design: true

@@ -116,7 +116,15 @@ export { onSupportMessageCreated, onAgentReplied, hubClaimSupportChat } from "./
 
 export { deleteAccount } from "./deleteAccount";
 
-export { requestReferralCashOut } from "./referralCashOut";
+export {
+  requestReferralCashOut,
+  requestReferralWithdrawal,
+  resolveBankAccountName,
+  approveReferralWithdrawal,
+  rejectReferralWithdrawal,
+  savePaymentSecretConfig,
+  getPaymentSecretStatus,
+} from "./referralCashOut";
 
 // Granular targeted push broadcast engine (admin console + inbox).
 export { sendTargetedBroadcast } from "./broadcast";

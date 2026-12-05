@@ -1724,6 +1724,18 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // ===== REFERRAL WITHDRAWAL REQUESTS (server-managed via Admin SDK only) =====
+    // Written exclusively by Cloud Functions Admin SDK (`requestReferralWithdrawal`,
+    // `approveReferralWithdrawal`, `rejectReferralWithdrawal`) so clients can never
+    // forge approvals, alter amounts, or bypass server-side balance locks.
+    // Users may read only their own withdrawal requests; Super Admins and Primary
+    // Hub Owners may read all requests for payout review.
+    match /withdrawal_requests/{requestId} {
+      allow read: if isSuperAdmin() || isPrimaryHubOwner() ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
     // ===== SYSTEM CONFIGURATION =====
     // `system_config`: public configuration docs (payment gateways, delivery modes,
     // referral settings, dispatch settings, KYC rules) and the insurance *tier*

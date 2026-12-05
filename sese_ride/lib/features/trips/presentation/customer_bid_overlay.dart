@@ -181,8 +181,9 @@ class _CustomerBidOverlayState extends State<CustomerBidOverlay> {
     // Deterministic sort: soonest-expiring first (null last), then lowest fare,
     // then bidId tie-breaker so rapid concurrent bids never jump or flicker.
     _pendingBids.sort((a, b) {
-      final aMs = a.bid.expiresAt?.millisecondsSinceEpoch ?? 0x7FFFFFFFFFFFFFFF;
-      final bMs = b.bid.expiresAt?.millisecondsSinceEpoch ?? 0x7FFFFFFFFFFFFFFF;
+      // JS-safe max integer (Number.MAX_SAFE_INTEGER = 2^53 - 1) for Web + Mobile parity
+      final aMs = a.bid.expiresAt?.millisecondsSinceEpoch ?? 9007199254740991;
+      final bMs = b.bid.expiresAt?.millisecondsSinceEpoch ?? 9007199254740991;
       final expCmp = aMs.compareTo(bMs);
       if (expCmp != 0) return expCmp;
       final fareCmp = a.bid.offeredFare.compareTo(b.bid.offeredFare);

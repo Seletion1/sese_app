@@ -740,13 +740,13 @@
       color: var(--seseGold);
     }
 
-    /* ── SESE App Launcher Box (Ecosystem Hub) ────────────────────────────── */
+    /* ── SESE App Launcher Box (Play Store-Style Compact Hub) ─────────────── */
     .app-launcher-box {
       background: var(--darkCard);
       border: 1px solid var(--seseGoldBorder);
       border-radius: var(--radiusLg);
-      padding: 36px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16);
+      padding: 20px 22px;
+      box-shadow: 0 20px 52px rgba(0, 0, 0, 0.12);
       position: relative;
       overflow: hidden;
     }
@@ -756,9 +756,9 @@
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 12px;
-      padding-bottom: 24px;
-      margin-bottom: 28px;
+      gap: 8px;
+      padding-bottom: 14px;
+      margin-bottom: 12px;
       border-bottom: 1px solid var(--cardBorder);
     }
 
@@ -766,7 +766,7 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      font-size: 1.05rem;
+      font-size: 1rem;
       font-weight: 800;
       color: var(--textHeader);
     }
@@ -785,53 +785,140 @@
     }
 
     .app-launcher-bar-note {
-      font-size: 0.82rem;
+      font-size: 0.78rem;
       color: var(--textMuted);
       font-weight: 600;
     }
 
-    .app-grid {
+    .app-list {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 20px;
+      grid-template-columns: 1fr;
+      gap: 8px;
     }
 
-    .app-tile {
+    @media (min-width: 900px) {
+      .app-list {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+      }
+    }
+
+    .app-row {
       background: var(--darkSurface);
       border: 1px solid var(--cardBorder);
-      border-radius: var(--radiusMd);
-      padding: 24px;
+      border-radius: 14px;
+      padding: 12px 14px;
       display: flex;
-      flex-direction: column;
-      gap: 14px;
+      align-items: center;
+      gap: 12px;
       transition: transform var(--transitionFast), border-color var(--transitionFast), box-shadow var(--transitionFast);
     }
 
-    .app-tile:hover {
-      transform: translateY(-4px);
+    .app-row:hover {
+      transform: translateY(-2px);
       border-color: var(--seseGoldBorder);
-      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.14);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.1);
     }
 
-    .app-tile-top {
+    .app-row-body {
+      flex: 1;
+      min-width: 0;
       display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .app-row-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .app-row-head h3 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 800;
+      color: var(--textHeader);
+      line-height: 1.2;
+    }
+
+    .app-row-desc {
+      margin: 0;
+      font-size: 0.78rem;
+      line-height: 1.35;
+      color: var(--textMuted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .app-row-meta {
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--seseGold);
+    }
+
+    .app-row-action {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 800;
+      text-decoration: none;
+      border: 1px solid transparent;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+
+    .app-row-action--live {
+      background: linear-gradient(135deg, #FFC107 0%, #F59E0B 100%);
+      color: #111827;
+      box-shadow: 0 4px 12px var(--seseGoldGlow);
+    }
+
+    .app-row-action--live:hover {
+      filter: brightness(1.04);
+      transform: translateY(-1px);
+    }
+
+    .app-row-action--ops {
+      background: #18181B;
+      color: #FFC107;
+      border-color: var(--seseGoldBorder);
+    }
+
+    .app-row-action--ops:hover {
+      background: #27272A;
+    }
+
+    .app-row-action--soon {
+      background: transparent;
+      color: var(--textMuted);
+      border-color: var(--cardBorder);
+      font-weight: 700;
     }
 
     .app-icon {
-      width: 54px;
-      height: 54px;
-      border-radius: 14px;
+      width: 50px;
+      height: 50px;
+      border-radius: 13px;
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: 900;
-      font-size: 1.25rem;
+      font-size: 1.1rem;
       color: #121212;
       background: linear-gradient(135deg, #FFC107 0%, #FF9800 100%);
-      box-shadow: 0 8px 20px var(--seseGoldGlow);
+      box-shadow: 0 6px 14px var(--seseGoldGlow);
       flex-shrink: 0;
     }
 
@@ -1250,77 +1337,76 @@
             </div>
           </div>
 
-          <div class="app-grid">
-            <!-- 1. SeseRide (Live) -->
-            <article class="app-tile">
-              <div class="app-tile-top">
-                <div class="app-icon" aria-hidden="true">SR</div>
-                <span class="app-badge">Live on Web</span>
+          <div class="app-list">
+            <!-- 1. SeseRide (Live on Web) -->
+            <article class="app-row">
+              <div class="app-icon" aria-hidden="true">SR</div>
+              <div class="app-row-body">
+                <div class="app-row-head">
+                  <h3>SeseRide</h3>
+                  <span class="app-badge">Live on Web</span>
+                </div>
+                <p class="app-row-desc">
+                  Book rides, send &amp; receive packages, track live trips, and manage referral payouts on web.
+                </p>
+                <div class="app-row-meta">Mobility &amp; Delivery</div>
               </div>
-              <div>
-                <div class="app-tile-cat">Mobility &amp; Delivery</div>
-                <h3>SeseRide</h3>
-              </div>
-              <p>
-                Book rides, send &amp; receive packages, track live trips, and manage driver dispatch directly from the web.
-              </p>
-              <a href="/apps/seseride/" class="app-open-btn app-open-btn--live">
-                <span>Open SeseRide</span>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+              <a href="/apps/seseride/" class="app-row-action app-row-action--live">
+                <span>Open</span>
               </a>
             </article>
 
-            <!-- 2. SesePlay -->
-            <article class="app-tile">
-              <div class="app-tile-top">
-                <div class="app-icon app-icon--play" aria-hidden="true">SP</div>
-                <span class="app-badge app-badge--soon">Rolling Out</span>
+            <!-- 2. SeseHub (Live Internal Ops Web Portal) -->
+            <article class="app-row">
+              <div class="app-icon app-icon--hub" aria-hidden="true">SH</div>
+              <div class="app-row-body">
+                <div class="app-row-head">
+                  <h3>SeseHub</h3>
+                  <span class="app-badge app-badge--soon">Internal Ops</span>
+                </div>
+                <p class="app-row-desc">
+                  Operations desk for fleet verification, support resolution, dynamic config, and payouts.
+                </p>
+                <div class="app-row-meta">Operations &amp; Admin</div>
               </div>
-              <div>
-                <div class="app-tile-cat">Media &amp; Entertainment</div>
-                <h3>SesePlay</h3>
+              <a href="/apps/sesehub/" class="app-row-action app-row-action--ops">
+                <span>Launch</span>
+              </a>
+            </article>
+
+            <!-- 3. SesePlay -->
+            <article class="app-row">
+              <div class="app-icon app-icon--play" aria-hidden="true">SP</div>
+              <div class="app-row-body">
+                <div class="app-row-head">
+                  <h3>SesePlay</h3>
+                  <span class="app-badge app-badge--soon">Rolling Out</span>
+                </div>
+                <p class="app-row-desc">
+                  Stream audio, video, and creator entertainment powered by the SESE media fabric.
+                </p>
+                <div class="app-row-meta">Media &amp; Entertainment</div>
               </div>
-              <p>
-                Stream audio, video, and creator entertainment powered by the SESE digital media fabric.
-              </p>
-              <button type="button" class="app-open-btn app-open-btn--soon" onclick="alert('SesePlay Web Portal is rolling out soon. Stay tuned!')">
-                <span>Web Portal Coming Soon</span>
+              <button type="button" class="app-row-action app-row-action--soon" onclick="alert('SesePlay Web Portal is rolling out soon. Stay tuned!')">
+                <span>Soon</span>
               </button>
             </article>
 
-            <!-- 3. Access Code -->
-            <article class="app-tile">
-              <div class="app-tile-top">
-                <div class="app-icon app-icon--access" aria-hidden="true">AC</div>
-                <span class="app-badge app-badge--soon">Rolling Out</span>
+            <!-- 4. Access Code -->
+            <article class="app-row">
+              <div class="app-icon app-icon--access" aria-hidden="true">AC</div>
+              <div class="app-row-body">
+                <div class="app-row-head">
+                  <h3>Access Code</h3>
+                  <span class="app-badge app-badge--soon">Rolling Out</span>
+                </div>
+                <p class="app-row-desc">
+                  Resident &amp; visitor pass generation, QR gate verification, and estate security.
+                </p>
+                <div class="app-row-meta">Smart Estate &amp; Access</div>
               </div>
-              <div>
-                <div class="app-tile-cat">Smart Estate &amp; Access</div>
-                <h3>Access Code</h3>
-              </div>
-              <p>
-                Resident &amp; visitor pass generation, QR gate verification, and estate security management.
-              </p>
-              <button type="button" class="app-open-btn app-open-btn--soon" onclick="alert('Access Code Web Portal is rolling out soon. Stay tuned!')">
-                <span>Web Portal Coming Soon</span>
-              </button>
-            </article>
-
-            <!-- 4. SeseHub -->
-            <article class="app-tile">
-              <div class="app-tile-top">
-                <div class="app-icon app-icon--hub" aria-hidden="true">SH</div>
-                <span class="app-badge app-badge--soon">Internal Ops</span>
-              </div>
-              <div>
-                <div class="app-tile-cat">Operations &amp; Admin</div>
-                <h3>SeseHub</h3>
-              </div>
-              <p>
-                Centralized operations desk for fleet verification, support resolution, and platform governance.
-              </p>
-              <button type="button" class="app-open-btn app-open-btn--soon" onclick="alert('SeseHub Web Portal is restricted to authorized operations staff.')">
-                <span>Operations Portal</span>
+              <button type="button" class="app-row-action app-row-action--soon" onclick="alert('Access Code Web Portal is rolling out soon. Stay tuned!')">
+                <span>Soon</span>
               </button>
             </article>
           </div>

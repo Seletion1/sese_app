@@ -71,6 +71,14 @@
         "destination": "/apps/seseride/index.html"
       },
       {
+        "source": "/apps/sesehub",
+        "destination": "/apps/sesehub/index.html"
+      },
+      {
+        "source": "/apps/sesehub/**",
+        "destination": "/apps/sesehub/index.html"
+      },
+      {
         "source": "/payment/callback",
         "destination": "/payment/callback.html"
       },

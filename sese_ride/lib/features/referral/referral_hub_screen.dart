@@ -66,6 +66,60 @@ class ReferralHubScreen extends StatelessWidget {
     }
   }
 
+  Stream<({bool enabled, double minAmount, String notice})>
+      _withdrawalConfigStream() {
+    const defaultNotice =
+        'Payouts are processed after verification and may take up to 72 working hours to reflect in your bank account.';
+    try {
+      return FirebaseFirestore.instance
+          .collection('system_config')
+          .doc('referral_settings')
+          .snapshots()
+          .map((s) {
+        final d = s.data();
+        if (d == null) {
+          return (enabled: true, minAmount: 5000.0, notice: defaultNotice);
+        }
+        final minRaw = d['minWithdrawalAmount'] ?? d['minReferralCashOutNaira'];
+        final minAmt =
+            (minRaw is num && minRaw > 0) ? minRaw.toDouble() : 5000.0;
+        final notice = (d['processingTimeNotice'] ?? '').toString().trim();
+        return (
+          enabled: d['withdrawalsEnabled'] != false,
+          minAmount: minAmt,
+          notice: notice.isNotEmpty ? notice : defaultNotice,
+        );
+      });
+    } catch (_) {
+      return Stream.value(
+          (enabled: true, minAmount: 5000.0, notice: defaultNotice));
+    }
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _withdrawalHistoryStream() {
+    try {
+      return FirebaseFirestore.instance
+          .collection('withdrawal_requests')
+          .where('uid', isEqualTo: user.uid)
+          .snapshots()
+          .map((snap) {
+        final list =
+            List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(snap.docs);
+        list.sort((a, b) {
+          final ta = a.data()['createdAt'];
+          final tb = b.data()['createdAt'];
+          final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
+          final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
+          return mb.compareTo(ma);
+        });
+        return list;
+      });
+    } catch (_) {
+      return Stream.value(const []);
+    }
+  }
+
   Future<void> _copy(BuildContext context, String code) async {
     if (code.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: code));
@@ -109,83 +163,276 @@ class ReferralHubScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // ── Accumulated Sese Credits Card ────────────────────────────────
-          StreamBuilder<double>(
-            stream: _seseCreditsStream(),
-            builder: (context, snap) {
-              final credits = snap.data ?? 0.0;
-              return Card(
-                color: Colors.amber.shade50.withOpacity(0.9),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: Colors.amber.shade300, width: 1),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.amber.shade100,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.card_giftcard, color: Colors.amber, size: 28),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Accumulated Sese Credits',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: Colors.black54,
+          // ── Accumulated Sese Credits + Web-Only Withdraw Card ────────────
+          StreamBuilder<({bool enabled, double minAmount, String notice})>(
+            stream: _withdrawalConfigStream(),
+            initialData: (
+              enabled: true,
+              minAmount: 5000.0,
+              notice:
+                  'Payouts are processed after verification and may take up to 72 working hours to reflect in your bank account.',
+            ),
+            builder: (context, cfgSnap) {
+              final cfg = cfgSnap.data!;
+              return StreamBuilder<double>(
+                stream: _seseCreditsStream(),
+                builder: (context, snap) {
+                  final credits = snap.data ?? 0.0;
+                  final canWithdraw =
+                      cfg.enabled && credits >= cfg.minAmount;
+                  final remaining = (cfg.minAmount - credits).clamp(0.0, cfg.minAmount);
+                  return Card(
+                    color: Colors.amber.shade50.withValues(alpha: 0.9),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(color: Colors.amber.shade300, width: 1),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.shade100,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.card_giftcard,
+                                    color: Colors.amber, size: 28),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '₦${credits.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.black87,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (kIsWeb) ...[
-                        const SizedBox(width: 12),
-                        ElevatedButton.icon(
-                          key: const Key('referral_web_cashout_button'),
-                          icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
-                          label: const Text('Cash Out'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.amber.shade700,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            elevation: 0,
-                          ),
-                          onPressed: credits >= 5000
-                              ? () => showDialog<void>(
-                                    context: context,
-                                    builder: (_) => _WebCashOutDialog(
-                                      user: user,
-                                      availableCredits: credits,
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Available Referral Balance',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: Colors.black54,
+                                      ),
                                     ),
-                                  )
-                              : null,
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '₦${credits.toStringAsFixed(2)}',
+                                      style: const TextStyle(
+                                        fontSize: 26,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.black87,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (kIsWeb) ...[
+                                const SizedBox(width: 12),
+                                ElevatedButton.icon(
+                                  key: const Key('referral_web_cashout_button'),
+                                  icon: const Icon(
+                                      Icons.account_balance_wallet_outlined,
+                                      size: 18),
+                                  label: const Text('Withdraw'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber.shade700,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 12),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    elevation: 0,
+                                  ),
+                                  onPressed: canWithdraw
+                                      ? () => showDialog<void>(
+                                            context: context,
+                                            builder: (_) => _WebCashOutDialog(
+                                              user: user,
+                                              availableCredits: credits,
+                                              minWithdrawalAmount: cfg.minAmount,
+                                              processingNotice: cfg.notice,
+                                            ),
+                                          )
+                                      : null,
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          if (kIsWeb)
+                            Text(
+                              !cfg.enabled
+                                  ? 'Referral withdrawals are temporarily paused.'
+                                  : credits < cfg.minAmount
+                                      ? 'Minimum withdrawal balance is ₦${cfg.minAmount.toStringAsFixed(2)} — earn ₦${remaining.toStringAsFixed(2)} more to withdraw.'
+                                      : 'Eligible to withdraw (minimum ₦${cfg.minAmount.toStringAsFixed(2)}). Transfers process within 24–72 working hours.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.amber.shade900,
+                              ),
+                            )
+                          else
+                            Text(
+                              'Manage referral payouts on web at sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey.shade700,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+
+          // ── Pending Transfers & Withdrawal History (Visible on Mobile & Web) ─
+          StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+            stream: _withdrawalHistoryStream(),
+            builder: (context, wdSnap) {
+              final docs = wdSnap.data ?? const [];
+              if (docs.isEmpty) return const SizedBox.shrink();
+              final pendingDocs = docs
+                  .where((d) =>
+                      (d.data()['status'] ?? '').toString().toLowerCase() ==
+                          'pending' ||
+                      (d.data()['status'] ?? '').toString().toLowerCase() ==
+                          'processing')
+                  .toList();
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final p in pendingDocs) ...[
+                    Builder(builder: (context) {
+                      final d = p.data();
+                      final amt = (d['amount'] as num?)?.toDouble() ?? 0.0;
+                      final bank = (d['bankName'] ?? '').toString();
+                      final acct = (d['accountNumber'] ?? '').toString();
+                      final masked = acct.length >= 4
+                          ? '••••${acct.substring(acct.length - 4)}'
+                          : acct;
+                      return Card(
+                        color: Colors.orange.shade50,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(color: Colors.orange.shade300),
                         ),
-                      ],
-                    ],
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.hourglass_top_rounded,
+                                      size: 18, color: Colors.orange.shade800),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '₦${amt.toStringAsFixed(2)} — Pending Transfer',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: Colors.orange.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '$bank ($masked)',
+                                style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.black87),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Your withdrawal of ₦${amt.toStringAsFixed(2)} is currently pending transfer. Processing can take up to 72 working hours, though it may arrive sooner.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.orange.shade900,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 8),
+                  ],
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Withdrawal History',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final doc in docs.take(5)) ...[
+                            Builder(builder: (context) {
+                              final d = doc.data();
+                              final amt =
+                                  (d['amount'] as num?)?.toDouble() ?? 0.0;
+                              final status = (d['status'] ?? 'pending')
+                                  .toString()
+                                  .toLowerCase();
+                              final bank = (d['bankName'] ?? '').toString();
+                              String statusLabel = 'Pending Transfer';
+                              Color statusColor = Colors.orange.shade800;
+                              if (status == 'paid') {
+                                statusLabel = 'Paid';
+                                statusColor = Colors.green.shade700;
+                              } else if (status == 'rejected' ||
+                                  status == 'failed') {
+                                statusLabel = 'Rejected — Refunded to Balance';
+                                statusColor = Colors.red.shade700;
+                              }
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 5),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '₦${amt.toStringAsFixed(2)} • $bank',
+                                        style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                    Text(
+                                      statusLabel,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: statusColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 12),
+                ],
               );
             },
           ),
@@ -695,10 +942,15 @@ class _RuleRow extends StatelessWidget {
 class _WebCashOutDialog extends StatefulWidget {
   final AppUser user;
   final double availableCredits;
+  final double minWithdrawalAmount;
+  final String processingNotice;
 
   const _WebCashOutDialog({
     required this.user,
     required this.availableCredits,
+    this.minWithdrawalAmount = 5000.0,
+    this.processingNotice =
+        'Transfers are reviewed and processed within 24 to 72 working hours.',
   });
 
   @override
@@ -733,7 +985,9 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
   @override
   void initState() {
     super.initState();
-    final initialAmount = widget.availableCredits >= 5000 ? 5000.0 : widget.availableCredits;
+    final initialAmount = widget.availableCredits >= widget.minWithdrawalAmount
+        ? widget.minWithdrawalAmount
+        : widget.availableCredits;
     _amountCtrl = TextEditingController(text: initialAmount.toStringAsFixed(0));
     _bankNameCtrl = TextEditingController(text: _selectedBankName);
     _accountNumCtrl = TextEditingController();
@@ -757,12 +1011,12 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
     });
 
     final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
-    final config = await const FinancialConfigService().getConfig();
-    final minThreshold = config.minReferralCashOutNaira;
+    final minThreshold = widget.minWithdrawalAmount;
 
     if (amount < minThreshold) {
       setState(() {
-        _error = 'Minimum referral cash-out amount is ₦${minThreshold.toStringAsFixed(0)}.';
+        _error =
+            'Minimum withdrawal amount is ₦${minThreshold.toStringAsFixed(2)}.';
         _submitting = false;
       });
       return;
@@ -795,14 +1049,16 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
     }
 
     try {
-      final callable = FirebaseFunctions.instance.httpsCallable('requestReferralCashOut');
-      final res = await callable.call<Map<String, dynamic>>({
-        'amountNaira': amount,
+      final callable =
+          FirebaseFunctions.instance.httpsCallable('requestReferralWithdrawal');
+      await callable.call<Map<String, dynamic>>({
+        'amount': amount,
         'bankCode': _selectedBankCode,
         'bankName': _selectedBankName,
         'accountNumber': accountNum,
         'accountName': accountName,
-        'idempotencyKey': 'web_cashout_${widget.user.uid}_${DateTime.now().millisecondsSinceEpoch}',
+        'idempotencyKey':
+            'web_wd_${widget.user.uid}_${DateTime.now().millisecondsSinceEpoch}',
       });
 
       if (!mounted) return;
@@ -810,7 +1066,7 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            (res.data['message'] ?? 'Referral cash-out request submitted successfully!').toString(),
+            'Your withdrawal of ₦${amount.toStringAsFixed(2)} is pending transfer (up to 72 working hours).',
           ),
           backgroundColor: Colors.green.shade800,
         ),
@@ -859,7 +1115,19 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Transfers are reviewed and processed within 24 to 72 working hours.',
+                  style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
+                ),
+              ),
+              const SizedBox(height: 14),
               TextField(
                 controller: _amountCtrl,
                 keyboardType: TextInputType.number,
