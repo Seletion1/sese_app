@@ -2098,6 +2098,8 @@ export const sweepTripPings = onSchedule("* * * * *", async () => {
     .get();
   for (const doc of tier1Due.docs) {
     const data = doc.data();
+    // Never hijack Hub-assigned exclusive trips back into auto-dispatch/marketplace.
+    if (data.isHubReassignedPool === true) continue;
     const ignored: string | undefined = data.pingDriverId;
     if (ignored) {
       await doc.ref.update({
@@ -2124,6 +2126,8 @@ export const sweepTripPings = onSchedule("* * * * *", async () => {
   for (const doc of stale.docs) {
     const data = doc.data();
     if (typeof data.dispatchTier === "number") continue; // handled above
+    // Never leak Hub-assigned exclusive trips into SEARCHING_DRIVER / public pool.
+    if (data.isHubReassignedPool === true) continue;
     const ignoredDriverId: string | undefined = data.pingDriverId;
     await doc.ref.update({
       status: "SEARCHING_DRIVER",
@@ -6336,11 +6340,15 @@ export const hubReassignTrip = hubAdminOnCall(async (request) => {
     }
     tx.update(ref, {
       status: "WAITING_FOR_ACCEPTANCE",
+      dispatchTier: null,
+      tierExpiresAt: null,
+      tier1DriverId: null,
+      broadcastReady: false,
       pingDriverId: driverIds[0],
       pingDriverIds: driverIds,
       reassignedPoolDriverIds: driverIds,
       isHubReassignedPool: true,
-      pingExpiresAt: nowMs() + 5 * 60 * 1000,
+      pingExpiresAt: nowMs() + 15 * 60 * 1000,
       driver: null,
       driverId: null,
       driverName: null,

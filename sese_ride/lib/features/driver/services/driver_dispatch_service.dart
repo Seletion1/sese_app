@@ -348,6 +348,22 @@ class DriverDispatchService {
               if (controller.isClosed) return;
               controller.add(
                 snap.docs
+                    .where((d) {
+                      final raw = d.data();
+                      if (raw['isHubReassignedPool'] == true) {
+                        final allowed = <String>{
+                          ...?((raw['pingDriverIds'] as List?)
+                              ?.map((e) => e.toString())),
+                          ...?((raw['reassignedPoolDriverIds'] as List?)
+                              ?.map((e) => e.toString())),
+                        };
+                        if (effectiveDriverId.isEmpty ||
+                            !allowed.contains(effectiveDriverId)) {
+                          return false;
+                        }
+                      }
+                      return true;
+                    })
                     .map((d) => ActiveTrip.fromMap(d.id, d.data()))
                     .where((t) =>
                         effectiveDriverId.isEmpty ||

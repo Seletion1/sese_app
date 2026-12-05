@@ -78,6 +78,17 @@ class ActiveRidesConsoleScreen extends StatelessWidget {
           ),
         ),
         HubModuleSection(
+          id: 'pending',
+          title: 'Pending Rides',
+          icon: Icons.hourglass_top_rounded,
+          permission: secRidesLive,
+          child: _RidesConsoleBody(
+            firestore: db,
+            stageLock: 'pending',
+            lockedCountry: lockedCountry,
+          ),
+        ),
+        HubModuleSection(
           id: 'scheduled',
           title: 'Scheduled Bookings',
           icon: Icons.calendar_month,
@@ -154,6 +165,8 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
   final Map<String, String> _memberIdCache = {};
 
   static const List<String> _activeStatuses = [
+    'pending',
+    'PENDING',
     'requested',
     'bidding',
     'accepted',
@@ -164,6 +177,8 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
     'SCHEDULED',
     'SEARCHING_DRIVER',
     'WAITING_FOR_ACCEPTANCE',
+    'MARKETPLACE_OPEN',
+    'MARKETPLACE_LIST',
     'DRIVER_ACCEPTED',
     'DRIVER_ARRIVING',
     'DRIVER_ARRIVED',
@@ -238,12 +253,32 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                     return false;
                   }
 
-                  // Stage Filter (plus shell section lock: the Live section
-                  // never shows scheduled trips even on 'ALL').
-                  if (widget.stageLock == 'live' && isScheduled) return false;
+                  // Stage Filter (plus shell section lock:
+                  // - `pending`: newly booked / awaiting driver pickup (unassigned)
+                  // - `live`: non-scheduled trips with an active driver (or en route/in transit)
+                  // - `scheduled`: scheduled bookings only)
+                  final rawDriverId = (data['driverId'] ?? data['driver']?['driverId'] ?? '').toString().trim();
+                  final isPendingUnassigned = !isScheduled &&
+                      rawDriverId.isEmpty &&
+                      (status == 'pending' ||
+                          status == 'requested' ||
+                          status == 'bidding' ||
+                          status == 'searching_driver' ||
+                          status == 'waiting_for_acceptance' ||
+                          status == 'marketplace_open' ||
+                          status == 'marketplace_list' ||
+                          status == 'pending_split_consent');
+                  if (widget.stageLock == 'pending' && !isPendingUnassigned) return false;
+                  if (widget.stageLock == 'live' && (isScheduled || isPendingUnassigned)) return false;
                   if (_selectedStageFilter == 'SCHEDULED' && !isScheduled) return false;
                   if (_selectedStageFilter == 'SEARCHING' &&
-                      !(status == 'requested' || status == 'bidding' || status == 'searching_driver' || status == 'waiting_for_acceptance')) {
+                      !(status == 'pending' ||
+                          status == 'requested' ||
+                          status == 'bidding' ||
+                          status == 'searching_driver' ||
+                          status == 'waiting_for_acceptance' ||
+                          status == 'marketplace_open' ||
+                          status == 'marketplace_list')) {
                     return false;
                   }
                   if (_selectedStageFilter == 'EN_ROUTE' &&
@@ -750,6 +785,15 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                       decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(4)),
                       child: Text('SPLIT PAYMENT', style: TextStyle(fontSize: 10, color: Colors.purple.shade800, fontWeight: FontWeight.bold)),
                     ),
+                  if (data['isHubReassignedPool'] == true && !hasAssignedDriver)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.indigo.shade50, borderRadius: BorderRadius.circular(4)),
+                      child: Text(
+                        'EXCLUSIVE POOL (${(data['pingDriverIds'] is List) ? (data['pingDriverIds'] as List).length : 1})',
+                        style: TextStyle(fontSize: 10, color: Colors.indigo.shade800, fontWeight: FontWeight.bold),
+                      ),
+                    ),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -758,9 +802,12 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                     children: [
                       if (canReassign)
                         OutlinedButton.icon(
-                          icon: const Icon(Icons.swap_horiz, size: 16),
+                          icon: Icon(
+                            hasAssignedDriver ? Icons.swap_horiz : Icons.person_add_alt_1_outlined,
+                            size: 16,
+                          ),
                           onPressed: () => _showReassignDriverModal(context, tripId, data),
-                          label: const Text('Re-assign'),
+                          label: Text(hasAssignedDriver ? 'Re-assign' : 'Assign Driver'),
                         ),
                       FilledButton.tonalIcon(
                         icon: const Icon(Icons.shield_outlined, size: 16),
@@ -1529,12 +1576,12 @@ class _ReassignDriversSheetState extends State<_ReassignDriversSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Re-assign Order (${_RidesConsoleBodyState._displayOrderId(widget.tripId, widget.tripData)})',
+                  '${((widget.tripData['driverId'] ?? widget.tripData['driver']?['driverId'] ?? '').toString().trim().isNotEmpty) ? 'Re-assign' : 'Assign'} Order (${_RidesConsoleBodyState._displayOrderId(widget.tripId, widget.tripData)})',
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Select one or more drivers (first-to-pick wins). Negative-balance drivers must top up before accepting.',
+                  'Select one or more drivers — ONLY the selected driver(s) will see this order (first-to-pick wins). Negative-balance drivers must top up before accepting.',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                 ),
                 const SizedBox(height: 10),
