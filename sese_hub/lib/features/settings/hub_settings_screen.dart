@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -288,6 +290,8 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
             ),
           ),
           const SizedBox(height: 24),
+          const _HubAppVersionFooter(appLabel: 'SeSe Hub'),
+          const SizedBox(height: 16),
         ],
       ),
     );
@@ -295,6 +299,76 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
+
+class _HubAppVersionFooter extends StatefulWidget {
+  final String appLabel;
+
+  const _HubAppVersionFooter({required this.appLabel});
+
+  @override
+  State<_HubAppVersionFooter> createState() => _HubAppVersionFooterState();
+}
+
+class _HubAppVersionFooterState extends State<_HubAppVersionFooter> {
+  late final Future<PackageInfo> _infoFuture = PackageInfo.fromPlatform();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return FutureBuilder<PackageInfo>(
+      future: _infoFuture,
+      builder: (context, snapshot) {
+        final info = snapshot.data;
+        final versionText = info != null
+            ? 'Version ${info.version} (Build ${info.buildNumber})'
+            : 'Version —';
+        final fullLabel = '${widget.appLabel} • $versionText';
+        return Center(
+          child: InkWell(
+            key: const Key('hub_settings_app_version_footer'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: info == null
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: fullLabel));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Copied: $fullLabel'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.appLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    versionText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class _SectionHeader extends StatelessWidget {
   final String title;

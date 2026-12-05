@@ -138,3 +138,38 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
+
+// ── Automatic version bump after every successful local release build ─────────
+// Keeps pubspec.yaml automatically ready for the next Play Store / App Store
+// release (e.g. 1.0.28+29 -> 1.0.29+30). Skipped in CI or when
+// `-PskipVersionBump=true` is passed.
+val bumpPubspecVersionAfterRelease by tasks.registering {
+    group = "versioning"
+    description = "Auto-increments pubspec.yaml patch and build number after a successful release build."
+    onlyIf {
+        System.getenv("CI") != "true" &&
+            !project.hasProperty("skipVersionBump") &&
+            gradle.taskGraph.allTasks.none { it.state.failure != null }
+    }
+    doLast {
+        val pubspecFile = rootProject.file("../pubspec.yaml")
+        if (!pubspecFile.exists()) return@doLast
+        val content = pubspecFile.readText()
+        val regex = Regex("""(?m)^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)\s*$""")
+        val match = regex.find(content) ?: return@doLast
+        val major = match.groupValues[1].toInt()
+        val minor = match.groupValues[2].toInt()
+        val patch = match.groupValues[3].toInt()
+        val build = match.groupValues[4].toInt()
+        val current = "$major.$minor.$patch+$build"
+        val next = "$major.$minor.${patch + 1}+${build + 1}"
+        pubspecFile.writeText(content.replaceFirst(match.value, "version: $next"))
+        logger.lifecycle("🔼 [sese_hub] Auto-bumped pubspec.yaml for next release: $current -> $next")
+    }
+}
+
+tasks.configureEach {
+    if (name == "bundleRelease" || name == "assembleRelease") {
+        finalizedBy(bumpPubspecVersionAfterRelease)
+    }
+}

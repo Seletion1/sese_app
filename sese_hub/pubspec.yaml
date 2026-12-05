@@ -2,7 +2,7 @@ name: sese_hub
 description: "SeSe Hub Management Application."
 publish_to: 'none'
 
-version: 1.0.25+26
+version: 1.0.28+29
 
 environment:
   sdk: ^3.13.2
@@ -29,6 +29,7 @@ dependencies:
   latlong2: ^0.9.1
   flutter_webrtc: ^1.6.2+hotfix.4
   audioplayers: ^6.1.0
+  package_info_plus: ^10.2.1
 
 dev_dependencies:
   flutter_test:

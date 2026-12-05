@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../../core/services/user_session_state_service.dart';
@@ -194,6 +196,9 @@ class SettingsScreen extends StatelessWidget {
               onTap: () => _confirmSignOut(context),
             ),
           ),
+          const SizedBox(height: 24),
+          const _AppVersionFooter(appLabel: 'SeSe Ride'),
+          const SizedBox(height: 16),
         ],
       ),
     );
@@ -287,6 +292,78 @@ class _SectionHeader extends StatelessWidget {
         title,
         style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
       ),
+    );
+  }
+}
+
+/// Displays the live installed app version and build number at the bottom of
+/// Settings so users can compare their installed build with Google Play / App Store.
+class _AppVersionFooter extends StatefulWidget {
+  final String appLabel;
+
+  const _AppVersionFooter({required this.appLabel});
+
+  @override
+  State<_AppVersionFooter> createState() => _AppVersionFooterState();
+}
+
+class _AppVersionFooterState extends State<_AppVersionFooter> {
+  late final Future<PackageInfo> _infoFuture = PackageInfo.fromPlatform();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return FutureBuilder<PackageInfo>(
+      future: _infoFuture,
+      builder: (context, snapshot) {
+        final info = snapshot.data;
+        final versionText = info != null
+            ? 'Version ${info.version} (Build ${info.buildNumber})'
+            : 'Version —';
+        final fullLabel = '${widget.appLabel} • $versionText';
+        return Center(
+          child: InkWell(
+            key: const Key('settings_app_version_footer'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: info == null
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: fullLabel));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Copied: $fullLabel'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.appLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    versionText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
