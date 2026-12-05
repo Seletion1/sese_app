@@ -127,7 +127,7 @@ void main() {
       await tester.tap(find.byKey(const Key('hub_nav_more')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Profile Settings'), findsOneWidget);
+      expect(find.text('App Settings'), findsOneWidget);
       expect(
           find.descendant(
               of: find.byType(Drawer), matching: find.text('Staff')),
