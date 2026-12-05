@@ -1094,6 +1094,79 @@ class _AuthGateState extends State<_AuthGate> {
     super.dispose();
   }
 
+  /// Resolves the device's IANA timezone (with safe offset mapping fallback)
+  /// and syncs it to `users/{uid}` and `drivers/{uid}` so weekly Monday–Sunday
+  /// PDF statements always calculate in each user's local timezone.
+  static Future<void> _syncUserDeviceTimezone(String uid) async {
+    if (uid.isEmpty) return;
+    try {
+      final now = DateTime.now();
+      final offsetMin = now.timeZoneOffset.inMinutes;
+      final tzName = now.timeZoneName.trim();
+      final iana = _resolveIanaTimezone(tzName, offsetMin);
+      final payload = <String, dynamic>{
+        'timezone': iana,
+        'timezoneOffsetMinutes': offsetMin,
+      };
+      final db = FirebaseFirestore.instance;
+      await db.collection('users').doc(uid).set(payload, SetOptions(merge: true));
+      final drvRef = db.collection('drivers').doc(uid);
+      final drvSnap = await drvRef.get();
+      if (drvSnap.exists) {
+        await drvRef.set(payload, SetOptions(merge: true));
+      }
+    } catch (e) {
+      debugPrint('sese_ride: _syncUserDeviceTimezone skipped: $e');
+    }
+  }
+
+  static String _resolveIanaTimezone(String tzName, int offsetMinutes) {
+    if (tzName.contains('/')) return tzName;
+    switch (tzName.toUpperCase()) {
+      case 'WAT':
+        return 'Africa/Lagos';
+      case 'GMT':
+      case 'BST':
+      case 'UTC':
+        return 'Europe/London';
+      case 'EAT':
+        return 'Africa/Nairobi';
+      case 'SAST':
+        return 'Africa/Johannesburg';
+      case 'EST':
+      case 'EDT':
+        return 'America/New_York';
+      case 'CST':
+      case 'CDT':
+        return 'America/Chicago';
+      case 'PST':
+      case 'PDT':
+        return 'America/Los_Angeles';
+      case 'CET':
+      case 'CEST':
+        return 'Europe/Berlin';
+      case 'GST':
+        return 'Asia/Dubai';
+      case 'IST':
+        return 'Asia/Kolkata';
+    }
+    // Offset-based IANA fallback for global coverage
+    const offsetMap = <int, String>{
+      0: 'Europe/London',
+      60: 'Africa/Lagos',
+      120: 'Africa/Johannesburg',
+      180: 'Africa/Nairobi',
+      240: 'Asia/Dubai',
+      330: 'Asia/Kolkata',
+      480: 'Asia/Singapore',
+      -300: 'America/New_York',
+      -240: 'America/New_York',
+      -360: 'America/Chicago',
+      -480: 'America/Los_Angeles',
+    };
+    return offsetMap[offsetMinutes] ?? 'Africa/Lagos';
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<AppUser?>(
@@ -1141,6 +1214,7 @@ class _AuthGateState extends State<_AuthGate> {
 
         if (_lastAuthUid != user.uid) {
           _lastAuthUid = user.uid;
+          unawaited(_syncUserDeviceTimezone(user.uid));
           unawaited(
             PublicProfileAvatarService.instance.syncOwnPublicProfile(
               uid: user.uid,

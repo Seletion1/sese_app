@@ -174,6 +174,14 @@ export {
 } from "./email";
 
 export {
+  onTripCompletedSendReceipt,
+  sendWeeklyActivityStatements,
+  sendTestEmailDocument,
+  saveResendSecretConfig,
+  getResendSecretStatus,
+} from "./emailDocuments";
+
+export {
   checkIdentifierAvailability,
   registerUser,
   updateProfile,

@@ -32,12 +32,27 @@ function hashOtp(otp: string, salt: string): string {
  * Falls back to environment variables (`process.env.RESEND_API_KEY`) if unconfigured in Firestore.
  */
 export async function getResendApiKey(): Promise<string> {
+  // 1. Primary locked server/Super-Admin-only secret store (`secure_secrets/resend_config`)
+  try {
+    const secretSnap = await db().doc("secure_secrets/resend_config").get();
+    if (secretSnap.exists) {
+      const data = secretSnap.data();
+      const raw = data?.resendApiKey ?? data?.apiKey;
+      if (typeof raw === "string" && raw.trim()) {
+        return raw.trim();
+      }
+    }
+  } catch (e) {
+    console.error("getResendApiKey: Error reading secure_secrets/resend_config:", e);
+  }
+
+  // 2. Environment variable fallback
   const envKey = process.env.RESEND_API_KEY;
   if (envKey && envKey.trim()) {
     return envKey.trim();
   }
 
-  // Prioritize remote_keys and mirrored config paths written by SeseHub
+  // 3. Legacy fallback paths written by older SeseHub versions
   const docPaths = [
     "system_config/remote_keys",
     "system_config/global_default",
@@ -70,11 +85,19 @@ export async function getResendApiKey(): Promise<string> {
   );
 }
 
+export interface SendEmailAttachment {
+  filename: string;
+  content: Buffer | string;
+}
+
 export interface SendEmailOptions {
   to: string | string[];
   subject: string;
   html?: string;
   text?: string;
+  from?: string;
+  replyTo?: string;
+  attachments?: SendEmailAttachment[];
 }
 
 /**
@@ -92,12 +115,21 @@ export async function sendEmailViaResend(options: SendEmailOptions) {
     throw new HttpsError("invalid-argument", "At least one recipient email ('to') is required.");
   }
 
-  const payload = {
-    from: SENDER_EMAIL,
+  const payload: Parameters<Resend["emails"]["send"]>[0] = {
+    from: options.from?.trim() || SENDER_EMAIL,
     to: recipients,
     subject: options.subject,
     html: options.html ?? (options.text ? `<p>${options.text}</p>` : "<p></p>"),
     text: options.text,
+    ...(options.replyTo?.trim() ? { replyTo: options.replyTo.trim() } : {}),
+    ...(options.attachments && options.attachments.length > 0
+      ? {
+          attachments: options.attachments.map((att) => ({
+            filename: att.filename,
+            content: att.content,
+          })),
+        }
+      : {}),
   };
 
   const { data, error } = await resend.emails.send(payload);

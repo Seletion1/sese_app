@@ -1835,6 +1835,38 @@ service cloud.firestore {
         (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
     }
 
+    // ===== SECURE SECRETS (Email / SMTP / Statement Provider Credentials) =====
+    // Strictly restricted to verified Super Admins / Primary Hub Owners and
+    // admins carrying the `manageSystemSettings` custom-claim scope.
+    // Cloud Functions resolve secrets via Firebase Admin SDK (bypasses rules).
+    // Regular customers, drivers, unauthenticated clients, and unprivileged
+    // staff can NEVER read or write any document in this collection.
+    function isAuthorizedSecretAdmin() {
+      return isPrimaryHubOwner() ||
+        isSuperAdmin() ||
+        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
+    }
+
+    function isValidSecureSecretPayload(data) {
+      return data is map && data.size() > 0 && data.size() <= 50;
+    }
+
+    match /secure_secrets/{secretId} {
+      allow read: if isAuthorizedSecretAdmin();
+      allow create, update: if isAuthorizedSecretAdmin() &&
+        secretId.size() > 0 && secretId.size() <= 128 &&
+        isValidSecureSecretPayload(request.resource.data);
+      allow delete: if isAuthorizedSecretAdmin();
+    }
+
+    // ===== WEEKLY STATEMENT LOGS (Email & PDF Statements Idempotency) =====
+    // Written exclusively by Cloud Functions Admin SDK for idempotency tracking.
+    // Readable only by verified Super Admins and Admin-claim holders for auditing.
+    match /weekly_statement_logs/{logId} {
+      allow read: if isSuperAdmin() || isAdminAuthClaim();
+      allow write: if false;
+    }
+
     // `dispatch_sounds`: Ringtone audio library available to active drivers.
     match /dispatch_sounds/{soundId} {
       allow read: if isAuthenticated();

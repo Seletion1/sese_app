@@ -7,6 +7,7 @@ import '../../dashboard/presentation/hub_module_shell.dart';
 import '../../staff/services/hub_access_service.dart';
 import '../../settings/map_api_key_config_screen.dart';
 import '../../settings/calling_config_screen.dart';
+import 'email_documents_config_screen.dart';
 
 class GlobalConfigScreen extends StatefulWidget {
   final SystemConfigService configService;
@@ -3074,6 +3075,56 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => const CallingConfigScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.picture_as_pdf_outlined,
+                            color: AppColors.seseGold),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Email & PDF Statements (Resend)',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Configure locked Resend API key, corporate letterhead branding, instant completed-trip receipts, weekly Monday–Sunday summaries, and send live 1-page PDF tests.',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      key: const Key('open_email_documents_config_btn'),
+                      icon: const Icon(Icons.mail_outline),
+                      label: const Text('Configure Email & PDF Statements'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.seseGold,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const EmailDocumentsConfigScreen(),
                           ),
                         );
                       },
