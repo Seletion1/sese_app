@@ -162,7 +162,12 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
     final role = (s['role'] ?? u['role'] ?? '').toString().trim();
     if (role.isNotEmpty) _staffRole = role;
 
-    final ref = (u['referralCode'] ?? u['referralId'] ?? s['referralCode'] ?? '')
+    // Every SeSe member (Customer SC..., Driver SD..., Hub Staff SH...) uses
+    // their Member ID (sequentialId) as their Referral Code.
+    final ref = (u['referralCode'] ??
+            u['referralId'] ??
+            s['referralCode'] ??
+            _staffSeqId)
         .toString()
         .trim();
     if (ref.isNotEmpty) _referralCode = ref;
@@ -665,9 +670,12 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
               const Divider(height: 1),
               _copyableRow(
                 icon: Icons.card_giftcard_outlined,
-                label: 'Referral Code',
-                value: _referralCode.isNotEmpty ? _referralCode : 'Not generated yet',
-                canCopy: _referralCode.isNotEmpty,
+                label: 'Referral Code (Member ID)',
+                value: (_referralCode.isNotEmpty ? _referralCode : _staffSeqId)
+                        .isNotEmpty
+                    ? (_referralCode.isNotEmpty ? _referralCode : _staffSeqId)
+                    : 'Not assigned',
+                canCopy: _referralCode.isNotEmpty || _staffSeqId.isNotEmpty,
               ),
               const Divider(height: 1),
               _copyableRow(

@@ -582,6 +582,51 @@ export const validateReferralCode = onCall(
           memberId: rawCode,
         };
       }
+
+      // Hub Staff check (e.g. SH0004, SA0001)
+      const hSnap = await firestore
+        .collection("hub_staff")
+        .where("sequentialId", "==", rawCode)
+        .limit(1)
+        .get();
+
+      if (!hSnap.empty) {
+        const doc = hSnap.docs[0];
+        const hData = doc.data() as Record<string, unknown>;
+        const rawFirst = String(
+          hData.firstName ?? hData.fullName ?? hData.displayName ?? hData.name ?? ""
+        ).trim();
+        const firstName = rawFirst ? rawFirst.split(/\s+/)[0] : "Staff";
+        const ownerUid = doc.id;
+
+        // Auto-heal lookup documents so future O(1) lookups succeed
+        await firestore.collection("unique_sequential_ids").doc(rawCode).set({
+          ownerUid,
+          role: "hub_staff",
+          sequentialId: rawCode,
+          firstName,
+          isVerified: true,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        await firestore.collection("referral_codes").doc(rawCode).set({
+          ownerUid,
+          referrerId: ownerUid,
+          role: "hub_staff",
+          firstName,
+          isVerified: true,
+          code: rawCode,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        return {
+          valid: true,
+          referrerId: ownerUid,
+          firstName,
+          role: "hub_staff",
+          memberId: rawCode,
+        };
+      }
     } catch (e) {
       console.warn(`[validateReferralCode] healing fallback failed for ${rawCode}:`, e);
     }
@@ -676,6 +721,23 @@ export const applyReferralCode = onCall(
         }
       } catch (e) {
         console.warn(`[applyReferralCode] user fallback error for ${rawCode}:`, e);
+      }
+    }
+
+    if (!referrerUid) {
+      try {
+        const hSnap = await firestore.collection("hub_staff").where("sequentialId", "==", rawCode).limit(1).get();
+        if (!hSnap.empty) {
+          referrerUid = hSnap.docs[0].id;
+          referrerRole = "hub_staff";
+          const hData = hSnap.docs[0].data();
+          const rawFirst = String(
+            hData.firstName ?? hData.fullName ?? hData.displayName ?? hData.name ?? "Staff"
+          ).trim();
+          referrerFirstName = rawFirst.split(/\s+/)[0];
+        }
+      } catch (e) {
+        console.warn(`[applyReferralCode] hub_staff fallback error for ${rawCode}:`, e);
       }
     }
 
