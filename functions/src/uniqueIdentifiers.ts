@@ -619,6 +619,7 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
 export interface UpdateProfileData {
   fullName?: string;
   phoneNumber?: string;
+  secondaryPhone?: string;
   email?: string;
   address?: string;
   ninNumber?: string;
@@ -649,11 +650,12 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
 
   await db().runTransaction(async (tx) => {
     const userRef = db().collection("users").doc(uid);
-    const userSnap = await tx.get(userRef);
-    if (!userSnap.exists) {
-      throw new HttpsError("not-found", "User profile not found.");
-    }
-    const current = userSnap.data() ?? {};
+    const driverRef = db().collection("drivers").doc(uid);
+    const [userSnap, driverSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(driverRef),
+    ]);
+    const current = userSnap.exists ? (userSnap.data() ?? {}) : {};
 
     const isVerifiedAccount =
       current.isVerifiedCustomer === true ||
@@ -760,6 +762,11 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     if (data.phoneNumber) {
       updates.phoneNumber = targetPhone;
       updates.phoneNumberE164 = targetPhone;
+      updates.phone = targetPhone;
+      updates.primaryPhone = targetPhone;
+    }
+    if (data.secondaryPhone !== undefined) {
+      updates.secondaryPhone = String(data.secondaryPhone ?? "").trim();
     }
     if (data.email !== undefined) updates.email = targetEmail;
     if (data.address !== undefined) updates.address = data.address.trim();
@@ -770,18 +777,40 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     if (data.gender !== undefined) updates.gender = data.gender;
     if (data.occupation !== undefined) updates.occupation = data.occupation;
     if (data.orgName !== undefined) updates.orgName = data.orgName;
-    if (data.kycData) updates.kycData = data.kycData;
+    if (data.kycData && typeof data.kycData === "object") {
+      // Merge with existing kycData so updating DOB/address/orgName never
+      // clobbers verified KYC document URLs or ID metadata.
+      const existingKyc =
+        current.kycData && typeof current.kycData === "object"
+          ? current.kycData
+          : {};
+      updates.kycData = { ...existingKyc, ...data.kycData };
+    }
 
-    tx.update(userRef, updates);
+    if (userSnap.exists) {
+      tx.update(userRef, updates);
+    } else {
+      tx.set(userRef, { ...updates, createdAt: now }, { merge: true });
+    }
 
-    // Sync contact info to driver doc if applicable
+    // Sync contact info to driver doc whenever a driver profile exists
+    // (covers dual-role users whose users/{uid}.role is still "customer").
     const role = String(current.role ?? "");
-    if (role === "driver" || role === "both") {
-      const driverRef = db().collection("drivers").doc(uid);
+    if (driverSnap.exists || role === "driver" || role === "both") {
       const driverUpdates: Record<string, any> = { updatedAt: now };
       if (data.fullName) driverUpdates.fullName = data.fullName.trim();
-      if (data.phoneNumber) driverUpdates.phone = targetPhone;
+      if (data.phoneNumber) {
+        driverUpdates.phone = targetPhone;
+        driverUpdates.phoneNumber = targetPhone;
+        driverUpdates.phoneNumberE164 = targetPhone;
+      }
+      if (data.secondaryPhone !== undefined) {
+        driverUpdates.secondaryPhone = String(data.secondaryPhone ?? "").trim();
+      }
       if (data.email !== undefined) driverUpdates.email = targetEmail;
+      if (data.dateOfBirth !== undefined && String(data.dateOfBirth).trim()) {
+        driverUpdates.dateOfBirth = String(data.dateOfBirth).trim();
+      }
       tx.set(driverRef, driverUpdates, { merge: true });
     }
   });

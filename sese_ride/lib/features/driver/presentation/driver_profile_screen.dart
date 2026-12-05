@@ -231,6 +231,55 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
+  Future<void> _editDateOfBirth(DateTime? current) async {
+    final now = DateTime.now();
+    final firstDate = DateTime(1920, 1, 1);
+    final lastDate = DateTime(now.year - 18, now.month, now.day);
+    DateTime initialDate = current ?? DateTime(1995, 1, 1);
+    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: 'Select Date of Birth',
+      builder: (ctx, child) {
+        final baseTheme = Theme.of(ctx);
+        final isDark = baseTheme.brightness == Brightness.dark;
+        return Theme(
+          data: baseTheme.copyWith(
+            colorScheme: baseTheme.colorScheme.copyWith(
+              primary: AppColors.seseGold,
+              onPrimary: Colors.black,
+              surface: isDark ? const Color(0xFF1E1E24) : Colors.white,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final iso =
+        '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    try {
+      await _profiles.updateProfileField(widget.user.uid, 'dateOfBirth', iso);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Date of Birth updated.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } on DriverProfileException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.userMessage), backgroundColor: Colors.red),
+      );
+    }
+  }
+
   /// Opens a bottom-sheet text editor to add or update an unverified/rejected
   /// text field, immediately saving the new value to Firestore.
   Future<void> _editField({
@@ -551,6 +600,23 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                     icon: Icons.email_outlined,
                     label: 'Email',
                     value: email.isEmpty ? '—' : email,
+                  ),
+                  _VerificationField(
+                    icon: Icons.calendar_today_rounded,
+                    label: 'Date of Birth',
+                    value: profile?.dateOfBirth != null
+                        ? '${profile!.dateOfBirth!.day.toString().padLeft(2, '0')}/${profile.dateOfBirth!.month.toString().padLeft(2, '0')}/${profile.dateOfBirth!.year.toString().padLeft(4, '0')}'
+                        : 'Tap to select',
+                    fieldStatus: profile?.fieldReviewStatus['dateOfBirth'],
+                    onEdit: _isFieldLockedByHub(
+                      rawValue: profile?.dateOfBirth != null
+                          ? profile!.dateOfBirth!.toIso8601String()
+                          : '',
+                      profile: profile,
+                      fieldStatus: profile?.fieldReviewStatus['dateOfBirth'],
+                    )
+                        ? null
+                        : () => _editDateOfBirth(profile?.dateOfBirth),
                   ),
                   _VerificationField(
                     icon: Icons.home_outlined,

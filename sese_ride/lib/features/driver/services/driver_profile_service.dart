@@ -13,6 +13,7 @@ class DriverProfile {
   final String phoneNumber;
   final String photoUrl;
   final String homeAddress;
+  final DateTime? dateOfBirth;
   final String verificationStatus;
   final String licenseNo;
   final String initialVehicleType;
@@ -72,6 +73,7 @@ class DriverProfile {
     this.phoneNumber = '',
     this.photoUrl = '',
     this.homeAddress = '',
+    this.dateOfBirth,
     this.verificationStatus = '',
     this.licenseNo = '',
     this.initialVehicleType = '',
@@ -107,13 +109,36 @@ class DriverProfile {
       if (raw is String) when = DateTime.tryParse(raw);
     }
 
-    /// Safely converts a Firestore Timestamp or ISO-8601 String to DateTime.
+    /// Safely converts a Firestore Timestamp, ISO-8601 String, DD/MM/YYYY, or
+    /// legacy 8-digit DDMMYYYY string to DateTime.
     DateTime? parseDate(dynamic v) {
       if (v == null) return null;
       try {
         return (v as dynamic).toDate() as DateTime;
       } catch (_) {
-        if (v is String) return DateTime.tryParse(v);
+        if (v is String) {
+          final trimmed = v.trim();
+          if (trimmed.isEmpty) return null;
+          final iso = DateTime.tryParse(trimmed);
+          if (iso != null) return iso;
+          final dmy =
+              RegExp(r'^(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})$').firstMatch(trimmed);
+          if (dmy != null) {
+            final d = int.tryParse(dmy.group(1)!);
+            final m = int.tryParse(dmy.group(2)!);
+            final y = int.tryParse(dmy.group(3)!);
+            if (d != null && m != null && y != null) return DateTime(y, m, d);
+          }
+          final digits = trimmed.replaceAll(RegExp(r'\D'), '');
+          if (digits.length == 8) {
+            final d = int.tryParse(digits.substring(0, 2)) ?? 0;
+            final m = int.tryParse(digits.substring(2, 4)) ?? 0;
+            final y = int.tryParse(digits.substring(4, 8)) ?? 0;
+            if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+              return DateTime(y, m, d);
+            }
+          }
+        }
         return null;
       }
     }
@@ -134,6 +159,7 @@ class DriverProfile {
       photoUrl:
           (map['photoUrl'] ?? map['photoURL'] ?? '').toString(),
       homeAddress: (map['homeAddress'] ?? map['address'] ?? '').toString(),
+      dateOfBirth: parseDate(map['dateOfBirth'] ?? map['dob']),
       verificationStatus:
           (map['verificationStatus'] ?? '').toString(),
       licenseNo: (map['licenseNo'] ?? map['licenseNumber'] ?? '').toString(),
@@ -428,7 +454,10 @@ class DriverProfileService {
     if (inspectionExpiry != null) payload['inspectionExpiry'] = inspectionExpiry;
     if (insuranceExpiry != null) payload['insuranceExpiry'] = insuranceExpiry;
     try {
-      await db.collection('drivers').doc(uid).update(payload);
+      await db
+          .collection('drivers')
+          .doc(uid)
+          .set(payload, SetOptions(merge: true));
     } catch (e) {
       debugPrint('DriverProfileService.saveDocumentExpiry error: $e');
       throw const DriverProfileException(
