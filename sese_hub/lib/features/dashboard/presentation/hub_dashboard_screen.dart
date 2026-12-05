@@ -5,6 +5,7 @@ import 'package:sese_core/sese_core.dart';
 import '../../config/presentation/global_config_screen.dart';
 import '../../config/services/system_config_service.dart';
 import '../../notifications/presentation/broadcast_screen.dart';
+import '../../profile/admin_profile_screen.dart';
 import '../../settings/hub_settings_screen.dart';
 import '../../staff/presentation/staff_management_screen.dart';
 import '../../staff/services/hub_access_service.dart';
@@ -338,6 +339,26 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   /// Opens [HubSettingsScreen] (Profile, Notifications, Appearance, Security, Config).
+  void _openProfile() {
+    final u = widget.user;
+    if (u == null) {
+      _openSettings();
+      return;
+    }
+    HubRoutePersistence.saveSubRoute('profile');
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AdminProfileScreen(
+          user: u,
+          consoleTitle: _consoleTitle,
+          onOpenSettings: _openSettings,
+        ),
+      ),
+    ).then((_) {
+      HubRoutePersistence.saveSubRoute(null);
+    });
+  }
+
   void _openSettings() {
     HubRoutePersistence.saveSubRoute('settings');
     Navigator.of(context).push(
@@ -510,6 +531,7 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
         configService: widget.configService,
         onTabSelected: _onTabSelected,
         onSignOut: _confirmSignOut,
+        onOpenProfile: _openProfile,
         onOpenSettings: _openSettings,
       ),
       body: stackBody,
@@ -833,6 +855,7 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
   final ValueNotifier<HubModuleContext?> activeModuleNotifier;
   final ValueChanged<HubTab> onTabSelected;
   final VoidCallback onSignOut;
+  final VoidCallback onOpenProfile;
   final VoidCallback onOpenSettings;
   final SystemConfigService configService;
 
@@ -845,6 +868,7 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
     required this.activeModuleNotifier,
     required this.onTabSelected,
     required this.onSignOut,
+    required this.onOpenProfile,
     required this.onOpenSettings,
     required this.configService,
   });
@@ -869,12 +893,12 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   // ── Admin Profile Header ─────────────────────────────────────
-                  // Tapping the profile picture OR the tile directly opens Profile Settings
+                  // Tapping the profile picture OR the header row opens Admin Profile
                   InkWell(
                     key: const Key('hub_more_profile_tile'),
                     onTap: () {
                       Navigator.of(context).pop();
-                      onOpenSettings();
+                      onOpenProfile();
                     },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -885,16 +909,28 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
                             key: const Key('hub_profile_avatar_tap'),
                             onTap: () {
                               Navigator.of(context).pop();
-                              onOpenSettings();
+                              onOpenProfile();
                             },
                             child: Stack(
                               clipBehavior: Clip.none,
                               children: [
                                 if (user != null)
-                                  UserAvatar(
-                                    displayName: user!.fullName,
-                                    photoUrl: user!.photoUrl,
-                                    radius: 26,
+                                  ListenableBuilder(
+                                    listenable:
+                                        PublicProfileAvatarService.instance,
+                                    builder: (context, _) {
+                                      final livePhoto =
+                                          PublicProfileAvatarService.instance
+                                              .resolveOrTrigger(
+                                        user!.uid,
+                                        directUrl: user!.photoUrl,
+                                      );
+                                      return UserAvatar(
+                                        displayName: user!.fullName,
+                                        photoUrl: livePhoto,
+                                        radius: 26,
+                                      );
+                                    },
                                   )
                                 else
                                   CircleAvatar(
@@ -915,7 +951,7 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
                                           color: scheme.surface, width: 2),
                                     ),
                                     child: const Icon(
-                                      Icons.settings,
+                                      Icons.person,
                                       size: 11,
                                       color: Colors.black87,
                                     ),
@@ -952,7 +988,7 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'Tap avatar for Settings',
+                                  'Tap avatar for Profile',
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: scheme.primary,
@@ -1084,7 +1120,7 @@ class _HubProfileAndSectionDrawer extends StatelessWidget {
                     key: const Key('hub_more_settings_tile'),
                     icon: Icons.settings_outlined,
                     selectedIcon: Icons.settings,
-                    label: 'Profile Settings',
+                    label: 'App Settings',
                     onTap: () {
                       Navigator.of(context).pop();
                       onOpenSettings();
