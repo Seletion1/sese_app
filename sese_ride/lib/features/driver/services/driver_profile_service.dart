@@ -158,13 +158,19 @@ class DriverProfile {
           (map['phoneNumber'] ?? map['phone'] ?? '').toString(),
       photoUrl:
           (map['photoUrl'] ?? map['photoURL'] ?? '').toString(),
-      homeAddress: (map['homeAddress'] ?? map['address'] ?? '').toString(),
+      homeAddress:
+          (map['residentialAddress'] ?? map['homeAddress'] ?? map['address'] ?? '')
+              .toString(),
       dateOfBirth: parseDate(map['dateOfBirth'] ?? map['dob']),
       verificationStatus:
           (map['verificationStatus'] ?? '').toString(),
-      licenseNo: (map['licenseNo'] ?? map['licenseNumber'] ?? '').toString(),
+      licenseNo: (map['driversLicenseNumber'] ??
+              map['licenseNo'] ??
+              map['licenseNumber'] ??
+              '')
+          .toString(),
       initialVehicleType:
-          (map['initialVehicleType'] ?? map['vehicleType'] ?? '').toString(),
+          (map['vehicleType'] ?? map['initialVehicleType'] ?? '').toString(),
       createdAt: when,
       licenseExpiry: parseDate(map['licenseExpiry']),
       inspectionExpiry: parseDate(map['inspectionExpiry']),
@@ -188,8 +194,10 @@ class DriverProfile {
         }
         return const <String, FieldReviewStatus>{};
       }(),
-      profileRejectionReason:
-          (map[DriverVerification.fieldProfileRejectionReason] ?? '').toString(),
+      profileRejectionReason: (map['rejectionReason'] ??
+              map[DriverVerification.fieldProfileRejectionReason] ??
+              '')
+          .toString(),
       sequentialId: (map['sequentialId'] ?? '').toString(),
       averageRating: avgRating,
       totalRatingSum: (map['totalRatingSum'] as num?)?.toInt() ?? 0,
@@ -545,9 +553,14 @@ class DriverProfileService {
     }
     try {
       await db.collection('drivers').doc(uid).update({
-        DriverVerification.fieldStatus: DriverVerification.pending,
+        DriverVerification.fieldStatus: DriverVerification.pendingReview,
         'isPendingReview': true,
+        'isProfileVerified': false,
+        'isVehicleVerified': false,
+        'canGoOnline': false,
+        'rejectionReason': '',
         DriverVerification.fieldProfileRejectionReason: FieldValue.delete(),
+        'submittedAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
     } catch (e) {

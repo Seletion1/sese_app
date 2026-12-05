@@ -39,6 +39,7 @@ class ProfileDetailsScreen extends StatefulWidget {
 class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   // ── Controllers ──────────────────────────────────────────────────────────
   late final TextEditingController _firstName;
+  late final TextEditingController _middleName;
   late final TextEditingController _lastName;
   late final TextEditingController _email;
   late final TextEditingController _phone;
@@ -155,11 +156,13 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   @override
   void initState() {
     super.initState();
-    final parts = widget.user.fullName.trim().split(RegExp(r'\s+'));
+    final parts = widget.user.fullName.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     _firstName = TextEditingController(
         text: parts.isEmpty ? '' : parts.first);
+    _middleName = TextEditingController(
+        text: parts.length >= 3 ? parts.sublist(1, parts.length - 1).join(' ') : '');
     _lastName = TextEditingController(
-        text: parts.length < 2 ? '' : parts.sublist(1).join(' '));
+        text: parts.length >= 2 ? parts.last : '');
     _email = TextEditingController(text: widget.user.email);
     _phone = TextEditingController(text: widget.user.phoneNumber);
     _secondaryPhone = TextEditingController();
@@ -173,6 +176,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _initialSavedPhoneNormalized = _normalizePhone(widget.user.phoneNumber);
 
     _firstName.addListener(_markDirty);
+    _middleName.addListener(_markDirty);
     _lastName.addListener(_markDirty);
     _phone.addListener(_markDirty);
     _secondaryPhone.addListener(_markDirty);
@@ -191,6 +195,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   @override
   void dispose() {
     _firstName.dispose();
+    _middleName.dispose();
     _lastName.dispose();
     _email.dispose();
     _phone.dispose();
@@ -218,15 +223,23 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         final kycMap =
             kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
 
-        if (kycMap.isNotEmpty) {
-          if (!_locksActive || _firstName.text.isEmpty) {
-            _firstName.text =
-                (kycMap['firstName'] ?? _firstName.text).toString();
-          }
-          if (!_locksActive || _lastName.text.isEmpty) {
-            _lastName.text =
-                (kycMap['lastName'] ?? _lastName.text).toString();
-          }
+        if (!_locksActive || _firstName.text.isEmpty) {
+          final incomingFirst =
+              (data['firstName'] ?? kycMap['firstName'] ?? _firstName.text)
+                  .toString();
+          if (incomingFirst.isNotEmpty) _firstName.text = incomingFirst;
+        }
+        if (!_locksActive || _middleName.text.isEmpty) {
+          final incomingMiddle =
+              (data['middleName'] ?? kycMap['middleName'] ?? _middleName.text)
+                  .toString();
+          _middleName.text = incomingMiddle;
+        }
+        if (!_locksActive || _lastName.text.isEmpty) {
+          final incomingLast =
+              (data['lastName'] ?? kycMap['lastName'] ?? _lastName.text)
+                  .toString();
+          if (incomingLast.isNotEmpty) _lastName.text = incomingLast;
         }
 
         final rawDob = (kycMap['dateOfBirth'] ??
@@ -271,8 +284,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           _phone.text = incomingPhone;
           _initialSavedPhoneNormalized = _normalizePhone(incomingPhone);
         }
-        final incomingSecPhone = (data['secondaryPhone'] ??
-                data['secondaryPhoneNumber'] ??
+        final incomingSecPhone = (data['secondaryPhoneNumber'] ??
+                data['secondaryPhone'] ??
                 '')
             .toString();
         if (incomingSecPhone.isNotEmpty || _secondaryPhone.text.isEmpty) {
@@ -322,19 +335,24 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
 
     setState(() => _saving = true);
     try {
-      final fullName =
-          '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim();
+      final firstName = _firstName.text.trim();
+      final middleName = _middleName.text.trim();
+      final lastName = _lastName.text.trim();
+      final fullName = [firstName, middleName, lastName]
+          .where((s) => s.isNotEmpty)
+          .join(' ');
       final address = _address.text.trim();
       final orgName = _orgName.text.trim();
 
       // Build the callable payload. Verified users omit locked legal identity
-      // fields (firstName, lastName, fullName) and unchanged Primary Phone so
-      // saving additional profile details (DOB, address, org, secondaryPhone)
+      // fields (firstName, middleName, lastName, fullName) and unchanged Primary Phone so
+      // saving additional profile details (DOB, address, org, secondaryPhoneNumber)
       // never trips identity locks or OTP/phone re-verification.
       final kycUpdates = <String, dynamic>{
         if (!_locksActive) ...{
-          'firstName': _firstName.text.trim(),
-          'lastName': _lastName.text.trim(),
+          'firstName': firstName,
+          'middleName': middleName,
+          'lastName': lastName,
           if (fullName.isNotEmpty) 'fullName': fullName,
         },
         if (standardizedDob.isNotEmpty) 'dateOfBirth': standardizedDob,
@@ -344,9 +362,14 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
 
       final payload = <String, dynamic>{
         if (phoneChanged) 'phoneNumber': normalizedPhone,
-        'secondaryPhone': secPhone,
-        if (!_locksActive && fullName.isNotEmpty) 'fullName': fullName,
-        'address': address,
+        'secondaryPhoneNumber': secPhone,
+        if (!_locksActive) ...{
+          'firstName': firstName,
+          'middleName': middleName,
+          'lastName': lastName,
+          if (fullName.isNotEmpty) 'fullName': fullName,
+        },
+        'residentialAddress': address,
         if (standardizedDob.isNotEmpty) 'dateOfBirth': standardizedDob,
         'orgName': orgName,
         'kycData': kycUpdates,
@@ -359,14 +382,14 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           )
           .call<Map<String, dynamic>>(payload);
 
-      // Persist secondaryPhone & safe metadata via merge without touching
+      // Persist secondaryPhoneNumber & safe metadata via merge without touching
       // server-managed unique-identifier fields (phoneNumber, phoneNumberE164,
       // phone, email) that Firestore Security Rules reserve for Admin SDK.
       await FirebaseFirestore.instance
           .collection('users')
           .doc(widget.user.uid)
           .set({
-        'secondaryPhone': secPhone,
+        'secondaryPhoneNumber': secPhone,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
@@ -654,6 +677,12 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         _lockedField(
           label: 'First Name',
           controller: _firstName,
+          locked: _locksActive,
+        ),
+        const SizedBox(height: 12),
+        _lockedField(
+          label: 'Middle Name (optional)',
+          controller: _middleName,
           locked: _locksActive,
         ),
         const SizedBox(height: 12),

@@ -619,13 +619,21 @@ service cloud.firestore {
       function isValidDriverProfileUpdate() {
         let affected = request.resource.data.diff(resource.data).affectedKeys();
         let isVerifiedDriver = resource.data.get('isProfileVerified', false) == true;
+        let prevVerificationStatus = resource.data.get('verificationStatus', '');
+        let nextVerificationStatus = request.resource.data.get('verificationStatus', '');
         let canTransitionVerification =
           !affected.hasAny(['verificationStatus']) ||
-          (resource.data.verificationStatus in ['pending_onboarding', 'rejected'] &&
-           request.resource.data.verificationStatus == 'pending' &&
-           request.resource.data.isProfileVerified == false &&
-           request.resource.data.isVehicleVerified == false &&
-           request.resource.data.canGoOnline == false);
+          ((prevVerificationStatus in ['unverified', 'pending_onboarding', 'rejected', ''] || prevVerificationStatus == null) &&
+           nextVerificationStatus in ['pending_review', 'pending'] &&
+           request.resource.data.get('isProfileVerified', false) == false &&
+           request.resource.data.get('isVehicleVerified', false) == false &&
+           request.resource.data.get('canGoOnline', false) == false &&
+           request.resource.data.get('isActive', false) == false);
+        let isActiveProtected =
+          !affected.hasAny(['isActive']) ||
+          (affected.hasAny(['verificationStatus']) &&
+           resource.data.get('isActive', false) == false &&
+           request.resource.data.get('isActive', false) == false);
 
         let hasLastPhotoTs =
           ('lastPhotoApprovedAt' in resource.data) && (resource.data.lastPhotoApprovedAt is timestamp);
@@ -646,10 +654,12 @@ service cloud.firestore {
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
+          isActiveProtected &&
           isPhotoUpdateAllowed &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
               'isVehicleVerified', 'canGoOnline',
+              'reviewedAt', 'reviewedBy',
               'role', 'approved', 'profileApprovedAt',
               'adminDocumentOverride', 'complianceOrderPaused',
               'compliancePausedReason', 'complianceEvaluatedAt',
@@ -674,17 +684,18 @@ service cloud.firestore {
       );
       // On creation, driver cannot pre-seed approved verification, compliance overrides, balances, ratings, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
-        (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
-        (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
+        (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
         (!request.resource.data.keys().hasAny(['isProfileVerified']) || request.resource.data.isProfileVerified == false) &&
         (!request.resource.data.keys().hasAny(['isVehicleVerified']) || request.resource.data.isVehicleVerified == false) &&
         (!request.resource.data.keys().hasAny(['canGoOnline']) || request.resource.data.canGoOnline == false) &&
+        (!request.resource.data.keys().hasAny(['isActive']) || request.resource.data.isActive == false) &&
         (!request.resource.data.keys().hasAny(['approved']) || request.resource.data.approved == false) &&
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['safetyBlocked']) || request.resource.data.safetyBlocked == false) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'driver') &&
-        (!request.resource.data.keys().hasAny(['adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
+        (!request.resource.data.keys().hasAny(['reviewedAt', 'reviewedBy', 'adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'outstandingNegativeBalance', 'balance', 'mainWalletBalance', 'cancelStats', 'profileApprovedAt', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
@@ -824,18 +835,43 @@ service cloud.firestore {
     // ===== USERS & DRIVERS — onboarding merge writes (authenticated owner) + admin queue read/approve =====
     match /users/{userId} {
       function isValidUserProfileUpdate() {
+        let affected = request.resource.data.diff(resource.data).affectedKeys();
+        let prevVerificationStatus = resource.data.get('verificationStatus', '');
+        let nextVerificationStatus = request.resource.data.get('verificationStatus', '');
+        let prevCustomerVerificationStatus = resource.data.get('customerVerificationStatus', '');
+        let nextCustomerVerificationStatus = request.resource.data.get('customerVerificationStatus', '');
+
+        let canTransitionVerificationStatus =
+          !affected.hasAny(['verificationStatus']) ||
+          ((prevVerificationStatus in ['unverified', 'pending_onboarding', 'rejected', ''] || prevVerificationStatus == null) &&
+           nextVerificationStatus == 'pending_review');
+
+        let canTransitionCustomerVerificationStatus =
+          !affected.hasAny(['customerVerificationStatus']) ||
+          ((prevCustomerVerificationStatus in ['unverified', 'pending_onboarding', 'rejected', ''] || prevCustomerVerificationStatus == null) &&
+           nextCustomerVerificationStatus == 'pending_review');
+
+        let isVerificationStateSafe =
+          !affected.hasAny(['verificationStatus', 'customerVerificationStatus']) ||
+          (request.resource.data.get('isVerified', false) == false &&
+           request.resource.data.get('isVerifiedCustomer', false) == false &&
+           request.resource.data.get('isProfileVerified', false) == false &&
+           request.resource.data.get('isPendingReview', true) == true);
+
         return isAuthenticated() && isNotSuspended() &&
-          !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny([
+          canTransitionVerificationStatus &&
+          canTransitionCustomerVerificationStatus &&
+          isVerificationStateSafe &&
+          !affected.hasAny([
               'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',
-              'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer',
+              'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer', 'isProfileVerified',
+              'reviewedAt', 'reviewedBy',
               'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail',
               'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
               'completedTrips', 'completedTripCount',
               'outstandingNegativeBalance', 'cancelStats', 'rating',
               'averageRating', 'totalRatings', 'totalRatingSum',
               'totalRatingCount', 'balance', 'mainWalletBalance', 'walletBalance', 'credits',
-              'verificationStatus', 'customerVerificationStatus',
               'sequentialId', 'referralCode', 'referralId',
               // Referral attribution is server-minted exclusively — see the
               // note on `drivers` above.
@@ -853,11 +889,13 @@ service cloud.firestore {
         (!request.resource.data.keys().hasAny(['outstandingNegativeBalance']) || request.resource.data.outstandingNegativeBalance == 0) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role in ['customer', 'user']) &&
-        (!request.resource.data.keys().hasAny(['roles', 'isAdmin', 'admin', 'customClaims', 'approved', 'canGoOnline', 'walletBalance', 'credits'])) &&
-        (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding', '']) &&
-        (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['pending', 'unverified', 'PENDING', 'pending_onboarding']) &&
-        (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer']) ||
-          (request.resource.data.get('isVerified', false) == false && request.resource.data.get('isVerifiedCustomer', false) == false)) &&
+        (!request.resource.data.keys().hasAny(['roles', 'isAdmin', 'admin', 'customClaims', 'approved', 'canGoOnline', 'walletBalance', 'credits', 'reviewedAt', 'reviewedBy'])) &&
+        (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer', 'isProfileVerified']) ||
+          (request.resource.data.get('isVerified', false) == false &&
+           request.resource.data.get('isVerifiedCustomer', false) == false &&
+           request.resource.data.get('isProfileVerified', false) == false)) &&
         (!request.resource.data.keys().hasAny(['cancelStats', 'balance', 'mainWalletBalance'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot wipe debt, self-unsuspend, or alter completed trips

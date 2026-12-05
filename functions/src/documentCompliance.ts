@@ -7,6 +7,7 @@ import {
   requireAccountActive,
 } from "./accountGuard";
 import { assertHubStaffOrAdmin } from "./verification";
+import { writeOperationalAuditLog } from "./auditLogs";
 
 const db = () => admin.firestore();
 
@@ -604,14 +605,15 @@ export const setDriverDocumentOverride = hubAdminOnCall<DriverDocOverridePayload
       (refreshedSnap.data() ?? {}) as Record<string, unknown>
     );
 
-    await db().collection("admin_audit_logs").add({
-      action: enabled ? "driver_document_override_enabled" : "driver_document_override_cleared",
-      driverId,
-      overriddenByEmail: callerEmail,
-      overriddenBySeqId: adminSeqId,
-      reason,
-      expiresAt,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    await writeOperationalAuditLog({
+      actorUid: request.auth?.uid ?? "",
+      actorEmail: callerEmail,
+      action: enabled
+        ? "driver_document_override_enabled"
+        : "driver_document_override_cleared",
+      targetCollection: "drivers",
+      targetDocId: driverId,
+      reason: `${adminSeqId ? `[${adminSeqId}] ` : ""}${reason}`.trim(),
     });
 
     return {

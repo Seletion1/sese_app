@@ -41,11 +41,15 @@ class _VerificationBannerState extends State<VerificationBanner> {
         final profileVerified =
             data[DriverVerification.fieldProfileVerified] == true;
         final isRejected = status == DriverVerification.rejected;
-        final isPending = status == DriverVerification.pending ||
+        final isPending = status == DriverVerification.pendingReview ||
+            status == DriverVerification.pending ||
             status == DriverVerification.pendingOnboarding ||
+            status == 'unverified' ||
+            data['isPendingReview'] == true ||
             (!profileVerified && !isRejected);
         final isApproved =
-            status == DriverVerification.approved && profileVerified;
+            (status == DriverVerification.approved || status == 'verified') &&
+                profileVerified;
         if (isApproved || (!isRejected && !isPending)) {
           return const SizedBox.shrink();
         }
@@ -61,9 +65,10 @@ class _VerificationBannerState extends State<VerificationBanner> {
               isDark ? theme.colorScheme.onErrorContainer : Colors.red.shade900;
           final iconColor =
               isDark ? theme.colorScheme.error : Colors.red.shade700;
-          final rejectionReason =
-              (data[DriverVerification.fieldProfileRejectionReason] ?? '')
-                  .toString();
+          final rejectionReason = (data['rejectionReason'] ??
+                  data[DriverVerification.fieldProfileRejectionReason] ??
+                  '')
+              .toString();
 
           return Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

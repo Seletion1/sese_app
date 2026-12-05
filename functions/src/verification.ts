@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { writeOperationalAuditLog } from "./auditLogs";
 import { guardedOnCall } from "./accountGuard";
 import { _assignSequentialId } from "./sequentialIds";
 
@@ -311,17 +312,33 @@ export const reviewCustomerVerification = guardedOnCall<ReviewCustomerData>(
       );
     }
 
+    const reviewerEmail = String(request.auth.token.email ?? "").trim();
+
     if (approved) {
       await userRef.set(
         {
           customerVerificationStatus: "verified",
-          verificationStatus: "verified",
+          verificationStatus: "approved",
+          isPendingReview: false,
+          isProfileVerified: true,
           isVerifiedCustomer: true,
+          rejectionReason: "",
           kycRejectionReason: "",
+          reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+          reviewedBy: reviewerEmail || request.auth.uid,
           verificationReviewedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
+
+      await writeOperationalAuditLog({
+        actorUid: request.auth.uid,
+        actorEmail: reviewerEmail,
+        action: "customer_verified",
+        targetCollection: "users",
+        targetDocId: userId,
+        reason: "Customer KYC approved",
+      });
 
       // Set custom claim isVerified = true
       try {
@@ -368,12 +385,26 @@ export const reviewCustomerVerification = guardedOnCall<ReviewCustomerData>(
         {
           customerVerificationStatus: "rejected",
           verificationStatus: "rejected",
+          isPendingReview: false,
+          isProfileVerified: false,
           isVerifiedCustomer: false,
+          rejectionReason: reason,
           kycRejectionReason: reason,
+          reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+          reviewedBy: reviewerEmail || request.auth.uid,
           verificationReviewedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
+
+      await writeOperationalAuditLog({
+        actorUid: request.auth.uid,
+        actorEmail: reviewerEmail,
+        action: "customer_rejected",
+        targetCollection: "users",
+        targetDocId: userId,
+        reason,
+      });
 
       // Set custom claim isVerified = false
       try {
@@ -459,18 +490,25 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       driverData.photoVerificationStatus === "pending_review" ||
       pendingPhoto.length > 0;
 
+    const reviewerEmail = String(request.auth.token.email ?? "").trim();
+
     if (approved) {
+      const isVehicleVerified = driverData.isVehicleVerified === true;
       const updatePayload: Record<string, any> = {
         verificationStatus: "approved",
+        isPendingReview: false,
         isProfileVerified: true,
+        canGoOnline: isVehicleVerified,
         isActive: true,
+        rejectionReason: "",
         profileRejectionReason: "",
+        reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+        reviewedBy: reviewerEmail || request.auth.uid,
         profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
 
       if (isPhotoResubmission && pendingPhoto) {
         updatePayload.photoUrl = pendingPhoto;
-        updatePayload.photoURL = pendingPhoto;
         updatePayload.pendingPhotoUrl = admin.firestore.FieldValue.delete();
         updatePayload.isPendingPhotoReview = false;
         updatePayload.photoVerificationStatus = "approved";
@@ -479,10 +517,21 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
 
       await driverRef.set(updatePayload, { merge: true });
 
+      await writeOperationalAuditLog({
+        actorUid: request.auth.uid,
+        actorEmail: reviewerEmail,
+        action: isPhotoResubmission ? "driver_photo_approved" : "driver_verified",
+        targetCollection: "drivers",
+        targetDocId: driverId,
+        reason: isPhotoResubmission
+          ? "Resubmitted driver profile photo approved"
+          : "Driver profile verification approved",
+      });
+
       if (isPhotoResubmission && pendingPhoto) {
         try {
           await db().collection("users").doc(driverId).set(
-            { photoUrl: pendingPhoto, photoURL: pendingPhoto },
+            { photoUrl: pendingPhoto },
             { merge: true }
           );
           await admin.auth().updateUser(driverId, { photoURL: pendingPhoto });
@@ -569,13 +618,27 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       await driverRef.set(
         {
           verificationStatus: "rejected",
+          isPendingReview: false,
           isProfileVerified: false,
+          canGoOnline: false,
           isActive: false,
+          rejectionReason: reason,
           profileRejectionReason: reason,
+          reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+          reviewedBy: reviewerEmail || request.auth.uid,
           rejectedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
+
+      await writeOperationalAuditLog({
+        actorUid: request.auth.uid,
+        actorEmail: reviewerEmail,
+        action: "driver_rejected",
+        targetCollection: "drivers",
+        targetDocId: driverId,
+        reason,
+      });
 
       try {
         const userRecord = await admin.auth().getUser(driverId);

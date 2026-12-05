@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -45,9 +46,34 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                 CustomerVerification.pending,
               ])
           .snapshots()
-          .map((snap) => snap.docs);
+          .map((snap) {
+            final list = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
+                snap.docs);
+            // FIFO ordering: review oldest submissions first, one after another.
+            list.sort((a, b) {
+              DateTime? ts(Map<String, dynamic> d) {
+                final v = d['submittedAt'] ?? d['kycSubmittedAt'] ?? d['updatedAt'];
+                if (v is Timestamp) return v.toDate();
+                if (v is String) return DateTime.tryParse(v);
+                return null;
+              }
+              final ta = ts(a.data()) ?? DateTime.fromMillisecondsSinceEpoch(0);
+              final tb = ts(b.data()) ?? DateTime.fromMillisecondsSinceEpoch(0);
+              return ta.compareTo(tb);
+            });
+            return list;
+          });
     } catch (_) {
       return Stream.value(const []);
+    }
+  }
+
+  String _currentReviewer() {
+    try {
+      final u = FirebaseAuth.instance.currentUser;
+      return (u?.email?.isNotEmpty == true ? u!.email! : u?.uid) ?? '';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -55,10 +81,15 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
     try {
       await _db.collection('users').doc(uid).set(
         {
-          'verificationStatus': CustomerVerification.verified,
+          'verificationStatus': 'approved',
           CustomerVerification.fieldStatus: CustomerVerification.verified,
+          'isPendingReview': false,
+          'isProfileVerified': true,
           CustomerVerification.fieldIsVerified: true,
+          'rejectionReason': '',
           CustomerVerification.fieldRejectionReason: '',
+          'reviewedAt': FieldValue.serverTimestamp(),
+          'reviewedBy': _currentReviewer(),
           'verificationReviewedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
@@ -92,8 +123,13 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
         {
           'verificationStatus': CustomerVerification.rejected,
           CustomerVerification.fieldStatus: CustomerVerification.rejected,
+          'isPendingReview': false,
+          'isProfileVerified': false,
           CustomerVerification.fieldIsVerified: false,
+          'rejectionReason': reason,
           CustomerVerification.fieldRejectionReason: reason,
+          'reviewedAt': FieldValue.serverTimestamp(),
+          'reviewedBy': _currentReviewer(),
           'verificationReviewedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),

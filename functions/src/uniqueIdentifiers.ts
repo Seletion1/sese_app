@@ -568,17 +568,28 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
 
     const now = admin.firestore.FieldValue.serverTimestamp();
     const isNew = !targetSnap.exists;
+    const nameParts = fullName.split(/\s+/).filter(Boolean);
+    const derivedFirstName = nameParts[0] ?? "";
+    const derivedLastName =
+      nameParts.length >= 2 ? nameParts[nameParts.length - 1] : "";
+    const derivedMiddleName =
+      nameParts.length >= 3 ? nameParts.slice(1, -1).join(" ") : "";
+    const residentialAddress = String(data.address ?? "").trim();
+    const normNin = data.ninNumber ? normalizeIdentifier("nin", data.ninNumber) : "";
 
     tx.set(
       userRef,
       {
         uid,
+        firstName: derivedFirstName,
+        middleName: derivedMiddleName,
+        lastName: derivedLastName,
         fullName,
         ...(normPhone ? { phoneNumber: normPhone, phoneNumberE164: normPhone } : {}),
         ...(normEmail ? { email: normEmail } : {}),
         role,
-        address: data.address ?? "",
-        ...(data.ninNumber ? { ninNumber: normalizeIdentifier("nin", data.ninNumber) } : {}),
+        residentialAddress,
+        ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
         ...(data.bvn ? { bvn: normalizeIdentifier("bvn", data.bvn) } : {}),
         ...(data.passportNumber ? { passportNumber: normalizeIdentifier("passport", data.passportNumber) } : {}),
         ...(data.dateOfBirth ? { dateOfBirth: data.dateOfBirth } : {}),
@@ -586,7 +597,16 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
         ...(data.occupation ? { occupation: data.occupation } : {}),
         ...(data.orgName ? { orgName: data.orgName } : {}),
         updatedAt: now,
-        ...(isNew ? { createdAt: now } : {}),
+        ...(isNew
+          ? {
+              createdAt: now,
+              verificationStatus: "unverified",
+              customerVerificationStatus: "unverified",
+              isPendingReview: false,
+              isProfileVerified: false,
+              isVerifiedCustomer: false,
+            }
+          : {}),
       },
       { merge: true }
     );
@@ -596,11 +616,24 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
         driverRef,
         {
           driverId: uid,
+          firstName: derivedFirstName,
+          middleName: derivedMiddleName,
+          lastName: derivedLastName,
           fullName,
-          ...(normPhone ? { phone: normPhone, phoneNumber: normPhone, phoneNumberE164: normPhone } : {}),
+          ...(normPhone ? { phoneNumber: normPhone, phoneNumberE164: normPhone } : {}),
           ...(normEmail ? { email: normEmail, normalizedEmail: normEmail } : {}),
           updatedAt: now,
-          ...(isNew ? { createdAt: now, verificationStatus: "pending_verification", isProfileVerified: false } : {}),
+          ...(isNew
+            ? {
+                createdAt: now,
+                verificationStatus: "unverified",
+                isPendingReview: false,
+                isProfileVerified: false,
+                isVehicleVerified: false,
+                canGoOnline: false,
+                isActive: false,
+              }
+            : {}),
         },
         { merge: true }
       );
@@ -617,11 +650,17 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
 // ── 5. Callable: updateProfile ───────────────────────────────────────────────
 
 export interface UpdateProfileData {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
   fullName?: string;
   phoneNumber?: string;
+  secondaryPhoneNumber?: string;
   secondaryPhone?: string;
   email?: string;
+  residentialAddress?: string;
   address?: string;
+  nationalIdentificationNumber?: string;
   ninNumber?: string;
   bvn?: string;
   passportNumber?: string;
@@ -758,19 +797,44 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       updatedAt: now,
     };
 
-    if (data.fullName) updates.fullName = data.fullName.trim();
+    const incomingFirst = data.firstName !== undefined ? String(data.firstName).trim() : undefined;
+    const incomingMiddle = data.middleName !== undefined ? String(data.middleName).trim() : undefined;
+    const incomingLast = data.lastName !== undefined ? String(data.lastName).trim() : undefined;
+    if (incomingFirst !== undefined) updates.firstName = incomingFirst;
+    if (incomingMiddle !== undefined) updates.middleName = incomingMiddle;
+    if (incomingLast !== undefined) updates.lastName = incomingLast;
+
+    const computedFullName =
+      incomingFirst !== undefined || incomingMiddle !== undefined || incomingLast !== undefined
+        ? [
+            incomingFirst ?? String(current.firstName ?? "").trim(),
+            incomingMiddle ?? String(current.middleName ?? "").trim(),
+            incomingLast ?? String(current.lastName ?? "").trim(),
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : data.fullName
+          ? data.fullName.trim()
+          : "";
+    if (computedFullName) updates.fullName = computedFullName;
+
     if (data.phoneNumber) {
       updates.phoneNumber = targetPhone;
       updates.phoneNumberE164 = targetPhone;
-      updates.phone = targetPhone;
-      updates.primaryPhone = targetPhone;
     }
-    if (data.secondaryPhone !== undefined) {
-      updates.secondaryPhone = String(data.secondaryPhone ?? "").trim();
+    const rawSecPhone = data.secondaryPhoneNumber ?? data.secondaryPhone;
+    if (rawSecPhone !== undefined) {
+      updates.secondaryPhoneNumber = String(rawSecPhone ?? "").trim();
     }
     if (data.email !== undefined) updates.email = targetEmail;
-    if (data.address !== undefined) updates.address = data.address.trim();
-    if (data.ninNumber !== undefined) updates.ninNumber = targetNin;
+    const rawAddress = data.residentialAddress ?? data.address;
+    if (rawAddress !== undefined) {
+      updates.residentialAddress = String(rawAddress).trim();
+    }
+    const rawNin = data.nationalIdentificationNumber ?? data.ninNumber;
+    if (rawNin !== undefined) {
+      updates.nationalIdentificationNumber = normalizeIdentifier("nin", rawNin);
+    }
     if (data.bvn !== undefined) updates.bvn = targetBvn;
     if (data.passportNumber !== undefined) updates.passportNumber = targetPassport;
     if (data.dateOfBirth !== undefined) updates.dateOfBirth = data.dateOfBirth;
@@ -793,21 +857,26 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       tx.set(userRef, { ...updates, createdAt: now }, { merge: true });
     }
 
-    // Sync contact info to driver doc whenever a driver profile exists
+    // Sync canonical contact/name fields to driver doc whenever a driver profile exists
     // (covers dual-role users whose users/{uid}.role is still "customer").
     const role = String(current.role ?? "");
     if (driverSnap.exists || role === "driver" || role === "both") {
       const driverUpdates: Record<string, any> = { updatedAt: now };
-      if (data.fullName) driverUpdates.fullName = data.fullName.trim();
+      if (incomingFirst !== undefined) driverUpdates.firstName = incomingFirst;
+      if (incomingMiddle !== undefined) driverUpdates.middleName = incomingMiddle;
+      if (incomingLast !== undefined) driverUpdates.lastName = incomingLast;
+      if (computedFullName) driverUpdates.fullName = computedFullName;
       if (data.phoneNumber) {
-        driverUpdates.phone = targetPhone;
         driverUpdates.phoneNumber = targetPhone;
         driverUpdates.phoneNumberE164 = targetPhone;
       }
-      if (data.secondaryPhone !== undefined) {
-        driverUpdates.secondaryPhone = String(data.secondaryPhone ?? "").trim();
+      if (rawSecPhone !== undefined) {
+        driverUpdates.secondaryPhoneNumber = String(rawSecPhone ?? "").trim();
       }
       if (data.email !== undefined) driverUpdates.email = targetEmail;
+      if (rawAddress !== undefined && String(rawAddress).trim()) {
+        driverUpdates.residentialAddress = String(rawAddress).trim();
+      }
       if (data.dateOfBirth !== undefined && String(data.dateOfBirth).trim()) {
         driverUpdates.dateOfBirth = String(data.dateOfBirth).trim();
       }
@@ -1384,35 +1453,46 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
       });
 
       const firstName = String(data.firstName ?? "").trim();
+      const middleName = String((data as any).middleName ?? "").trim();
       const lastName = String(data.lastName ?? "").trim();
-      const fullName = `${firstName} ${lastName}`.trim();
+      const fullName = [firstName, middleName, lastName].filter(Boolean).join(" ");
+      const nowServerTs = admin.firestore.FieldValue.serverTimestamp();
       const nowIso = new Date().toISOString();
       const idTypeStr = String(data.idType ?? "").trim();
       const isLicense = idTypeStr.toLowerCase().includes("license");
+      const isNin = idTypeStr.toLowerCase().includes("nin") || idTypeStr.toLowerCase().includes("national");
+      const rawIdNum = String(data.idNumber ?? "").trim();
+      const residentialAddress = String((data as any).residentialAddress ?? data.homeAddress ?? "").trim();
+      const normNin = isNin && rawIdNum
+        ? normalizeIdentifier("nin", rawIdNum)
+        : ((data as any).nationalIdentificationNumber
+            ? normalizeIdentifier("nin", String((data as any).nationalIdentificationNumber))
+            : "");
 
       tx.set(
         driverRef,
         {
           driverId,
-          fullName,
           firstName,
+          middleName,
           lastName,
+          fullName,
           phoneNumber: normPhone,
           phoneNumberE164: normPhone,
           dateOfBirth: data.dateOfBirth,
           gender: data.gender,
           country: data.country,
           stateOrRegion: data.stateOrRegion ?? null,
-          homeAddress: data.homeAddress,
-          address: data.homeAddress,
+          residentialAddress,
           latitude: data.latitude,
           longitude: data.longitude,
           idType: idTypeStr,
-          idNumber: String(data.idNumber ?? "").trim(),
-          ...(isLicense && String(data.idNumber ?? "").trim()
+          idNumber: rawIdNum,
+          ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
+          ...(isLicense && rawIdNum
             ? {
-                licenseNo: String(data.idNumber ?? "").trim(),
-                licenseNumber: String(data.idNumber ?? "").trim(),
+                driversLicenseNumber: rawIdNum,
+                licenseNo: rawIdNum,
               }
             : {}),
           ...(data.idExpiryDate
@@ -1424,21 +1504,23 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           idFrontUrl: data.idFrontUrl,
           idBackUrl: data.idBackUrl,
           selfieUrl: data.selfieUrl,
+          photoUrl: data.selfieUrl,
           emergencyContact: {
             name: data.kinName,
             relationship: data.kinRelationship,
-            phone: normalizeIdentifier("phone", data.kinPhone),
-            address: data.kinAddress ?? "",
+            phoneNumber: normalizeIdentifier("phone", data.kinPhone),
+            residentialAddress: data.kinAddress ?? "",
           },
-          profileStatus: "pending_verification",
-          verificationStatus: "pending",
+          verificationStatus: "pending_review",
           isPendingReview: true,
           isProfileVerified: false,
           isVehicleVerified: false,
           canGoOnline: false,
           isActive: false,
+          rejectionReason: "",
+          submittedAt: nowServerTs,
           onboardingStep2CompletedAt: nowIso,
-          updatedAt: nowIso,
+          updatedAt: nowServerTs,
         },
         { merge: true }
       );
@@ -1515,8 +1597,18 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
       });
 
       const firstName = String(data.firstName ?? "").trim();
+      const middleName = String((data as any).middleName ?? "").trim();
       const lastName = String(data.lastName ?? "").trim();
-      const fullName = `${firstName} ${lastName}`.trim();
+      const fullName = [firstName, middleName, lastName].filter(Boolean).join(" ");
+      const residentialAddress = String((data as any).residentialAddress ?? data.address ?? "").trim();
+      const idTypeStr = String(data.idType ?? "").trim();
+      const rawIdNum = String(data.idNumber ?? "").trim();
+      const isNin = idTypeStr.toLowerCase().includes("nin") || idTypeStr.toLowerCase().includes("national");
+      const normNin = isNin && rawIdNum
+        ? normalizeIdentifier("nin", rawIdNum)
+        : ((data as any).nationalIdentificationNumber
+            ? normalizeIdentifier("nin", String((data as any).nationalIdentificationNumber))
+            : "");
 
       const authEmail = String(request.auth?.token.email ?? "").trim();
       const payloadEmail = String(data.email ?? "").trim();
@@ -1527,31 +1619,42 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
 
       const updates: Record<string, any> = {
         firstName,
+        middleName,
         lastName,
         fullName,
+        dateOfBirth: data.dateOfBirth,
+        residentialAddress,
+        ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
+        ...(data.selfieUrl ? { photoUrl: data.selfieUrl } : {}),
         verificationStatus: "pending_review",
         customerVerificationStatus: "pending_review",
+        isPendingReview: true,
+        isProfileVerified: false,
         isVerifiedCustomer: false,
+        rejectionReason: "",
         kycRejectionReason: "",
         kycData: {
           firstName,
+          middleName,
           lastName,
           fullName,
           dateOfBirth: data.dateOfBirth,
           gender: data.gender,
-          residentialAddress: data.address,
+          residentialAddress,
           proofOfAddressUrl: data.proofOfAddressUrl ?? "",
           occupation: data.occupation,
           orgName: data.orgName,
           orgAddress: data.orgAddress,
-          idType: data.idType,
-          idNumber: String(data.idNumber ?? "").trim(),
+          idType: idTypeStr,
+          idNumber: rawIdNum,
+          ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
           idFrontUrl: data.idFrontUrl ?? "",
           idBackUrl: data.idBackUrl ?? "",
           selfieUrl: data.selfieUrl,
         },
         submittedAt: admin.firestore.FieldValue.serverTimestamp(),
         kycSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
 
       if (effectiveEmail) {

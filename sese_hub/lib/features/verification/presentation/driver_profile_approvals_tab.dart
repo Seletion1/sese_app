@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -187,12 +188,21 @@ class _DriverProfileApprovalsTabState
           (data?[DriverVerification.fieldPendingPhotoUrl] ?? '')
               .toString()
               .trim();
+      String reviewer = '';
+      try {
+        final u = FirebaseAuth.instance.currentUser;
+        reviewer = (u?.email?.isNotEmpty == true ? u!.email! : u?.uid) ?? '';
+      } catch (_) {}
       final update = <String, dynamic>{
         'profileStatus': 'approved',
         DriverVerification.fieldStatus: DriverVerification.approved,
         DriverVerification.fieldProfileVerified: true,
         'isPendingReview': false,
         'isActive': true,
+        'rejectionReason': '',
+        'profileRejectionReason': '',
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'reviewedBy': reviewer,
         'profileApprovedAt': FieldValue.serverTimestamp(),
         DriverVerification.fieldLastPhotoApprovedAt:
             FieldValue.serverTimestamp(),
@@ -260,8 +270,19 @@ class _DriverProfileApprovalsTabState
               DriverVerification.fieldStatus: DriverVerification.rejected,
               DriverVerification.fieldProfileVerified: false,
               'isPendingReview': false,
+              'canGoOnline': false,
               'isActive': false,
+              'rejectionReason': reason,
               'profileRejectionReason': reason,
+              'reviewedAt': FieldValue.serverTimestamp(),
+              'reviewedBy': () {
+                try {
+                  final u = FirebaseAuth.instance.currentUser;
+                  return (u?.email?.isNotEmpty == true ? u!.email! : u?.uid) ?? '';
+                } catch (_) {
+                  return '';
+                }
+              }(),
               if (pendingPhotoUrl.isNotEmpty) ...{
                 DriverVerification.fieldIsPendingPhotoReview: false,
                 DriverVerification.fieldPhotoVerificationStatus: 'rejected',

@@ -423,11 +423,20 @@ class _VerificationBanner extends StatelessWidget {
             final data = snapshot.data?.data();
             if (data == null) return const SizedBox.shrink();
             final status =
-                (data[CustomerVerification.fieldStatus] ?? '').toString();
+                (data[CustomerVerification.fieldStatus] ??
+                        data['verificationStatus'] ??
+                        '')
+                    .toString()
+                    .toLowerCase();
             final verified =
                 status == CustomerVerification.verified ||
-                    data[CustomerVerification.fieldIsVerified] == true;
-            if (verified || status == CustomerVerification.pending) {
+                    status == 'approved' ||
+                    data[CustomerVerification.fieldIsVerified] == true ||
+                    data['isProfileVerified'] == true;
+            final isPending = status == CustomerVerification.pendingReview ||
+                status == CustomerVerification.pending ||
+                data['isPendingReview'] == true;
+            if (verified || isPending) {
               return const SizedBox.shrink();
             }
             return Container(
