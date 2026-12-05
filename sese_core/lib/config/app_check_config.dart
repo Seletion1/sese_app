@@ -18,10 +18,10 @@ import 'package:flutter/foundation.dart';
 /// delete it in the Firebase console and generate a new one.
 abstract final class AppCheckConfig {
   /// Public reCAPTCHA v3 site key for Web App Check attestation
-  /// (injected via --dart-define=RECAPTCHA_V3_SITE_KEY=...).
+  /// (can be overridden via --dart-define=RECAPTCHA_V3_SITE_KEY=...).
   static const String webRecaptchaSiteKey = String.fromEnvironment(
     'RECAPTCHA_V3_SITE_KEY',
-    defaultValue: '',
+    defaultValue: '6LetK0AuAAAAAIxATTAnzcGRfwlh5Ux7b9slbvpo',
   );
 
   /// Debug token for sese_hub (injected via --dart-define=SESE_HUB_APP_CHECK_DEBUG_TOKEN=...).
