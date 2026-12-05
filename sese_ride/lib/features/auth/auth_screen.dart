@@ -674,17 +674,29 @@ class _AuthScreenState extends State<AuthScreen> {
         return 'Unable to establish connection. Please check your email, password, and internet connection.';
       case 'firebase-uninitialized':
         return 'System initialization error. Please restart the app.';
+      case 'unauthorized-domain':
+        return 'This web domain is not yet authorized for sign-in. Please contact support.';
+      case 'popup-blocked':
+        return 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
+      case 'popup-closed-by-user':
+      case 'cancelled-popup-request':
+        return 'Google sign-in was cancelled.';
+      case 'app-check-token-invalid':
+      case 'firebase-app-check-token-is-invalid':
+      case 'internal-error':
+        return 'Security verification failed on web. Please refresh and try again, or contact support.';
       default:
-        if (message != null &&
-            message.trim().isNotEmpty &&
-            !message.toLowerCase().contains('com.sesetech') &&
-            !message.toLowerCase().contains('requests from this android client') &&
-            !message.toLowerCase().contains('channel-error') &&
-            !message.toLowerCase().contains('platformexception') &&
-            !message.toLowerCase().contains('exception') &&
-            !message.contains('{') &&
-            !message.contains(']')) {
-          return message.trim();
+        final trimmed = message?.trim() ?? '';
+        if (trimmed.isNotEmpty &&
+            trimmed.toLowerCase() != 'error' &&
+            !trimmed.toLowerCase().contains('com.sesetech') &&
+            !trimmed.toLowerCase().contains('requests from this android client') &&
+            !trimmed.toLowerCase().contains('channel-error') &&
+            !trimmed.toLowerCase().contains('platformexception') &&
+            !trimmed.toLowerCase().contains('exception') &&
+            !trimmed.contains('{') &&
+            !trimmed.contains(']')) {
+          return trimmed;
         }
         return 'Authentication failed. Please verify your details and try again.';
     }

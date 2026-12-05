@@ -17,6 +17,13 @@ import 'package:flutter/foundation.dart';
 /// builds and never commit real tokens to a public repo. If one leaks,
 /// delete it in the Firebase console and generate a new one.
 abstract final class AppCheckConfig {
+  /// Public reCAPTCHA v3 site key for Web App Check attestation
+  /// (injected via --dart-define=RECAPTCHA_V3_SITE_KEY=...).
+  static const String webRecaptchaSiteKey = String.fromEnvironment(
+    'RECAPTCHA_V3_SITE_KEY',
+    defaultValue: '',
+  );
+
   /// Debug token for sese_hub (injected via --dart-define=SESE_HUB_APP_CHECK_DEBUG_TOKEN=...).
   static String get seseHubDebugToken {
     assert(!kReleaseMode, 'Debug tokens must not be present in release builds');

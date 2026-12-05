@@ -908,46 +908,35 @@
     }
 
     .app-icon {
-      width: 50px;
-      height: 50px;
-      border-radius: 13px;
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: 900;
-      font-size: 1.1rem;
-      color: #121212;
-      background: linear-gradient(135deg, #FFC107 0%, #FF9800 100%);
-      box-shadow: 0 6px 14px var(--seseGoldGlow);
+      background: #121212;
+      border: 1px solid rgba(255, 184, 0, 0.28);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+      overflow: hidden;
+      padding: 2px;
       flex-shrink: 0;
     }
 
-    .app-icon--play {
-      background: linear-gradient(135deg, #7C4DFF 0%, #00B0FF 100%);
-      color: #FFFFFF;
-      box-shadow: 0 8px 20px rgba(124, 77, 255, 0.25);
-    }
-
-    .app-icon--access {
-      background: linear-gradient(135deg, #00E676 0%, #00BFA5 100%);
-      color: #121212;
-      box-shadow: 0 8px 20px rgba(0, 230, 118, 0.22);
-    }
-
-    .app-icon--hub {
-      background: linear-gradient(135deg, #2C2C38 0%, #1A1A20 100%);
-      color: var(--seseGold);
-      border: 1px solid var(--seseGoldBorder);
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+    .app-icon svg,
+    .app-icon img {
+      width: 100%;
+      height: 100%;
+      display: block;
     }
 
     .app-badge {
-      font-size: 0.68rem;
+      font-size: 0.64rem;
       font-weight: 800;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
       text-transform: uppercase;
-      padding: 4px 10px;
+      padding: 3px 8px;
       border-radius: 999px;
+      white-space: nowrap;
       background: rgba(0, 230, 118, 0.14);
       color: #00E676;
       border: 1px solid rgba(0, 230, 118, 0.35);
@@ -1340,7 +1329,19 @@
           <div class="app-list">
             <!-- 1. SeseRide (Live on Web) -->
             <article class="app-row">
-              <div class="app-icon" aria-hidden="true">SR</div>
+              <div class="app-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+                  <defs>
+                    <linearGradient id="logoRideGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFC107" />
+                      <stop offset="50%" stop-color="#FF9800" />
+                      <stop offset="100%" stop-color="#E65100" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 176,92 A 188,188 0 1,0 324,92" fill="none" stroke="url(#logoRideGold)" stroke-width="32" stroke-linecap="round" />
+                  <text x="250" y="286" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="112" fill="#FFB300" text-anchor="middle">SeSe</text>
+                </svg>
+              </div>
               <div class="app-row-body">
                 <div class="app-row-head">
                   <h3>SeseRide</h3>
@@ -1358,7 +1359,20 @@
 
             <!-- 2. SeseHub (Live Internal Ops Web Portal) -->
             <article class="app-row">
-              <div class="app-icon app-icon--hub" aria-hidden="true">SH</div>
+              <div class="app-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+                  <defs>
+                    <linearGradient id="logoHubGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFC107" />
+                      <stop offset="50%" stop-color="#FF9800" />
+                      <stop offset="100%" stop-color="#E65100" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 176,92 A 188,188 0 1,0 324,92" fill="none" stroke="url(#logoHubGold)" stroke-width="32" stroke-linecap="round" />
+                  <text x="250" y="256" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="108" fill="#FFB300" text-anchor="middle">SeSe</text>
+                  <text x="250" y="334" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="56" letter-spacing="10" fill="#FFB300" text-anchor="middle">HUB</text>
+                </svg>
+              </div>
               <div class="app-row-body">
                 <div class="app-row-head">
                   <h3>SeseHub</h3>
@@ -1376,7 +1390,20 @@
 
             <!-- 3. SesePlay -->
             <article class="app-row">
-              <div class="app-icon app-icon--play" aria-hidden="true">SP</div>
+              <div class="app-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+                  <defs>
+                    <linearGradient id="logoPlayGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFC107" />
+                      <stop offset="50%" stop-color="#FF9800" />
+                      <stop offset="100%" stop-color="#E65100" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 176,92 A 188,188 0 1,0 324,92" fill="none" stroke="url(#logoPlayGold)" stroke-width="32" stroke-linecap="round" />
+                  <text x="250" y="256" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="108" fill="#FFB300" text-anchor="middle">SeSe</text>
+                  <text x="250" y="334" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="54" letter-spacing="8" fill="#FFB300" text-anchor="middle">PLAY</text>
+                </svg>
+              </div>
               <div class="app-row-body">
                 <div class="app-row-head">
                   <h3>SesePlay</h3>
@@ -1394,7 +1421,21 @@
 
             <!-- 4. Access Code -->
             <article class="app-row">
-              <div class="app-icon app-icon--access" aria-hidden="true">AC</div>
+              <div class="app-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+                  <defs>
+                    <linearGradient id="logoAccessGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFC107" />
+                      <stop offset="50%" stop-color="#FF9800" />
+                      <stop offset="100%" stop-color="#E65100" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 176,92 A 188,188 0 1,0 324,92" fill="none" stroke="url(#logoAccessGold)" stroke-width="32" stroke-linecap="round" />
+                  <path d="M 200,248 L 200,206 A 50,50 0 0,1 300,206 L 300,248" fill="none" stroke="#FFB800" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+                  <rect x="166" y="248" width="168" height="122" rx="22" fill="none" stroke="#FFB800" stroke-width="26" stroke-linejoin="round" />
+                  <circle cx="250" cy="306" r="18" fill="#FFB800" />
+                </svg>
+              </div>
               <div class="app-row-body">
                 <div class="app-row-head">
                   <h3>Access Code</h3>

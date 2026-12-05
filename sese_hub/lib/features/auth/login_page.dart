@@ -202,17 +202,29 @@ class _LoginPageState extends State<LoginPage> {
         return 'Google sign-in failed. Please verify Google Play Services and try again.';
       case 'google-id-token-missing':
         return 'Google returned no security token. Please verify app registration and try again.';
+      case 'unauthorized-domain':
+        return 'This web domain is not yet authorized for sign-in. Please add it in Firebase Auth settings.';
+      case 'popup-blocked':
+        return 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
+      case 'popup-closed-by-user':
+      case 'cancelled-popup-request':
+        return 'Google sign-in was cancelled.';
+      case 'app-check-token-invalid':
+      case 'firebase-app-check-token-is-invalid':
+      case 'internal-error':
+        return 'Security verification failed on web. Please verify Web App Check configuration.';
       default:
-        if (fallbackMessage != null &&
-            fallbackMessage.isNotEmpty &&
-            !fallbackMessage.toLowerCase().contains('com.sesetech') &&
-            !fallbackMessage.toLowerCase().contains('requests from this android client') &&
-            !fallbackMessage.toLowerCase().contains('internal error') &&
-            !fallbackMessage.toLowerCase().contains('exception') &&
-            !fallbackMessage.toLowerCase().contains('unauthenticated') &&
-            !fallbackMessage.contains('{') &&
-            !fallbackMessage.contains(']')) {
-          return fallbackMessage;
+        final trimmed = fallbackMessage?.trim() ?? '';
+        if (trimmed.isNotEmpty &&
+            trimmed.toLowerCase() != 'error' &&
+            !trimmed.toLowerCase().contains('com.sesetech') &&
+            !trimmed.toLowerCase().contains('requests from this android client') &&
+            !trimmed.toLowerCase().contains('internal error') &&
+            !trimmed.toLowerCase().contains('exception') &&
+            !trimmed.toLowerCase().contains('unauthenticated') &&
+            !trimmed.contains('{') &&
+            !trimmed.contains(']')) {
+          return trimmed;
         }
         return 'Sign-in failed. Please verify your credentials and try again.';
     }

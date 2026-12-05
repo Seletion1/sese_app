@@ -22,8 +22,8 @@ abstract final class AppCheckService {
     required String appId,
     String? channelName,
   }) async {
-    // 1. Native debug token pinning (Debug builds ONLY)
-    if (kDebugMode) {
+    // 1. Native debug token pinning (Mobile debug builds ONLY)
+    if (kDebugMode && !kIsWeb) {
       final debugToken = AppCheckConfig.debugTokenFor(appId);
       if (debugToken.isNotEmpty) {
         debugPrint('[$appId] Initializing App Check with debug token: $debugToken');
@@ -39,20 +39,33 @@ abstract final class AppCheckService {
     // 2. Activate App Check with strict environment separation
     final rawToken = AppCheckConfig.debugTokenFor(appId).trim();
     final String? debugToken = rawToken.isNotEmpty ? rawToken : null;
+    final webSiteKey = AppCheckConfig.webRecaptchaSiteKey.trim();
 
     try {
-      await FirebaseAppCheck.instance.activate(
-        providerAndroid: kReleaseMode
-            ? const AndroidPlayIntegrityProvider()
-            : AndroidDebugProvider(
-                debugToken: debugToken,
-              ),
-        providerApple: kReleaseMode
-            ? const AppleAppAttestWithDeviceCheckFallbackProvider()
-            : AppleDebugProvider(
-                debugToken: debugToken,
-              ),
-      );
+      if (kIsWeb) {
+        if (webSiteKey.isEmpty) {
+          debugPrint(
+            '[$appId] Web App Check skipped: RECAPTCHA_V3_SITE_KEY is not configured.',
+          );
+          return;
+        }
+        await FirebaseAppCheck.instance.activate(
+          providerWeb: ReCaptchaV3Provider(webSiteKey),
+        );
+      } else {
+        await FirebaseAppCheck.instance.activate(
+          providerAndroid: kReleaseMode
+              ? const AndroidPlayIntegrityProvider()
+              : AndroidDebugProvider(
+                  debugToken: debugToken,
+                ),
+          providerApple: kReleaseMode
+              ? const AppleAppAttestWithDeviceCheckFallbackProvider()
+              : AppleDebugProvider(
+                  debugToken: debugToken,
+                ),
+        );
+      }
       if (kDebugMode) {
         debugPrint('[$appId] FirebaseAppCheck activated successfully (release: $kReleaseMode).');
       }
