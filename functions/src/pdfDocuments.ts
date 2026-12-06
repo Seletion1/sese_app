@@ -116,6 +116,11 @@ export interface TripReceiptPdfData {
   baseFare?: number;
   totalFare: number;
   paymentMethod: string;
+  // Optional cross-border FX breakdown when buyerCurrencyCode != tripCurrencyCode
+  buyerCurrencyCode?: string;
+  buyerCurrencySymbol?: string;
+  buyerChargedAmount?: number;
+  appliedFxRate?: number;
 }
 
 export interface DailyDriverStat {

@@ -707,6 +707,22 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
             : undefined,
         totalFare,
         paymentMethod: String(after.paymentMethod ?? "Wallet / Cash"),
+        buyerCurrencyCode:
+          typeof after.buyerCurrencyCode === "string"
+            ? after.buyerCurrencyCode.toUpperCase()
+            : undefined,
+        buyerCurrencySymbol:
+          typeof after.buyerCurrencySymbol === "string"
+            ? after.buyerCurrencySymbol
+            : undefined,
+        buyerChargedAmount:
+          typeof after.buyerChargedAmount === "number"
+            ? after.buyerChargedAmount
+            : undefined,
+        appliedFxRate:
+          typeof after.appliedFxRate === "number"
+            ? after.appliedFxRate
+            : undefined,
       };
 
       const pdf = await generateTripReceiptPdf(receiptData, tpl);

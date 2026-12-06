@@ -10,6 +10,7 @@ import '../../settings/calling_config_screen.dart';
 import 'email_documents_config_screen.dart';
 import 'ai_verification_config_screen.dart';
 import '../../verification/presentation/ai_approved_audit_screen.dart';
+import '../../../widgets/exchange_rate_sync_status_card.dart';
 import 'referral_payouts_screen.dart';
 
 class GlobalConfigScreen extends StatefulWidget {
@@ -1667,6 +1668,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             : 'Currency conversion API key from exchangerate-api.com',
                         onChanged: (_) => setState(() {}),
                       ),
+                      const ExchangeRateSyncStatusCard(),
                     ],
                   ),
                 ),

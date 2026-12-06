@@ -29,6 +29,13 @@ import { guardedOnCall } from "./accountGuard";
 import { fetchRoute } from "./routing";
 import { computeFares } from "./pricing";
 import { generateFareToken } from "./fareToken";
+import {
+  resolveCountryFromCoordinates,
+  getCountryMeta,
+  getCurrencySymbol,
+  getCachedExchangeRates,
+  convertCurrencyAmount,
+} from "./exchangeRates";
 
 export {
   createTrip,
@@ -222,6 +229,13 @@ export {
   onCustomerVerificationSubmittedRunAiCheck,
 } from "./aiVerification";
 
+export {
+  syncDailyExchangeRates,
+  calibrateWeeklyCountryPricing,
+  syncExchangeRatesNow,
+  saveExchangeRateApiKey,
+} from "./exchangeRates";
+
 interface CalculateFareData {
   pickup: { lat: number; lng: number };
   dropoff: { lat: number; lng: number };
@@ -229,6 +243,7 @@ interface CalculateFareData {
   selectedTiers?: string[];
   countryCode?: string;
   stateOrRegion?: string;
+  buyerCurrencyCode?: string;
 }
 
 /**
@@ -253,7 +268,15 @@ export const calculateFare = guardedOnCall<CalculateFareData>(async (request) =>
   }
   const uid = request.auth.uid;
 
-  const { pickup, dropoff, serviceType, selectedTiers, countryCode, stateOrRegion } = request.data ?? {};
+  const {
+    pickup,
+    dropoff,
+    serviceType,
+    selectedTiers,
+    countryCode,
+    stateOrRegion,
+    buyerCurrencyCode,
+  } = request.data ?? {};
 
   if (
     !pickup ||
@@ -328,17 +351,66 @@ export const calculateFare = guardedOnCall<CalculateFareData>(async (request) =>
     durationMins = Math.max(5.0, Math.round((distanceKm / 25) * 60)); // ~25 km/h urban speed
   }
 
-  // 2. Compute authoritative fares for requested vehicle categories or ride tiers
-  // Regional scoping: countryCode/stateOrRegion are optional — resolved via
-  // system_configs fallback chain (Global -> Country -> State) in pricing.ts
+  // 2. Resolve pickup-location country & currency (borderless: pickup pin sets trip currency)
+  const resolvedPickupCountry =
+    (typeof countryCode === "string" && countryCode.trim()
+      ? countryCode.trim().toUpperCase()
+      : resolveCountryFromCoordinates(pickup.lat, pickup.lng)) ?? "NG";
+  const pickupMeta = getCountryMeta(resolvedPickupCountry);
+  const tripCurrencyCode = pickupMeta.currencyCode;
+  const tripCurrencySymbol = pickupMeta.currencySymbol;
+
+  // Compute authoritative fares for requested vehicle categories or ride tiers
   const tiers = await computeFares({
     serviceType,
     selectedTiers,
     distanceKm,
     durationMins,
-    countryCode: typeof countryCode === "string" ? countryCode : undefined,
+    countryCode: resolvedPickupCountry,
     stateOrRegion: typeof stateOrRegion === "string" ? stateOrRegion : undefined,
   });
+
+  // Cross-border buyer FX conversion (when buyerCurrencyCode != tripCurrencyCode)
+  const cleanBuyerCurrency =
+    typeof buyerCurrencyCode === "string" && buyerCurrencyCode.trim().length === 3
+      ? buyerCurrencyCode.trim().toUpperCase()
+      : tripCurrencyCode;
+  const buyerCurrencySymbol = getCurrencySymbol(cleanBuyerCurrency);
+  let appliedFxRate = 1;
+  let enrichedTiers: Array<
+    (typeof tiers)[number] & {
+      buyerFareAmount?: number;
+      buyerFareFormatted?: string;
+    }
+  > = tiers;
+
+  if (cleanBuyerCurrency !== tripCurrencyCode) {
+    try {
+      const usdRates = await getCachedExchangeRates();
+      const probe = convertCurrencyAmount(
+        1,
+        tripCurrencyCode,
+        cleanBuyerCurrency,
+        usdRates
+      );
+      appliedFxRate = probe.appliedFxRate;
+      enrichedTiers = tiers.map((t) => {
+        const conv = convertCurrencyAmount(
+          t.fareAmount,
+          tripCurrencyCode,
+          cleanBuyerCurrency,
+          usdRates
+        );
+        return {
+          ...t,
+          buyerFareAmount: conv.convertedAmount,
+          buyerFareFormatted: `${buyerCurrencySymbol}${conv.convertedAmount.toLocaleString("en-US", { minimumFractionDigits: conv.convertedAmount % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`,
+        };
+      });
+    } catch (fxErr) {
+      console.warn("calculateFare FX conversion fallback to local currency:", fxErr);
+    }
+  }
 
   // 3. Generate signed tamper-proof fare token
   const fareToken = generateFareToken({
@@ -355,7 +427,13 @@ export const calculateFare = guardedOnCall<CalculateFareData>(async (request) =>
   return {
     distanceKm,
     durationMins,
-    tiers,
+    tripCountryCode: resolvedPickupCountry,
+    tripCurrencyCode,
+    tripCurrencySymbol,
+    buyerCurrencyCode: cleanBuyerCurrency,
+    buyerCurrencySymbol,
+    appliedFxRate,
+    tiers: enrichedTiers,
     fareToken,
   };
 });

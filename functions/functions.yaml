@@ -2134,6 +2134,76 @@
       },
       "entryPoint": "onCustomerVerificationSubmittedRunAiCheck"
     },
+    "syncDailyExchangeRates": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 256,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "region": [
+        "us-central1"
+      ],
+      "labels": {},
+      "scheduleTrigger": {
+        "schedule": "0 0 * * *",
+        "retryConfig": {},
+        "timeZone": "UTC"
+      },
+      "entryPoint": "syncDailyExchangeRates"
+    },
+    "calibrateWeeklyCountryPricing": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 256,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "region": [
+        "us-central1"
+      ],
+      "labels": {},
+      "scheduleTrigger": {
+        "schedule": "0 0 * * 1",
+        "retryConfig": {},
+        "timeZone": "UTC"
+      },
+      "entryPoint": "calibrateWeeklyCountryPricing"
+    },
+    "syncExchangeRatesNow": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "syncExchangeRatesNow"
+    },
+    "saveExchangeRateApiKey": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "saveExchangeRateApiKey"
+    },
     "calculateFare": {
       "platform": "gcfv2",
       "availableMemoryMb": null,

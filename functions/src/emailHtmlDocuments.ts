@@ -259,6 +259,17 @@ export function renderTripReceiptHtml(
     data.currencyCode,
     data.currencySymbol
   );
+  const crossBorderSubtitle =
+    data.buyerCurrencyCode &&
+    data.buyerCurrencyCode.toUpperCase() !== data.currencyCode.toUpperCase() &&
+    typeof data.buyerChargedAmount === "number" &&
+    data.buyerChargedAmount > 0
+      ? `≈ ${formatEmailMoney(
+          data.buyerChargedAmount,
+          data.buyerCurrencyCode,
+          data.buyerCurrencySymbol
+        )} ${data.buyerCurrencyCode.toUpperCase()}`
+      : "";
 
   const routeRows: Array<[string, string]> = [
     ["Pickup Location", data.pickupAddress || "—"],
@@ -329,6 +340,7 @@ export function renderTripReceiptHtml(
         <td width="36%" valign="top" style="background-color:rgba(254,243,199,0.9);border:1.5px solid #D4A017;border-radius:8px;padding:10px 10px;">
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:9.5px;font-weight:700;color:#92400E;text-transform:uppercase;">Total Fare Paid</div>
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:800;color:#C2850A;margin-top:4px;">${escapeHtml(totalFareFormatted)}</div>
+          ${crossBorderSubtitle ? `<div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;font-weight:700;color:#78350F;margin-top:3px;">(${escapeHtml(crossBorderSubtitle)})</div>` : ""}
         </td>
       </tr>
     </table>

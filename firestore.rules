@@ -79,6 +79,43 @@ service cloud.firestore {
         );
     }
 
+    // Resolves the provisioned Hub staff role ('Super', 'Admin', 'Agent') from
+    // `hub_staff/{email}` (checking lowercase first, then exact-case fallback).
+    function getHubStaffRole() {
+      return isAuthenticated() && request.auth.token.email != null
+        ? (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower()))
+            ? get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('role', '')
+            : (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email))
+                ? get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('role', '')
+                : ''))
+        : '';
+    }
+
+    // Validates borderless country/currency/timezone profile fields written on
+    // app boot by `CountryCurrencyService` (type-safe & length-bounded).
+    function areLocaleFieldsValidOnUpdate(affected) {
+      return (!affected.hasAny(['countryCode']) ||
+          request.resource.data.countryCode == null ||
+          (request.resource.data.countryCode is string &&
+           request.resource.data.countryCode.size() <= 16)) &&
+        (!affected.hasAny(['countryName']) ||
+          request.resource.data.countryName == null ||
+          (request.resource.data.countryName is string &&
+           request.resource.data.countryName.size() <= 100)) &&
+        (!affected.hasAny(['currencyCode']) ||
+          request.resource.data.currencyCode == null ||
+          (request.resource.data.currencyCode is string &&
+           request.resource.data.currencyCode.size() <= 10)) &&
+        (!affected.hasAny(['currencySymbol']) ||
+          request.resource.data.currencySymbol == null ||
+          (request.resource.data.currencySymbol is string &&
+           request.resource.data.currencySymbol.size() <= 16)) &&
+        (!affected.hasAny(['timezone']) ||
+          request.resource.data.timezone == null ||
+          (request.resource.data.timezone is string &&
+           request.resource.data.timezone.size() <= 80));
+    }
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
@@ -669,6 +706,7 @@ service cloud.firestore {
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isActiveProtected &&
           isPhotoUpdateAllowed &&
+          areLocaleFieldsValidOnUpdate(affected) &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
               'isVehicleVerified', 'isVerifiedCustomer', 'canGoOnline',
@@ -885,6 +923,7 @@ service cloud.firestore {
           (!affected.hasAny(['documentRenewalStatus']) ||
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isVerificationStateSafe &&
+          areLocaleFieldsValidOnUpdate(affected) &&
           !affected.hasAny([
               'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',
               'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer',
@@ -1810,6 +1849,7 @@ service cloud.firestore {
       allow read: if !isProtectedSystemSecretDoc(docId) &&
         (isSuperAdmin() || isOperationsAdmin());
       allow write: if !isProtectedSystemSecretDoc(docId) &&
+        !(docId in ['exchange_rates', 'country_pricing']) &&
         isAdminAuthClaim() &&
         claimsScopeContains(scopeCodeOf('manageSystemSettings'));
     }
@@ -1870,6 +1910,45 @@ service cloud.firestore {
         (isHubStaff() &&
          exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
          get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
+    }
+    // `exchange_rates`: daily cached USD-base FX rates for cross-border
+    // conversion. Read by authenticated `sese_ride` and `sese_hub` clients;
+    // written exclusively by Cloud Functions Admin SDK (`syncDailyExchangeRates`
+    // and `syncExchangeRatesNow`).
+    match /system_config/exchange_rates {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    // `country_pricing`: per-country localized pricing baselines calibrated
+    // weekly from USD exchange rates. Read by authenticated `sese_ride` and
+    // `sese_hub` clients; Hub Super/Admin and Ops Admins may lock/edit
+    // per-country entries; Cloud Functions write via Admin SDK.
+    match /system_config/country_pricing {
+      function isValidCountryPricingConfig(data) {
+        return data is map &&
+          data.keys().hasOnly([
+            'baseCurrency', 'countries', 'lastCalibratedAt',
+            'calibratedBy', 'updatedAt', 'updatedBy'
+          ]) &&
+          (!('baseCurrency' in data) ||
+            (data.baseCurrency is string && data.baseCurrency.size() == 3)) &&
+          (!('countries' in data) ||
+            (data.countries is map && data.countries.size() <= 250)) &&
+          (!('lastCalibratedAt' in data) || data.lastCalibratedAt is timestamp) &&
+          (!('calibratedBy' in data) ||
+            (data.calibratedBy is string && data.calibratedBy.size() <= 150)) &&
+          (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+          (!('updatedBy' in data) ||
+            (data.updatedBy is string && data.updatedBy.size() <= 150));
+      }
+
+      allow read: if isAuthenticated();
+      allow create, update: if (isPrimaryHubOwner() ||
+        isSuperAdmin() ||
+        isOperationsAdmin() ||
+        (isHubStaff() && getHubStaffRole() in ['Super', 'Admin'])) &&
+        isValidCountryPricingConfig(request.resource.data);
+      allow delete: if isPrimaryHubOwner() || isSuperAdmin();
     }
     // `paystack_secrets`: server-only Paystack API credentials.
     // Never readable by mobile client apps.
@@ -1933,9 +2012,10 @@ service cloud.firestore {
       allow delete: if isPrimaryHubOwner() || isSuperAdmin();
     }
 
-    // ===== SECURE SECRETS (Email / SMTP / Statement / Payment / AI API Credentials) =====
+    // ===== SECURE SECRETS (Email / SMTP / Statement / Payment / AI / FX API Credentials) =====
     // Strictly server-only (`allow read, write: if false;`): includes
-    // `resend_config`, `payment_config`, and `ai_verification_config` (Gemini API key).
+    // `resend_config`, `payment_config`, `ai_verification_config` (Gemini API key),
+    // and `exchange_rate_config` (Exchange Rate API key).
     // Cloud Functions read/write via Firebase Admin SDK (bypasses rules) and expose
     // only masked first-4/last-4 previews via authenticated admin callables.
     match /secure_secrets/{secretId} {

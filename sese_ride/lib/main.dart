@@ -52,11 +52,13 @@ void main() async {
     mapsImplementation.useAndroidViewSurface = true;
   }
 
-  // Prime GMS availability and native Android Maps renderer immediately in parallel.
+  // Prime GMS availability, native Android Maps renderer, and borderless country/currency detection.
   // ignore: discarded_futures
   unawaited(GmsAvailability.isAvailable());
   // ignore: discarded_futures
   unawaited(GoogleMapsRendererWarmup.ensureInitialized());
+  // ignore: discarded_futures
+  unawaited(CountryCurrencyService.instance.initializeOnBoot());
 
   assert(
     !kReleaseMode || SeseUniversalMap.debugTileProviderOverride == null,
