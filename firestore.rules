@@ -1268,6 +1268,7 @@ service cloud.firestore {
     // ===== SUPPORT CHATS (AI-FIRST & HUMAN AGENT HANDOVER) =====
     function isChatParticipant(chatId) {
       return isAuthenticated() &&
+        exists(/databases/$(database)/documents/support_chats/$(chatId)) &&
         (get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('userId', '') == request.auth.uid ||
          get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('userUid', '') == request.auth.uid ||
          get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('uid', '') == request.auth.uid ||
@@ -1275,14 +1276,30 @@ service cloud.firestore {
          get(/databases/$(database)/documents/support_chats/$(chatId)).data.get('assignedAgentId', '') == request.auth.uid);
     }
     match /support_chats/{chatId} {
-      allow read: if adminSupportAccess() ||
-        (isAuthenticated() && (
+      // Split `list` vs `get`:
+      // - `list` uses direct property comparisons so Firestore's static query
+      //   planner can prove `.where('userId', isEqualTo: uid)` (and sibling
+      //   owner filters like `driverId`) satisfy the rule. `.get()` is opaque
+      //   to the query planner and caused `permission-denied` for all non-admin
+      //   users opening SeSe Assistant.
+      // - Participant check comes FIRST so regular users short-circuit without
+      //   evaluating `adminSupportAccess()`.
+      // - `get` retains `.get(field, '')` so reading a single doc is safe even
+      //   when optional sibling identity fields are absent.
+      allow list: if (isAuthenticated() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.userUid == request.auth.uid ||
+          resource.data.uid == request.auth.uid ||
+          resource.data.driverId == request.auth.uid ||
+          resource.data.assignedAgentId == request.auth.uid
+        )) || adminSupportAccess();
+      allow get: if (isAuthenticated() && (
           resource.data.get('userId', '') == request.auth.uid ||
           resource.data.get('userUid', '') == request.auth.uid ||
           resource.data.get('uid', '') == request.auth.uid ||
           resource.data.get('driverId', '') == request.auth.uid ||
           resource.data.get('assignedAgentId', '') == request.auth.uid
-        ));
+        )) || adminSupportAccess();
       allow create: if isAuthenticated() && isNotSuspended() &&
         (!('assignedAgentId' in request.resource.data) || request.resource.data.assignedAgentId == null) &&
         (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
@@ -1296,7 +1313,7 @@ service cloud.firestore {
         (request.resource.data.get('status', 'ai_active') in ['ai_active', 'open', 'pending', 'queued', 'pending_agent', 'agent_connected']) &&
         (!request.resource.data.keys().hasAny(['userRole']) || request.resource.data.userRole in ['customer', 'driver', 'user']);
 
-      allow update: if adminSupportAccess() || isValidSupportChatOwnerUpdate();
+      allow update: if isValidSupportChatOwnerUpdate() || adminSupportAccess();
 
     function isValidSupportChatOwnerUpdate() {
       return isAuthenticated() && isNotSuspended() &&
@@ -1329,7 +1346,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
 
       match /messages/{messageId} {
-        allow read: if adminSupportAccess() || isChatParticipant(chatId);
+        allow read: if isChatParticipant(chatId) || adminSupportAccess();
         // Text/Images/Audio support messages (AI replies are written exclusively by Admin SDK).
         allow create: if isAuthenticated() && isNotSuspended() &&
           (!('type' in request.resource.data) ||
