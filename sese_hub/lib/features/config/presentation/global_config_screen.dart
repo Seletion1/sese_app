@@ -8,6 +8,8 @@ import '../../staff/services/hub_access_service.dart';
 import '../../settings/map_api_key_config_screen.dart';
 import '../../settings/calling_config_screen.dart';
 import 'email_documents_config_screen.dart';
+import 'ai_verification_config_screen.dart';
+import '../../verification/presentation/ai_approved_audit_screen.dart';
 import 'referral_payouts_screen.dart';
 
 class GlobalConfigScreen extends StatefulWidget {
@@ -3176,6 +3178,74 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                           ),
                         );
                       },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.auto_awesome, color: AppColors.seseGold),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'AI Auto-Verification (Gemini KYC & Docs)',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Toggle AI first-pass KYC auto-approval ON/OFF, tune confidence thresholds, manage the masked Gemini API key vault, and audit AI-approved accounts one-by-one.',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          key: const Key('open_ai_verification_config_btn'),
+                          icon: const Icon(Icons.tune_outlined),
+                          label: const Text('Configure AI Verification'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.seseGold,
+                            foregroundColor: Colors.black,
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    const AiVerificationConfigScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('open_ai_approved_audit_btn'),
+                          icon: const Icon(Icons.fact_check_outlined),
+                          label: const Text('AI Approval Audit List'),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const AiApprovedAuditScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),

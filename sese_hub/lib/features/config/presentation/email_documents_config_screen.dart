@@ -45,7 +45,7 @@ class _EmailDocumentsConfigScreenState
       text: 'Your SeSe Ride Trip Receipt — {{tripRef}} (Verified Completed)');
   final _tripBodyCtrl = TextEditingController(
       text:
-          'Thank you for riding with SeSe Ride. Your completed trip receipt and verification certificate is attached as a 1-page PDF for your records.');
+          'Thank you for riding with SeSe Ride. Your official completed trip receipt and verification certificate is displayed below, and a downloadable 1-page PDF copy is also attached for your records.');
   final _tripFooterCtrl = TextEditingController(
       text:
           'This receipt certifies that the trip above was completed on the SeSe Ride platform. For billing inquiries, reply to support@sesetech.com.');
@@ -59,7 +59,7 @@ class _EmailDocumentsConfigScreenState
           'Your Weekly SeSe Driver Statement ({{weekRange}}) — Net Earned: {{netEarnings}}');
   final _driverBodyCtrl = TextEditingController(
       text:
-          'Here is your weekly SeSe Ride driver earnings, platform commission, and performance statement for {{weekRange}}. Thank you for driving with SeSe.');
+          'Here is your weekly SeSe Ride driver earnings, platform commission, and performance statement for {{weekRange}}. Your full statement is displayed below, with a 1-page PDF copy attached.');
   final _driverFooterCtrl = TextEditingController(
       text:
           'Figures reflect completed trips in your local Monday–Sunday cycle. Commission rates follow active SeSe Hub regional settings.');
@@ -73,7 +73,7 @@ class _EmailDocumentsConfigScreenState
           'Your Weekly SeSe Ride Summary ({{weekRange}}) — {{completedTrips}} Completed Trips');
   final _customerBodyCtrl = TextEditingController(
       text:
-          'Here is your weekly SeSe Ride trip and spend summary for {{weekRange}}. Your 1-page branded PDF statement is attached.');
+          'Here is your weekly SeSe Ride trip and spend summary for {{weekRange}}. Your full statement is shown below, and a 1-page branded PDF copy is attached.');
   final _customerFooterCtrl = TextEditingController(
       text:
           'Summary covers your completed and cancelled trips during your local Monday–Sunday cycle. Reply to support@sesetech.com for assistance.');
@@ -562,95 +562,244 @@ class _EmailDocumentsConfigScreenState
   Widget _buildLetterheadPreview(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFFFFFBEB),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFFF59E0B), width: 1.5),
       ),
-      padding: const EdgeInsets.all(14),
+      clipBehavior: Clip.antiAlias,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: AppColors.seseGold, width: 2.5),
-                  color: Colors.white,
+          Container(
+            color: const Color(0xFFFFFBEB),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.seseGold, width: 2.5),
+                        color: Colors.white,
+                      ),
+                      alignment: Alignment.center,
+                      child: const Text(
+                        'SeSe',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFFC2850A),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _companyNameCtrl.text.trim(),
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF111827),
+                            ),
+                          ),
+                          const Text(
+                            'Incorporated under the Companies and Allied Matters Act (CAMA), 2020',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              color: Color(0xFF374151),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFF3D37A)),
+                      ),
+                      child: Text(
+                        _rcNumberCtrl.text.trim(),
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFFC2850A),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                alignment: Alignment.center,
-                child: const Text(
-                  'SeSe',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFFC2850A),
+                const SizedBox(height: 8),
+                Text(
+                  'Email: ${_senderEmailCtrl.text.trim()}  |  Support: ${_replyToCtrl.text.trim()}  |  Web: ${_websiteCtrl.text.trim()}',
+                  style: const TextStyle(fontSize: 9.5, color: Color(0xFF4B5563)),
+                ),
+              ],
+            ),
+          ),
+          const Divider(color: Color(0xFFD4A017), thickness: 2, height: 2),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IgnorePointer(
+                child: Opacity(
+                  opacity: 0.13,
+                  child: Container(
+                    width: 112,
+                    height: 112,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFFFFFBEB),
+                      border: Border.all(
+                        color: const Color(0xFFD4A017),
+                        width: 5,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Text(
+                      'SeSe',
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFFC2850A),
+                      ),
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
+              Padding(
+                padding: const EdgeInsets.all(14),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _companyNameCtrl.text.trim(),
+                      _tripTitleCtrl.text.trim(),
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 14,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w800,
                         color: Color(0xFF111827),
                       ),
                     ),
-                    const Text(
-                      'Incorporated under CAMA, 2020',
-                      style: TextStyle(fontSize: 10.5, color: Color(0xFF374151)),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: Text(
+                        '✓ ${_tripBadgeCtrl.text.trim()}',
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF065F46),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _miniPreviewKpi(
+                            'SERVICE',
+                            'Ride • Comfort',
+                            highlighted: false,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _miniPreviewKpi(
+                            'PAYMENT',
+                            'Wallet • Paid',
+                            highlighted: false,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _miniPreviewKpi(
+                            'TOTAL PAID',
+                            '₦6,500.00',
+                            highlighted: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '${_taglineCtrl.text.trim()} • Inline Email HTML + Attached 1-Page A4 PDF (13% Watermark)',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 9.5,
+                        color: Color(0xFF6B7280),
+                      ),
                     ),
                   ],
                 ),
               ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFF3D37A)),
-                ),
-                child: Text(
-                  _rcNumberCtrl.text.trim(),
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFC2850A),
-                  ),
-                ),
-              ),
             ],
           ),
-          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniPreviewKpi(
+    String label,
+    String value, {
+    required bool highlighted,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? const Color(0xFFFEF3C7).withValues(alpha: 0.9)
+            : const Color(0xFFFFFBEB).withValues(alpha: 0.8),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: highlighted
+              ? const Color(0xFFD4A017)
+              : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           Text(
-            'Email: ${_senderEmailCtrl.text.trim()}  |  Support: ${_replyToCtrl.text.trim()}  |  Web: ${_websiteCtrl.text.trim()}',
-            style: const TextStyle(fontSize: 10, color: Color(0xFF4B5563)),
-          ),
-          const Divider(color: Color(0xFFF59E0B), thickness: 1.5, height: 16),
-          Center(
-            child: Text(
-              _tripTitleCtrl.text.trim(),
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF111827),
-              ),
+            label,
+            style: TextStyle(
+              fontSize: 8,
+              fontWeight: FontWeight.w700,
+              color: highlighted
+                  ? const Color(0xFF92400E)
+                  : const Color(0xFF4B5563),
             ),
           ),
-          const SizedBox(height: 4),
-          Center(
-            child: Text(
-              '${_taglineCtrl.text.trim()} • Live PDF Letterhead Preview (Strict 1-Page A4)',
-              style: const TextStyle(fontSize: 9.5, color: Color(0xFF6B7280)),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              color: highlighted
+                  ? const Color(0xFFC2850A)
+                  : const Color(0xFF111827),
             ),
           ),
         ],

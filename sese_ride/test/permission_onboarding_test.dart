@@ -218,11 +218,12 @@ void main() {
       expect(find.text('Permissions Required'), findsOneWidget);
       expect(find.text('Precise Location'), findsOneWidget);
       expect(find.text('Background Location'), findsOneWidget);
+      expect(find.text('Foreground Location Service'), findsOneWidget);
       expect(find.text('Notifications'), findsOneWidget);
       expect(find.text('Camera & Documents'), findsOneWidget);
       expect(find.text('Microphone (Calls & Voice)'), findsOneWidget);
       expect(find.text('Display Over Other Apps'), findsOneWidget);
-      expect(find.text('Background Pop-ups'), findsOneWidget);
+      expect(find.text('Background Pop-ups & Full-Screen Alerts'), findsOneWidget);
     });
 
     testWidgets('Tapping individual cards triggers runtime request or OS settings and refreshes on resume',
@@ -332,27 +333,27 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Grant Permissions (2/7)'), findsOneWidget);
+      expect(find.text('Grant Permissions (2/8)'), findsOneWidget);
       expect(completedCalled, isFalse);
 
-      // Grant Precise Location (making all mandatory items granted: 3/7)
+      // Grant Precise Location (making all mandatory items granted: 3/8)
       final preciseLocCard =
           find.byKey(const Key('permission_card_precise_location'));
       await tester.ensureVisible(preciseLocCard);
       await tester.tap(preciseLocCard);
       await tester.pumpAndSettle();
 
-      // Must NOT kick user out early while 4 permissions remain ungranted
+      // Must NOT kick user out early while 5 permissions remain ungranted
       expect(completedCalled, isFalse);
       expect(find.text('Permissions Required'), findsOneWidget);
-      expect(find.text('Grant Permissions (3/7)'), findsOneWidget);
+      expect(find.text('Grant Permissions (3/8)'), findsOneWidget);
 
-      // Grant remaining permissions via bulk Grant Permissions button -> 7/7 completes
+      // Grant remaining permissions via bulk Grant Permissions button -> 8/8 completes
       await tester.tap(find.byKey(const Key('grant_permissions_button')));
       await tester.pumpAndSettle();
 
       expect(completedCalled, isTrue);
-      expect(find.text('Continue (7/7)'), findsOneWidget);
+      expect(find.text('Continue (8/8)'), findsOneWidget);
     });
 
     testWidgets('Skip for now opens confirmation sheet and allows continuing anyway',

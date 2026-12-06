@@ -7,6 +7,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/ai_review_report_card.dart';
 import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_sequential_id_text.dart';
 
@@ -507,6 +508,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                 ],
               ),
               const SizedBox(height: 10),
+              AiReviewReportCard(data: data, expandable: true),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(

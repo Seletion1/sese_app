@@ -180,10 +180,19 @@ void main() {
       await tester.tap(find.byKey(const Key('customer_settings_tile')));
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsWidgets);
-      await tester.scrollUntilVisible(find.text('Sign Out'), 50);
+      final settingsScrollable = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(
+        find.text('Account & Data Deletion Policy'),
+        120,
+        scrollable: settingsScrollable,
+      );
+      expect(find.text('Account & Data Deletion Policy'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Sign Out'),
+        120,
+        scrollable: settingsScrollable,
+      );
       expect(find.text('Sign Out'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('Delete Account'), 50);
-      expect(find.text('Delete Account'), findsOneWidget);
     });
 
     testWidgets('Customer tabs navigate back step-by-step to Home, Home gate confirms exit',

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/ai_review_report_card.dart';
 import '../../../widgets/hub_badge.dart';
 
 /// Driver profile audit queue (Step 2 onboarding submissions).
@@ -982,6 +983,7 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
               ),
             ],
             const SizedBox(height: 16),
+            AiReviewReportCard(data: data),
             const Text('Per-Field Review',
                 style: TextStyle(
                     fontWeight: FontWeight.bold, fontSize: 13)),

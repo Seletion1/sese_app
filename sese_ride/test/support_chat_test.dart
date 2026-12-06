@@ -177,7 +177,7 @@ void main() {
 
       expect(service.requestedHuman, isTrue);
       expect(
-        find.textContaining('Connecting you to an available support agent'),
+        find.textContaining('Connecting you to an available SeSe support agent'),
         findsOneWidget,
       );
     });

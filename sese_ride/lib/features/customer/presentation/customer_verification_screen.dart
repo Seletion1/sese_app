@@ -471,17 +471,13 @@ class _CustomerVerificationScreenState
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              // Status banner
+              // Status banner (real-time AI verification transition)
               if (_isVerified) _statusBanner(
                 icon: Icons.verified,
                 color: Colors.green.shade700,
                 text: 'Your identity has been verified. 🎉',
               ),
-              if (_isPending) _statusBanner(
-                icon: Icons.hourglass_top_outlined,
-                color: Colors.orange.shade700,
-                text: 'Your verification request is currently under review.',
-              ),
+              if (_isPending) _buildLivePendingBanner(),
               if (_isRejected) _statusBanner(
                 icon: Icons.cancel_outlined,
                 color: Colors.red.shade700,
@@ -763,6 +759,62 @@ class _CustomerVerificationScreenState
       validator: required
           ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
           : null,
+    );
+  }
+
+  Widget _buildLivePendingBanner() {
+    Stream<DocumentSnapshot<Map<String, dynamic>>>? stream;
+    try {
+      stream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.user.uid)
+          .snapshots();
+    } catch (_) {
+      // Unit tests without Firebase initialized fall back to static banner.
+    }
+
+    if (stream == null) {
+      return _statusBanner(
+        icon: Icons.hourglass_top_outlined,
+        color: Colors.orange.shade700,
+        text: 'Submitted — Under Review by SeSe Hub.',
+      );
+    }
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: stream,
+      builder: (context, snapshot) {
+        final data = snapshot.data?.data();
+        final liveStatus = (data?[CustomerVerification.fieldStatus] ??
+                data?['verificationStatus'] ??
+                '')
+            .toString()
+            .toLowerCase();
+        if (liveStatus == CustomerVerification.verified ||
+            liveStatus == 'approved') {
+          return _statusBanner(
+            icon: Icons.verified,
+            color: Colors.green.shade700,
+            text: 'Verification Approved! Your account is active and ready. 🎉',
+          );
+        }
+        final aiReport = data?['aiReviewReport'];
+        final aiAnalyzed = data?['aiCheckedAt'] != null || aiReport is Map;
+        if (!aiAnalyzed) {
+          return _statusBanner(
+            icon: Icons.auto_awesome,
+            color: const Color(0xFFB45309),
+            text:
+                'Verifying your documents... Automated verification takes a few seconds.',
+          );
+        }
+        return _statusBanner(
+          icon: Icons.hourglass_top_outlined,
+          color: Colors.orange.shade700,
+          text:
+              'Submitted — Under Review by SeSe Hub. We will notify you once complete.',
+        );
+      },
     );
   }
 

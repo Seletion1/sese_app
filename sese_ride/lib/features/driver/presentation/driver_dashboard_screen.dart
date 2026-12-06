@@ -1605,9 +1605,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
             ],
           ),
           content: const Text(
-            'Account pending verification. Our team is reviewing your '
-            'submission.\n\nYou cannot go online yet, but you can register '
-            'vehicles in Fleet & Vehicles to speed up approval.',
+            'Verifying your documents / Under Review by SeSe Hub.\n\n'
+            'Clear matching submissions auto-approve within seconds. If anything '
+            'needs human review, SeSe Hub will inspect it shortly. You can also '
+            'register vehicles in Fleet & Vehicles while you wait.',
           ),
           actions: [
             TextButton(

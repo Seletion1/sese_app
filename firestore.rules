@@ -661,12 +661,19 @@ service cloud.firestore {
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
+          (!affected.hasAny(['customerVerificationStatus']) ||
+            request.resource.data.get('customerVerificationStatus', '') in ['unverified', 'pending', 'pending_review', 'pending_onboarding', '']) &&
+          (!affected.hasAny(['pendingUpdateStatus']) ||
+            request.resource.data.get('pendingUpdateStatus', '') in ['pending', 'pending_review', '']) &&
+          (!affected.hasAny(['documentRenewalStatus']) ||
+            request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isActiveProtected &&
           isPhotoUpdateAllowed &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
-              'isVehicleVerified', 'canGoOnline',
-              'reviewedAt', 'reviewedBy',
+              'isVehicleVerified', 'isVerifiedCustomer', 'canGoOnline',
+              'reviewedAt', 'reviewedBy', 'verifiedBy',
+              'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt',
               'role', 'approved', 'profileApprovedAt',
               'adminDocumentOverride', 'complianceOrderPaused',
               'compliancePausedReason', 'complianceEvaluatedAt',
@@ -689,20 +696,24 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() || isOperationsAdmin() || isAgent()
       );
-      // On creation, driver cannot pre-seed approved verification, compliance overrides, balances, ratings, sequential ID, or referral ID
+      // On creation, driver cannot pre-seed approved verification, AI review authority fields, compliance overrides, balances, ratings, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['pendingUpdateStatus']) || request.resource.data.pendingUpdateStatus in ['pending', 'pending_review', '']) &&
+        (!request.resource.data.keys().hasAny(['documentRenewalStatus']) || request.resource.data.documentRenewalStatus in ['pending', 'pending_review', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
         (!request.resource.data.keys().hasAny(['isProfileVerified']) || request.resource.data.isProfileVerified == false) &&
         (!request.resource.data.keys().hasAny(['isVehicleVerified']) || request.resource.data.isVehicleVerified == false) &&
+        (!request.resource.data.keys().hasAny(['isVerifiedCustomer']) || request.resource.data.isVerifiedCustomer == false) &&
         (!request.resource.data.keys().hasAny(['canGoOnline']) || request.resource.data.canGoOnline == false) &&
         (!request.resource.data.keys().hasAny(['isActive']) || request.resource.data.isActive == false) &&
         (!request.resource.data.keys().hasAny(['approved']) || request.resource.data.approved == false) &&
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['safetyBlocked']) || request.resource.data.safetyBlocked == false) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'driver') &&
-        (!request.resource.data.keys().hasAny(['reviewedAt', 'reviewedBy', 'adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
+        (!request.resource.data.keys().hasAny(['reviewedAt', 'reviewedBy', 'verifiedBy', 'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt', 'adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'outstandingNegativeBalance', 'balance', 'mainWalletBalance', 'cancelStats', 'profileApprovedAt', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
@@ -863,16 +874,23 @@ service cloud.firestore {
           (request.resource.data.get('isVerified', false) == false &&
            request.resource.data.get('isVerifiedCustomer', false) == false &&
            request.resource.data.get('isProfileVerified', false) == false &&
+           request.resource.data.get('isVehicleVerified', false) == false &&
            request.resource.data.get('isPendingReview', true) == true);
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerificationStatus &&
           canTransitionCustomerVerificationStatus &&
+          (!affected.hasAny(['pendingUpdateStatus']) ||
+            request.resource.data.get('pendingUpdateStatus', '') in ['pending', 'pending_review', '']) &&
+          (!affected.hasAny(['documentRenewalStatus']) ||
+            request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isVerificationStateSafe &&
           !affected.hasAny([
               'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',
-              'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer', 'isProfileVerified',
-              'reviewedAt', 'reviewedBy', 'lastPhotoApprovedAt',
+              'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer',
+              'isProfileVerified', 'isVehicleVerified', 'profileStatus',
+              'reviewedAt', 'reviewedBy', 'verifiedBy', 'lastPhotoApprovedAt',
+              'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt',
               'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail',
               'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
               'completedTrips', 'completedTripCount',
@@ -890,19 +908,23 @@ service cloud.firestore {
       // (which contain PII: phone, email, KYC flags). Other authenticated users
       // must use the /public sub-collection for limited safe projections.
       allow read: if isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
-      // On creation, users cannot pre-seed debt, un-suspended state bypass, elevated role, sequential ID, or referral ID
+      // On creation, users cannot pre-seed debt, AI review authority fields, un-suspended state bypass, elevated role, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId &&
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['outstandingNegativeBalance']) || request.resource.data.outstandingNegativeBalance == 0) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role in ['customer', 'user']) &&
-        (!request.resource.data.keys().hasAny(['roles', 'isAdmin', 'admin', 'customClaims', 'approved', 'canGoOnline', 'walletBalance', 'credits', 'reviewedAt', 'reviewedBy'])) &&
+        (!request.resource.data.keys().hasAny(['roles', 'isAdmin', 'admin', 'customClaims', 'approved', 'canGoOnline', 'walletBalance', 'credits', 'reviewedAt', 'reviewedBy', 'verifiedBy', 'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt'])) &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
-        (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer', 'isProfileVerified']) ||
+        (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny(['pendingUpdateStatus']) || request.resource.data.pendingUpdateStatus in ['pending', 'pending_review', '']) &&
+        (!request.resource.data.keys().hasAny(['documentRenewalStatus']) || request.resource.data.documentRenewalStatus in ['pending', 'pending_review', '']) &&
+        (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer', 'isProfileVerified', 'isVehicleVerified']) ||
           (request.resource.data.get('isVerified', false) == false &&
            request.resource.data.get('isVerifiedCustomer', false) == false &&
-           request.resource.data.get('isProfileVerified', false) == false)) &&
+           request.resource.data.get('isProfileVerified', false) == false &&
+           request.resource.data.get('isVehicleVerified', false) == false)) &&
         (!request.resource.data.keys().hasAny(['cancelStats', 'balance', 'mainWalletBalance'])) &&
         (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
       // Owner may update their profile, but cannot wipe debt, self-unsuspend, or alter completed trips
@@ -1858,29 +1880,49 @@ service cloud.firestore {
       allow write: if isSuperAdmin() ||
         (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
     }
+    // `ai_verification`: Automated AI First-Pass KYC & Document Verification
+    // pipeline settings (`autoApproveEnabled`, `confidenceThreshold`, `model`,
+    // `checkConfidenceThreshold`, `useVertexFallback`). Readable by Hub staff
+    // and admins; writable only by verified Hub admins/owner (never non-admin
+    // clients). The Gemini API key lives in `secure_secrets/ai_verification_config`.
+    match /system_config/ai_verification {
+      function isValidAiVerificationConfig(data) {
+        return data is map &&
+          (!('autoApproveEnabled' in data) || data.autoApproveEnabled is bool) &&
+          (!('useVertexFallback' in data) || data.useVertexFallback is bool) &&
+          (!('confidenceThreshold' in data) ||
+            (data.confidenceThreshold is number &&
+             data.confidenceThreshold >= 0.0 &&
+             data.confidenceThreshold <= 1.0)) &&
+          (!('checkConfidenceThreshold' in data) ||
+            (data.checkConfidenceThreshold is number &&
+             data.checkConfidenceThreshold >= 0.0 &&
+             data.checkConfidenceThreshold <= 1.0)) &&
+          (!('model' in data) ||
+            (data.model is string && data.model.size() > 0 && data.model.size() <= 100));
+      }
 
-    // ===== SECURE SECRETS (Email / SMTP / Statement / Payment Provider Credentials) =====
-    // Write-only from verified Super Admins / Primary Hub Owners and admins
-    // carrying the `manageSystemSettings` custom-claim scope.
-    // Zero client read access (`allow read: if false;`): Cloud Functions resolve
-    // secrets via Firebase Admin SDK (bypasses rules) and expose only masked
-    // first-4/last-4 previews via callables.
-    function isAuthorizedSecretAdmin() {
-      return isPrimaryHubOwner() ||
+      allow read: if isHubStaff() || isAdminAuthClaim() || isOperationsAdmin() || isSuperAdmin() || isPrimaryHubOwner();
+      allow create, update: if (isPrimaryHubOwner() ||
         isSuperAdmin() ||
-        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
+        isOperationsAdmin() ||
+        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
+        (isHubStaff() &&
+         ((exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']) ||
+          (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)) &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.role in ['Super', 'Admin'])))) &&
+        isValidAiVerificationConfig(request.resource.data);
+      allow delete: if isPrimaryHubOwner() || isSuperAdmin();
     }
 
-    function isValidSecureSecretPayload(data) {
-      return data is map && data.size() > 0 && data.size() <= 50;
-    }
-
+    // ===== SECURE SECRETS (Email / SMTP / Statement / Payment / AI API Credentials) =====
+    // Strictly server-only (`allow read, write: if false;`): includes
+    // `resend_config`, `payment_config`, and `ai_verification_config` (Gemini API key).
+    // Cloud Functions read/write via Firebase Admin SDK (bypasses rules) and expose
+    // only masked first-4/last-4 previews via authenticated admin callables.
     match /secure_secrets/{secretId} {
-      allow read: if false;
-      allow create, update: if isAuthorizedSecretAdmin() &&
-        secretId.size() > 0 && secretId.size() <= 128 &&
-        isValidSecureSecretPayload(request.resource.data);
-      allow delete: if isAuthorizedSecretAdmin();
+      allow read, write: if false;
     }
 
     // ===== WEEKLY STATEMENT LOGS (Email & PDF Statements Idempotency) =====

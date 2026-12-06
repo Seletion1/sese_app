@@ -8,7 +8,7 @@ import PDFDocument from "pdfkit";
  * - Gold (#D4A017 / #D97706) + deep charcoal (#111827) typography
  * - RC Number badge pill (#FEF3C7 / #F59E0B)
  * - Strictly NO street address and NO phone number on any corporate header/footer
- * - Centered low-opacity (~6%) circular SeSe watermark behind body content
+ * - Centered clearly visible (~13%) circular SeSe watermark behind body content
  * - Guaranteed single A4 page (`size: "A4"`, `bufferPages: true`, zero page spillover)
  */
 
@@ -60,7 +60,7 @@ export const DEFAULT_EMAIL_DOCUMENT_CONFIG: EmailDocumentTemplateConfig = {
   tripReceiptSubject:
     "Your SeSe Ride Trip Receipt — {{tripRef}} (Verified Completed)",
   tripReceiptEmailBody:
-    "Thank you for riding with SeSe Ride. Your completed trip receipt and verification certificate is attached as a 1-page PDF for your records.",
+    "Thank you for riding with SeSe Ride. Your official completed trip receipt and verification certificate is displayed below, and a downloadable 1-page PDF copy is also attached for your records.",
   tripReceiptFooterNote:
     "This receipt certifies that the trip above was completed on the SeSe Ride platform. For billing inquiries, reply to support@sesetech.com.",
 
@@ -69,7 +69,7 @@ export const DEFAULT_EMAIL_DOCUMENT_CONFIG: EmailDocumentTemplateConfig = {
   driverWeeklySubject:
     "Your Weekly SeSe Driver Statement ({{weekRange}}) — Net Earned: {{netEarnings}}",
   driverWeeklyEmailBody:
-    "Here is your weekly SeSe Ride driver earnings, platform commission, and performance statement for {{weekRange}}. Thank you for driving with SeSe.",
+    "Here is your weekly SeSe Ride driver earnings, platform commission, and performance statement for {{weekRange}}. Your full statement is displayed below, with a 1-page PDF copy attached.",
   driverWeeklyFooterNote:
     "Figures reflect completed trips in your local Monday–Sunday cycle. Commission rates follow active SeSe Hub regional settings.",
 
@@ -78,7 +78,7 @@ export const DEFAULT_EMAIL_DOCUMENT_CONFIG: EmailDocumentTemplateConfig = {
   customerWeeklySubject:
     "Your Weekly SeSe Ride Summary ({{weekRange}}) — {{completedTrips}} Completed Trips",
   customerWeeklyEmailBody:
-    "Here is your weekly SeSe Ride trip and spend summary for {{weekRange}}. Your 1-page branded PDF statement is attached.",
+    "Here is your weekly SeSe Ride trip and spend summary for {{weekRange}}. Your full statement is shown below, and a 1-page branded PDF copy is attached.",
   customerWeeklyFooterNote:
     "Summary covers your completed and cancelled trips during your local Monday–Sunday cycle. Reply to support@sesetech.com for assistance.",
 };
@@ -288,10 +288,11 @@ function drawSeSeEmblem(
 }
 
 /**
- * Draws the centered low-opacity (~6%) circular SeSe watermark behind body content.
+ * Draws the centered circular SeSe watermark (~13% opacity) behind body content
+ * so it is clearly recognizable while keeping all text and figures sharp.
  */
 function drawSeseWatermark(doc: PDFKit.PDFDocument) {
-  drawSeSeEmblem(doc, PAGE_W / 2, PAGE_H * 0.54, 155, 0.06);
+  drawSeSeEmblem(doc, PAGE_W / 2, PAGE_H * 0.54, 155, 0.13);
 }
 
 /**

@@ -10,11 +10,19 @@ import {
   EmailDocumentTemplateConfig,
   DailyDriverStat,
   DailyCustomerStat,
+  TripReceiptPdfData,
+  DriverWeeklyPdfData,
+  CustomerWeeklyPdfData,
   formatEmailMoney,
   generateTripReceiptPdf,
   generateDriverWeeklyPdf,
   generateCustomerWeeklyPdf,
 } from "./pdfDocuments";
+import {
+  renderTripReceiptHtml,
+  renderDriverWeeklyHtml,
+  renderCustomerWeeklyHtml,
+} from "./emailHtmlDocuments";
 
 const db = () => admin.firestore();
 
@@ -238,41 +246,6 @@ function toDateSafe(v: unknown): Date | null {
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
   return null;
-}
-
-function buildBrandedHtmlEmail(params: {
-  tpl: EmailDocumentTemplateConfig;
-  heading: string;
-  bodyText: string;
-  highlightLabel: string;
-  highlightValue: string;
-  footerNote: string;
-}): string {
-  const { tpl, heading, bodyText, highlightLabel, highlightValue, footerNote } =
-    params;
-  return `
-  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
-    <div style="background: #FFFBEB; padding: 20px 24px; border-bottom: 3px solid #F59E0B;">
-      <div style="font-size: 18px; font-weight: 800; color: #111827;">
-        <span style="color: #C2850A;">SESE</span> ${tpl.companyName.replace(/^SESE\s*/i, "")}
-      </div>
-      <div style="font-size: 12px; color: #4B5563; margin-top: 4px;">
-        ${tpl.rcNumber} &bull; ${tpl.website}
-      </div>
-    </div>
-    <div style="padding: 24px;">
-      <h2 style="margin: 0 0 12px; font-size: 17px; color: #111827;">${heading}</h2>
-      <p style="margin: 0 0 18px; font-size: 14px; line-height: 1.6; color: #374151;">${bodyText}</p>
-      <div style="background: #FEFCE8; border-left: 4px solid #F59E0B; padding: 14px 16px; border-radius: 6px; margin-bottom: 18px;">
-        <div style="font-size: 11px; font-weight: 700; color: #C2850A; text-transform: uppercase;">${highlightLabel}</div>
-        <div style="font-size: 20px; font-weight: 800; color: #111827; margin-top: 4px;">${highlightValue}</div>
-      </div>
-      <p style="margin: 0; font-size: 12px; color: #6B7280;">${footerNote}</p>
-    </div>
-    <div style="background: #F9FAFB; padding: 14px 24px; border-top: 1px solid #E5E7EB; font-size: 11px; color: #6B7280; text-align: center;">
-      ${tpl.companyName} &bull; ${tpl.rcNumber} &bull; ${tpl.tagline} &bull; ${tpl.website}
-    </div>
-  </div>`;
 }
 
 export async function getEmailDocumentConfig(): Promise<EmailDocumentTemplateConfig> {
@@ -692,44 +665,51 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         driverData.sequentialId ?? driverUid.slice(0, 8).toUpperCase()
       ).trim();
 
-      const pdf = await generateTripReceiptPdf(
-        {
-          tripId,
-          tripRef: shortRef,
-          completedAtLabel: formatDateInTz(completedAtDate, customerTz),
-          timezoneLabel: customerTz,
-          currencyCode,
-          currencySymbol,
-          customerFirstName: cFirst,
-          customerMiddleName: cMiddle,
-          customerLastName: cLast,
-          customerId: String(
-            customerData.sequentialId ??
-              after.customerSequentialId ??
-              customerDriverData.sequentialId ??
-              customerUid.slice(0, 8).toUpperCase()
-          ),
-          customerPhoneNumber: resolvedCustomer.phoneNumber,
-          customerEmail,
-          driverFirstName,
-          driverId: driverDisplayId,
-          serviceType: String(after.serviceType ?? "Ride"),
-          vehicleCategory: String(after.vehicleCategory ?? "Standard"),
-          pickupAddress: String(after.pickup?.address ?? after.pickupAddress ?? "—"),
-          dropoffAddress: String(
-            after.dropoff?.address ?? after.dropoffAddress ?? "—"
-          ),
-          distanceKm:
-            typeof after.distanceKm === "number" ? after.distanceKm : undefined,
-          durationMin:
-            typeof after.durationMin === "number"
-              ? after.durationMin
-              : undefined,
-          totalFare,
-          paymentMethod: String(after.paymentMethod ?? "Wallet / Cash"),
-        },
-        tpl
-      );
+      const startedAtDate =
+        toDateSafe(after.startedAt) ??
+        toDateSafe(after.acceptedAt) ??
+        toDateSafe(after.createdAt);
+
+      const receiptData: TripReceiptPdfData = {
+        tripId,
+        tripRef: shortRef,
+        completedAtLabel: formatDateInTz(completedAtDate, customerTz),
+        startedAtLabel: startedAtDate
+          ? formatDateInTz(startedAtDate, customerTz)
+          : undefined,
+        timezoneLabel: customerTz,
+        currencyCode,
+        currencySymbol,
+        customerFirstName: cFirst,
+        customerMiddleName: cMiddle,
+        customerLastName: cLast,
+        customerId: String(
+          customerData.sequentialId ??
+            after.customerSequentialId ??
+            customerDriverData.sequentialId ??
+            customerUid.slice(0, 8).toUpperCase()
+        ),
+        customerPhoneNumber: resolvedCustomer.phoneNumber,
+        customerEmail,
+        driverFirstName,
+        driverId: driverDisplayId,
+        serviceType: String(after.serviceType ?? "Ride"),
+        vehicleCategory: String(after.vehicleCategory ?? "Standard"),
+        pickupAddress: String(after.pickup?.address ?? after.pickupAddress ?? "—"),
+        dropoffAddress: String(
+          after.dropoff?.address ?? after.dropoffAddress ?? "—"
+        ),
+        distanceKm:
+          typeof after.distanceKm === "number" ? after.distanceKm : undefined,
+        durationMin:
+          typeof after.durationMin === "number"
+            ? after.durationMin
+            : undefined,
+        totalFare,
+        paymentMethod: String(after.paymentMethod ?? "Wallet / Cash"),
+      };
+
+      const pdf = await generateTripReceiptPdf(receiptData, tpl);
 
       const subject = renderTemplateString(tpl.tripReceiptSubject, {
         tripRef: shortRef,
@@ -745,18 +725,7 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         replyTo: tpl.replyToEmail,
         to: customerEmail,
         subject,
-        html: buildBrandedHtmlEmail({
-          tpl,
-          heading: tpl.tripReceiptTitle,
-          bodyText,
-          highlightLabel: "Total Paid (Verified Completed Trip)",
-          highlightValue: formatEmailMoney(
-            totalFare,
-            currencyCode,
-            currencySymbol
-          ),
-          footerNote: tpl.tripReceiptFooterNote,
-        }),
+        html: renderTripReceiptHtml(receiptData, tpl, bodyText),
         attachments: [
           {
             filename: `SeSe_Trip_Receipt_${shortRef}.pdf`,
@@ -899,26 +868,29 @@ export const sendWeeklyActivityStatements = onSchedule(
                 : "Steady performance this week";
 
           const statementRef = `SESE-DRV-${window.weekKey.slice(0, 10)}-${driverUid.slice(0, 6).toUpperCase()}`;
-          const pdf = await generateDriverWeeklyPdf(
-            {
-              statementRef,
-              generatedDateLabel: formatDateInTz(nowUtc, tz),
-              weekRangeLabel: window.weekRangeLabel,
-              timezoneLabel: tz,
-              currencyCode,
-              currencySymbol,
-              driverFullName: resolvedDriver.fullName || "SeSe Driver",
-              driverId: String(dData.sequentialId ?? driverUid.slice(0, 8).toUpperCase()),
-              vehicleType: String(dData.activeVehicleCategory ?? dData.vehicleType ?? "Vehicle"),
-              plateNumber: String(dData.activeVehiclePlateNumber ?? dData.plateNumber ?? "—"),
-              currentRating: rating,
-              ratingTrendNote,
-              ...agg,
-            },
-            tpl
-          );
+          const driverWeeklyData: DriverWeeklyPdfData = {
+            statementRef,
+            generatedDateLabel: formatDateInTz(nowUtc, tz),
+            weekRangeLabel: window.weekRangeLabel,
+            timezoneLabel: tz,
+            currencyCode,
+            currencySymbol,
+            driverFullName: resolvedDriver.fullName || "SeSe Driver",
+            driverId: String(dData.sequentialId ?? driverUid.slice(0, 8).toUpperCase()),
+            vehicleType: String(dData.activeVehicleCategory ?? dData.vehicleType ?? "Vehicle"),
+            plateNumber: String(dData.activeVehiclePlateNumber ?? dData.plateNumber ?? "—"),
+            currentRating: rating,
+            ratingTrendNote,
+            ...agg,
+          };
+          const pdf = await generateDriverWeeklyPdf(driverWeeklyData, tpl);
 
           const netLabel = formatEmailMoney(agg.netEarnings, currencyCode, currencySymbol);
+          const driverIntro = renderTemplateString(tpl.driverWeeklyEmailBody, {
+            weekRange: window.weekRangeLabel,
+            netEarnings: netLabel,
+            completedTrips: agg.completedTrips,
+          });
           await sendEmailViaResend({
             from: `${tpl.senderName} <${tpl.senderEmail}>`,
             replyTo: tpl.replyToEmail,
@@ -928,18 +900,7 @@ export const sendWeeklyActivityStatements = onSchedule(
               netEarnings: netLabel,
               completedTrips: agg.completedTrips,
             }),
-            html: buildBrandedHtmlEmail({
-              tpl,
-              heading: tpl.driverWeeklyTitle,
-              bodyText: renderTemplateString(tpl.driverWeeklyEmailBody, {
-                weekRange: window.weekRangeLabel,
-                netEarnings: netLabel,
-                completedTrips: agg.completedTrips,
-              }),
-              highlightLabel: `Net Take-Home Earnings (${window.weekRangeLabel})`,
-              highlightValue: `${netLabel} (${agg.completedTrips} completed trips)`,
-              footerNote: tpl.driverWeeklyFooterNote,
-            }),
+            html: renderDriverWeeklyHtml(driverWeeklyData, tpl, driverIntro),
             attachments: [
               {
                 filename: `SeSe_Driver_Weekly_${window.weekKey}.pdf`,
@@ -1018,27 +979,30 @@ export const sendWeeklyActivityStatements = onSchedule(
           if (agg.completedTrips < 1) continue;
 
           const statementRef = `SESE-CUS-${window.weekKey.slice(0, 10)}-${customerUid.slice(0, 6).toUpperCase()}`;
-          const pdf = await generateCustomerWeeklyPdf(
-            {
-              statementRef,
-              generatedDateLabel: formatDateInTz(nowUtc, tz),
-              weekRangeLabel: window.weekRangeLabel,
-              timezoneLabel: tz,
-              currencyCode,
-              currencySymbol,
-              customerFullName: resolvedCustomer.fullName || "SeSe Customer",
-              customerId: String(
-                uData.sequentialId ??
-                  dFallbackData.sequentialId ??
-                  customerUid.slice(0, 8).toUpperCase()
-              ),
-              customerEmail: email,
-              ...agg,
-            },
-            tpl
-          );
+          const customerWeeklyData: CustomerWeeklyPdfData = {
+            statementRef,
+            generatedDateLabel: formatDateInTz(nowUtc, tz),
+            weekRangeLabel: window.weekRangeLabel,
+            timezoneLabel: tz,
+            currencyCode,
+            currencySymbol,
+            customerFullName: resolvedCustomer.fullName || "SeSe Customer",
+            customerId: String(
+              uData.sequentialId ??
+                dFallbackData.sequentialId ??
+                customerUid.slice(0, 8).toUpperCase()
+            ),
+            customerEmail: email,
+            ...agg,
+          };
+          const pdf = await generateCustomerWeeklyPdf(customerWeeklyData, tpl);
 
           const spendLabel = formatEmailMoney(agg.totalSpent, currencyCode, currencySymbol);
+          const customerIntro = renderTemplateString(tpl.customerWeeklyEmailBody, {
+            weekRange: window.weekRangeLabel,
+            completedTrips: agg.completedTrips,
+            totalSpent: spendLabel,
+          });
           await sendEmailViaResend({
             from: `${tpl.senderName} <${tpl.senderEmail}>`,
             replyTo: tpl.replyToEmail,
@@ -1048,18 +1012,7 @@ export const sendWeeklyActivityStatements = onSchedule(
               completedTrips: agg.completedTrips,
               totalSpent: spendLabel,
             }),
-            html: buildBrandedHtmlEmail({
-              tpl,
-              heading: tpl.customerWeeklyTitle,
-              bodyText: renderTemplateString(tpl.customerWeeklyEmailBody, {
-                weekRange: window.weekRangeLabel,
-                completedTrips: agg.completedTrips,
-                totalSpent: spendLabel,
-              }),
-              highlightLabel: `Weekly Ride Summary (${window.weekRangeLabel})`,
-              highlightValue: `${agg.completedTrips} Completed Trips • ${spendLabel}`,
-              footerNote: tpl.customerWeeklyFooterNote,
-            }),
+            html: renderCustomerWeeklyHtml(customerWeeklyData, tpl, customerIntro),
             attachments: [
               {
                 filename: `SeSe_Customer_Weekly_${window.weekKey}.pdf`,
@@ -1220,46 +1173,38 @@ export const sendTestEmailDocument = hubAdminOnCall<{
   const window = getCompletedWeekWindowUtc(now, tz);
 
   if (type === "trip_receipt") {
-    const pdf = await generateTripReceiptPdf(
-      {
-        tripId: "TESTTRIP1234",
-        tripRef: "SESE-TEST1234",
-        completedAtLabel: formatDateInTz(now, tz),
-        timezoneLabel: tz,
-        currencyCode: "NGN",
-        currencySymbol: "₦",
-        customerFirstName: "Micheal",
-        customerMiddleName: "Yemalen",
-        customerLastName: "Bamiduro",
-        customerId: "SC0001",
-        customerPhoneNumber: "+2348161561595",
-        customerEmail: recipientEmail,
-        driverFirstName: "John",
-        driverId: "SD0001",
-        serviceType: "Ride",
-        vehicleCategory: "Comfort Car",
-        pickupAddress: "Ikorodu Roundabout, Lagos",
-        dropoffAddress: "Victoria Island, Lagos",
-        distanceKm: 24.5,
-        durationMin: 42,
-        totalFare: 6500,
-        paymentMethod: "Wallet",
-      },
-      tpl
-    );
+    const testReceiptData: TripReceiptPdfData = {
+      tripId: "TESTTRIP1234",
+      tripRef: "SESE-TEST1234",
+      completedAtLabel: formatDateInTz(now, tz),
+      startedAtLabel: formatDateInTz(new Date(now.getTime() - 42 * 60 * 1000), tz),
+      timezoneLabel: tz,
+      currencyCode: "NGN",
+      currencySymbol: "₦",
+      customerFirstName: "Micheal",
+      customerMiddleName: "Yemalen",
+      customerLastName: "Bamiduro",
+      customerId: "SC0001",
+      customerPhoneNumber: "+2348161561595",
+      customerEmail: recipientEmail,
+      driverFirstName: "John",
+      driverId: "SD0001",
+      serviceType: "Ride",
+      vehicleCategory: "Comfort Car",
+      pickupAddress: "Ikorodu Roundabout, Lagos",
+      dropoffAddress: "Victoria Island, Lagos",
+      distanceKm: 24.5,
+      durationMin: 42,
+      totalFare: 6500,
+      paymentMethod: "Wallet",
+    };
+    const pdf = await generateTripReceiptPdf(testReceiptData, tpl);
     await sendEmailViaResend({
       from: `${tpl.senderName} <${tpl.senderEmail}>`,
       replyTo: tpl.replyToEmail,
       to: recipientEmail,
       subject: `[TEST] ${renderTemplateString(tpl.tripReceiptSubject, { tripRef: "SESE-TEST1234" })}`,
-      html: buildBrandedHtmlEmail({
-        tpl,
-        heading: tpl.tripReceiptTitle,
-        bodyText: tpl.tripReceiptEmailBody,
-        highlightLabel: "Total Paid (Test Receipt)",
-        highlightValue: "₦6,500.00",
-        footerNote: tpl.tripReceiptFooterNote,
-      }),
+      html: renderTripReceiptHtml(testReceiptData, tpl, tpl.tripReceiptEmailBody),
       attachments: [
         { filename: "SeSe_Test_Trip_Receipt.pdf", content: pdf.buffer },
       ],
@@ -1268,51 +1213,48 @@ export const sendTestEmailDocument = hubAdminOnCall<{
   }
 
   if (type === "driver_weekly") {
-    const pdf = await generateDriverWeeklyPdf(
-      {
-        statementRef: `SESE-DRV-TEST-${window.weekKey.slice(0, 10)}`,
-        generatedDateLabel: formatDateInTz(now, tz),
-        weekRangeLabel: window.weekRangeLabel,
-        timezoneLabel: tz,
-        currencyCode: "NGN",
-        currencySymbol: "₦",
-        driverFullName: "John Adeyemi",
-        driverId: "SD0001",
-        vehicleType: "Comfort Car",
-        plateNumber: "LAG-482-KY",
-        currentRating: 4.95,
-        ratingTrendNote: "Improved (+0.04 this week)",
-        totalAssignedTrips: 26,
-        completedTrips: 24,
-        cancelledByDriver: 2,
-        grossEarnings: 145000,
-        totalCommission: 21750,
-        netEarnings: 123250,
-        dailyBreakdown: [
-          { dayLabel: "Monday", completedTrips: 4, cancelledTrips: 0, grossEarnings: 24000, commission: 3600, netEarnings: 20400 },
-          { dayLabel: "Tuesday", completedTrips: 3, cancelledTrips: 1, grossEarnings: 18500, commission: 2775, netEarnings: 15725 },
-          { dayLabel: "Wednesday", completedTrips: 4, cancelledTrips: 0, grossEarnings: 25000, commission: 3750, netEarnings: 21250 },
-          { dayLabel: "Thursday", completedTrips: 3, cancelledTrips: 0, grossEarnings: 19500, commission: 2925, netEarnings: 16575 },
-          { dayLabel: "Friday", completedTrips: 5, cancelledTrips: 1, grossEarnings: 29000, commission: 4350, netEarnings: 24650 },
-          { dayLabel: "Saturday", completedTrips: 3, cancelledTrips: 0, grossEarnings: 17000, commission: 2550, netEarnings: 14450 },
-          { dayLabel: "Sunday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 12000, commission: 1800, netEarnings: 10200 },
-        ],
-      },
-      tpl
-    );
+    const testDriverData: DriverWeeklyPdfData = {
+      statementRef: `SESE-DRV-TEST-${window.weekKey.slice(0, 10)}`,
+      generatedDateLabel: formatDateInTz(now, tz),
+      weekRangeLabel: window.weekRangeLabel,
+      timezoneLabel: tz,
+      currencyCode: "NGN",
+      currencySymbol: "₦",
+      driverFullName: "John Adeyemi",
+      driverId: "SD0001",
+      vehicleType: "Comfort Car",
+      plateNumber: "LAG-482-KY",
+      currentRating: 4.95,
+      ratingTrendNote: "Improved (+0.04 this week)",
+      totalAssignedTrips: 26,
+      completedTrips: 24,
+      cancelledByDriver: 2,
+      grossEarnings: 145000,
+      totalCommission: 21750,
+      netEarnings: 123250,
+      dailyBreakdown: [
+        { dayLabel: "Monday", completedTrips: 4, cancelledTrips: 0, grossEarnings: 24000, commission: 3600, netEarnings: 20400 },
+        { dayLabel: "Tuesday", completedTrips: 3, cancelledTrips: 1, grossEarnings: 18500, commission: 2775, netEarnings: 15725 },
+        { dayLabel: "Wednesday", completedTrips: 4, cancelledTrips: 0, grossEarnings: 25000, commission: 3750, netEarnings: 21250 },
+        { dayLabel: "Thursday", completedTrips: 3, cancelledTrips: 0, grossEarnings: 19500, commission: 2925, netEarnings: 16575 },
+        { dayLabel: "Friday", completedTrips: 5, cancelledTrips: 1, grossEarnings: 29000, commission: 4350, netEarnings: 24650 },
+        { dayLabel: "Saturday", completedTrips: 3, cancelledTrips: 0, grossEarnings: 17000, commission: 2550, netEarnings: 14450 },
+        { dayLabel: "Sunday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 12000, commission: 1800, netEarnings: 10200 },
+      ],
+    };
+    const pdf = await generateDriverWeeklyPdf(testDriverData, tpl);
     await sendEmailViaResend({
       from: `${tpl.senderName} <${tpl.senderEmail}>`,
       replyTo: tpl.replyToEmail,
       to: recipientEmail,
       subject: `[TEST] ${renderTemplateString(tpl.driverWeeklySubject, { weekRange: window.weekRangeLabel, netEarnings: "₦123,250.00" })}`,
-      html: buildBrandedHtmlEmail({
+      html: renderDriverWeeklyHtml(
+        testDriverData,
         tpl,
-        heading: tpl.driverWeeklyTitle,
-        bodyText: renderTemplateString(tpl.driverWeeklyEmailBody, { weekRange: window.weekRangeLabel }),
-        highlightLabel: "Net Take-Home Earnings (Test Statement)",
-        highlightValue: "₦123,250.00 (24 completed trips)",
-        footerNote: tpl.driverWeeklyFooterNote,
-      }),
+        renderTemplateString(tpl.driverWeeklyEmailBody, {
+          weekRange: window.weekRangeLabel,
+        })
+      ),
       attachments: [
         { filename: "SeSe_Test_Driver_Weekly_Statement.pdf", content: pdf.buffer },
       ],
@@ -1321,46 +1263,43 @@ export const sendTestEmailDocument = hubAdminOnCall<{
   }
 
   // customer_weekly
-  const pdf = await generateCustomerWeeklyPdf(
-    {
-      statementRef: `SESE-CUS-TEST-${window.weekKey.slice(0, 10)}`,
-      generatedDateLabel: formatDateInTz(now, tz),
-      weekRangeLabel: window.weekRangeLabel,
-      timezoneLabel: tz,
-      currencyCode: "NGN",
-      currencySymbol: "₦",
-      customerFullName: "Micheal Yemalen Bamiduro",
-      customerId: "SC0001",
-      customerEmail: recipientEmail,
-      totalRequestedTrips: 7,
-      completedTrips: 6,
-      cancelledTrips: 1,
-      totalSpent: 28500,
-      dailyBreakdown: [
-        { dayLabel: "Monday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4500 },
-        { dayLabel: "Tuesday", completedTrips: 1, cancelledTrips: 0, totalSpent: 5200 },
-        { dayLabel: "Wednesday", completedTrips: 0, cancelledTrips: 1, totalSpent: 0 },
-        { dayLabel: "Thursday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4800 },
-        { dayLabel: "Friday", completedTrips: 2, cancelledTrips: 0, totalSpent: 9500 },
-        { dayLabel: "Saturday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4500 },
-        { dayLabel: "Sunday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
-      ],
-    },
-    tpl
-  );
+  const testCustomerData: CustomerWeeklyPdfData = {
+    statementRef: `SESE-CUS-TEST-${window.weekKey.slice(0, 10)}`,
+    generatedDateLabel: formatDateInTz(now, tz),
+    weekRangeLabel: window.weekRangeLabel,
+    timezoneLabel: tz,
+    currencyCode: "NGN",
+    currencySymbol: "₦",
+    customerFullName: "Micheal Yemalen Bamiduro",
+    customerId: "SC0001",
+    customerEmail: recipientEmail,
+    totalRequestedTrips: 7,
+    completedTrips: 6,
+    cancelledTrips: 1,
+    totalSpent: 28500,
+    dailyBreakdown: [
+      { dayLabel: "Monday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4500 },
+      { dayLabel: "Tuesday", completedTrips: 1, cancelledTrips: 0, totalSpent: 5200 },
+      { dayLabel: "Wednesday", completedTrips: 0, cancelledTrips: 1, totalSpent: 0 },
+      { dayLabel: "Thursday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4800 },
+      { dayLabel: "Friday", completedTrips: 2, cancelledTrips: 0, totalSpent: 9500 },
+      { dayLabel: "Saturday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4500 },
+      { dayLabel: "Sunday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+    ],
+  };
+  const pdf = await generateCustomerWeeklyPdf(testCustomerData, tpl);
   await sendEmailViaResend({
     from: `${tpl.senderName} <${tpl.senderEmail}>`,
     replyTo: tpl.replyToEmail,
     to: recipientEmail,
     subject: `[TEST] ${renderTemplateString(tpl.customerWeeklySubject, { weekRange: window.weekRangeLabel, completedTrips: 6 })}`,
-    html: buildBrandedHtmlEmail({
+    html: renderCustomerWeeklyHtml(
+      testCustomerData,
       tpl,
-      heading: tpl.customerWeeklyTitle,
-      bodyText: renderTemplateString(tpl.customerWeeklyEmailBody, { weekRange: window.weekRangeLabel }),
-      highlightLabel: "Weekly Spend Summary (Test)",
-      highlightValue: "6 Completed Trips • ₦28,500.00",
-      footerNote: tpl.customerWeeklyFooterNote,
-    }),
+      renderTemplateString(tpl.customerWeeklyEmailBody, {
+        weekRange: window.weekRangeLabel,
+      })
+    ),
     attachments: [
       { filename: "SeSe_Test_Customer_Weekly_Summary.pdf", content: pdf.buffer },
     ],

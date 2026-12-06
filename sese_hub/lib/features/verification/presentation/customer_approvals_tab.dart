@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/ai_review_report_card.dart';
 import '../../../widgets/hub_badge.dart';
 
 /// Customer KYC verification audit queue.
@@ -496,6 +497,9 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                     ),
 
                     const SizedBox(height: 10),
+
+                    // ── AI First-Pass Review Findings ───────────────────────
+                    AiReviewReportCard(data: data),
 
                     // ── Document photo chips ────────────────────────────────
                     Wrap(

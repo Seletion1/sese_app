@@ -278,22 +278,36 @@ void main() {
             useMaterial3: false,
             splashFactory: InkRipple.splashFactory,
           ),
-          home: Scaffold(
-            body: PoolOrderDetailSheet(
-              trip: trip,
-              driverPosition: const LatLng(6.518, 3.373),
-              currencySymbol: '₦',
-              streakService: streakService,
-              driverId: 'driver-123',
-              tripRepository: repo,
-              onAccepted: (tripId) {
-                acceptedTrip = tripId;
-              },
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => Scaffold(
+                        body: PoolOrderDetailSheet(
+                          trip: trip,
+                          driverPosition: const LatLng(6.518, 3.373),
+                          currencySymbol: '₦',
+                          streakService: streakService,
+                          driverId: 'driver-123',
+                          tripRepository: repo,
+                          onAccepted: (tripId) {
+                            acceptedTrip = tripId;
+                          },
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Sheet'),
+              ),
             ),
           ),
         ),
       );
-      await tester.pump();
+      await tester.tap(find.text('Open Sheet'));
+      await tester.pumpAndSettle();
 
       // Verify the sheet is open and primary action button exists
       final actionBtn = find.byKey(Key('pool_primary_action_${trip.tripId}'));
@@ -334,7 +348,7 @@ void main() {
       expect(find.text('Offer rejected'), findsOneWidget);
       expect(actionBtn, findsOneWidget);
 
-      // Now customer accepts a new bid
+      // Now customer accepts a new bid (atomically assigns the trip to driver-123)
       repo.driverBidController.add(BidModel(
         bidId: 'bid-123',
         tripId: 'trip-abc',
@@ -346,6 +360,24 @@ void main() {
         expiresAt: DateTime.now().add(const Duration(seconds: 15)),
         bidCountdownSeconds: 15,
         status: BidStatus.accepted,
+      ));
+      repo.tripController.add(ActiveTrip(
+        tripId: 'trip-abc',
+        status: TripStatus.driverAccepted,
+        customerId: 'cust-999',
+        customerName: 'Adebayo',
+        driver: const DriverInfo(
+          driverId: 'driver-123',
+          fullName: 'Driver Sam',
+          phone: '+2348000000000',
+        ),
+        pickupAddress: '34 Commercial Ave, Yaba',
+        pickupLat: 6.518,
+        pickupLng: 3.373,
+        dropoffAddress: '15 Allen Ave, Ikeja',
+        dropoffLat: 6.601,
+        dropoffLng: 3.351,
+        fareAmount: 4000.0,
       ));
       await tester.pumpAndSettle();
 

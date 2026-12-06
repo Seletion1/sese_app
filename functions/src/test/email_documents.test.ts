@@ -6,6 +6,13 @@ import {
   generateCustomerWeeklyPdf,
 } from "../pdfDocuments";
 import {
+  renderTripReceiptHtml,
+  renderDriverWeeklyHtml,
+  renderCustomerWeeklyHtml,
+  SESE_WATERMARK_URL,
+  SESE_EMBLEM_URL,
+} from "../emailHtmlDocuments";
+import {
   getCompletedWeekWindowUtc,
   isWeeklyDispatchWindow,
   aggregateDriverWeeklyTrips,
@@ -211,5 +218,115 @@ describe("Automated Branded 1-Page PDF Suite & Multi-Timezone Weekly Math", () =
       "sk_l••••••••dcba"
     );
     assert.equal(maskFirst4Last4(""), "");
+  });
+
+  it("renders full branded inline HTML for all 3 email documents with watermark and strict privacy", () => {
+    const tripHtml = renderTripReceiptHtml(
+      {
+        tripId: "TRIP99887766",
+        tripRef: "SESE-TRIP9988",
+        completedAtLabel: "05 Dec 2026, 02:15 pm",
+        startedAtLabel: "05 Dec 2026, 01:37 pm",
+        timezoneLabel: "Africa/Lagos",
+        currencyCode: "NGN",
+        currencySymbol: "₦",
+        customerFirstName: "Micheal",
+        customerMiddleName: "Yemalen",
+        customerLastName: "Bamiduro",
+        customerId: "SC0001",
+        customerPhoneNumber: "+2348161561595",
+        customerEmail: "customer@example.com",
+        driverFirstName: "John SecretLastName",
+        driverId: "SD0042",
+        serviceType: "Ride",
+        vehicleCategory: "Comfort Car",
+        pickupAddress: "Ikorodu Roundabout, Lagos",
+        dropoffAddress: "Victoria Island, Lagos",
+        distanceKm: 22.4,
+        durationMin: 38,
+        totalFare: 5500,
+        paymentMethod: "Wallet",
+      },
+      undefined,
+      "Your receipt is shown below and attached as a 1-page PDF."
+    );
+
+    assert.ok(tripHtml.includes("SESE"), "Must include brand lead");
+    assert.ok(tripHtml.includes("TECHNOLOGY LTD"), "Must include company name");
+    assert.ok(tripHtml.includes("RC Number: 9991126"), "Must include RC pill");
+    assert.ok(tripHtml.includes(SESE_WATERMARK_URL), "Must include centered watermark URL");
+    assert.ok(tripHtml.includes(SESE_EMBLEM_URL), "Must include header emblem URL");
+    assert.ok(tripHtml.includes("VERIFIED COMPLETED TRIP"), "Must include verified badge");
+    assert.ok(tripHtml.includes("John (ID: SD0042)"), "Must show driver first name + ID");
+    assert.ok(!tripHtml.includes("SecretLastName"), "Must NEVER expose driver last name in HTML");
+    assert.ok(!tripHtml.includes("Isiaka Jimoh"), "Must NEVER include corporate street address");
+    assert.ok(!tripHtml.includes("Tel:"), "Must NEVER include corporate phone number");
+    assert.ok(tripHtml.includes("1-page official A4 PDF copy"), "Must note attached PDF copy");
+
+    const driverHtml = renderDriverWeeklyHtml({
+      statementRef: "SESE-DRV-2026-12-01-SD0042",
+      generatedDateLabel: "07 Dec 2026, 12:05 am",
+      weekRangeLabel: "Mon 30 Nov – Sun 06 Dec 2026",
+      timezoneLabel: "Africa/Lagos",
+      currencyCode: "NGN",
+      currencySymbol: "₦",
+      driverFullName: "John Adeyemi",
+      driverId: "SD0042",
+      vehicleType: "Comfort Car",
+      plateNumber: "LAG-482-KY",
+      currentRating: 4.95,
+      ratingTrendNote: "Improved (+0.05 this week)",
+      totalAssignedTrips: 15,
+      completedTrips: 14,
+      cancelledByDriver: 1,
+      grossEarnings: 140000,
+      totalCommission: 21000,
+      netEarnings: 119000,
+      dailyBreakdown: [
+        { dayLabel: "Monday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 20000, commission: 3000, netEarnings: 17000 },
+        { dayLabel: "Tuesday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 20000, commission: 3000, netEarnings: 17000 },
+        { dayLabel: "Wednesday", completedTrips: 2, cancelledTrips: 1, grossEarnings: 20000, commission: 3000, netEarnings: 17000 },
+        { dayLabel: "Thursday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 20000, commission: 3000, netEarnings: 17000 },
+        { dayLabel: "Friday", completedTrips: 3, cancelledTrips: 0, grossEarnings: 30000, commission: 4500, netEarnings: 25500 },
+        { dayLabel: "Saturday", completedTrips: 2, cancelledTrips: 0, grossEarnings: 20000, commission: 3000, netEarnings: 17000 },
+        { dayLabel: "Sunday", completedTrips: 1, cancelledTrips: 0, grossEarnings: 10000, commission: 1500, netEarnings: 8500 },
+      ],
+    });
+    assert.ok(driverHtml.includes(SESE_WATERMARK_URL), "Driver HTML must include watermark");
+    assert.ok(driverHtml.includes("WEEKLY TOTAL"), "Driver HTML must include WEEKLY TOTAL row");
+    assert.ok(driverHtml.includes("Net Take-Home Left Over"), "Driver HTML must include Net Take-Home KPI");
+    assert.ok(driverHtml.includes("Platform Commission"), "Driver HTML must include commission strip");
+    assert.ok(driverHtml.includes("Monday") && driverHtml.includes("Sunday"), "Driver HTML must include Mon–Sun rows");
+    assert.ok(!driverHtml.includes("Isiaka Jimoh"), "Driver HTML must NEVER include corporate street address");
+
+    const customerHtml = renderCustomerWeeklyHtml({
+      statementRef: "SESE-CUS-2026-12-01-SC0003",
+      generatedDateLabel: "06 Dec 2026, 02:18 pm",
+      weekRangeLabel: "Mon 30 Nov – Sun 06 Dec 2026",
+      timezoneLabel: "Africa/Lagos",
+      currencyCode: "NGN",
+      currencySymbol: "₦",
+      customerFullName: "SeSe Testing",
+      customerId: "SC0003",
+      customerEmail: "sesetesting3@gmail.com",
+      totalRequestedTrips: 3,
+      completedTrips: 2,
+      cancelledTrips: 1,
+      totalSpent: 9000,
+      dailyBreakdown: [
+        { dayLabel: "Monday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+        { dayLabel: "Tuesday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+        { dayLabel: "Wednesday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+        { dayLabel: "Thursday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+        { dayLabel: "Friday", completedTrips: 0, cancelledTrips: 0, totalSpent: 0 },
+        { dayLabel: "Saturday", completedTrips: 1, cancelledTrips: 0, totalSpent: 4500 },
+        { dayLabel: "Sunday", completedTrips: 1, cancelledTrips: 1, totalSpent: 4500 },
+      ],
+    });
+    assert.ok(customerHtml.includes(SESE_WATERMARK_URL), "Customer HTML must include watermark");
+    assert.ok(customerHtml.includes("WEEKLY CUSTOMER RIDE &amp; ACTIVITY SUMMARY"), "Customer HTML must include title");
+    assert.ok(customerHtml.includes("WEEKLY TOTAL"), "Customer HTML must include WEEKLY TOTAL row");
+    assert.ok(customerHtml.includes("₦9,000.00"), "Customer HTML must include formatted total spent");
+    assert.ok(!customerHtml.includes("Isiaka Jimoh"), "Customer HTML must NEVER include corporate street address");
   });
 });

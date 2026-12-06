@@ -215,6 +215,13 @@ export {
   hubReviewProfileUpdate,
 } from "./uniqueIdentifiers";
 
+export {
+  getAiVerificationConfigStatus,
+  saveAiVerificationConfig,
+  onVerificationSubmittedRunAiCheck,
+  onCustomerVerificationSubmittedRunAiCheck,
+} from "./aiVerification";
+
 interface CalculateFareData {
   pickup: { lat: number; lng: number };
   dropoff: { lat: number; lng: number };
