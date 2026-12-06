@@ -1,23 +1,58 @@
-# ProGuard / R8 rules for sese_ride
+# ProGuard / R8 Full-Mode rules for sese_ride
 #
-# Flutter and the Dart AoT engine are compiled to native code and need no rules
-# for their own classes. The rules below preserve reflection-dependent runtime
-# classes that R8 would otherwise strip.
+# R8 optimizations enabled:
+# - Full Mode (AGP 8+/9+ default)
+# - Resource Shrinking Optimized (android.r8.optimizedResourceShrinking=true)
+# - Class Repackaging (-repackageclasses '' + -allowaccessmodification)
+#   paired with getDefaultProguardFile("proguard-android-optimize.txt").
 
-# ── Flutter engine ────────────────────────────────────────────────────────────
-# Flutter communicates via JNI method calls by name; these must survive R8.
+-repackageclasses ''
+-allowaccessmodification
+
+# ── Android entry points & Manifest components ────────────────────────────────
+-keep public class * extends android.app.Application
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Service
+-keep public class * extends android.content.BroadcastReceiver
+-keep public class * extends android.content.ContentProvider
+
+# ── Flutter engine & plugin wrappers ──────────────────────────────────────────
+# Flutter communicates via JNI and reflection by class/method name.
+-keep class io.flutter.app.** { *; }
+-keep class io.flutter.plugin.** { *; }
+-keep class io.flutter.util.** { *; }
+-keep class io.flutter.view.** { *; }
+-keep class io.flutter.embedding.** { *; }
+-keep class io.flutter.plugins.** { *; }
 -keep class io.flutter.** { *; }
 -dontwarn io.flutter.**
 
-# ── Firebase (Firestore, Auth, Storage, Functions, Messaging) ─────────────────
+# ── Firebase (Auth, Firestore, Storage, Messaging, Functions, Crashlytics, AppCheck) ──
 -keep class com.google.firebase.** { *; }
 -keep class com.google.android.gms.** { *; }
+-keep class com.google.maps.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
+-dontwarn com.google.maps.**
 
-# Firebase Firestore uses reflection to deserialize documents into Map objects;
-# keep all classes annotated with @Keep.
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers @androidx.annotation.Keep class * { *; }
 -keep @com.google.firebase.firestore.annotation.Keep class * { *; }
+
+# ── WebRTC & JNI Zero ─────────────────────────────────────────────────────────
+-keep class com.cloudwebrtc.webrtc.** { *; }
+-keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
+-dontwarn org.jni_zero.JniZeroJni
+-keep class com.github.dart_lang.jni_flutter.** { *; }
+
+# ── WorkManager & Local Notifications ─────────────────────────────────────────
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.dexterous.flutterlocalnotifications.** { *; }
+-dontwarn com.dexterous.flutterlocalnotifications.**
 
 # ── Kotlin Coroutines ─────────────────────────────────────────────────────────
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
@@ -26,27 +61,34 @@
     volatile <fields>;
 }
 
-# ── Serialisation / Reflection ────────────────────────────────────────────────
-# Keep data classes that go through Gson / JSON-based serialisation at runtime.
+# ── Serialisation / Reflection / Gson ─────────────────────────────────────────
 -keepattributes Signature
 -keepattributes *Annotation*
 -keepattributes SourceFile,LineNumberTable
 -keep public class * extends java.lang.Exception
+-keep class * extends com.google.gson.TypeAdapter
+-keep class * implements com.google.gson.TypeAdapterFactory
+-keep class * implements com.google.gson.JsonSerializer
+-keep class * implements com.google.gson.JsonDeserializer
+-keepclassmembers,allowobfuscation class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+-dontwarn sun.misc.**
 
-# ── image_picker / camera_android / geolocator ────────────────────────────────
+# ── Media, Contacts, Location, Permissions & File/Image Pickers ───────────────
 -keep class androidx.camera.** { *; }
 -dontwarn androidx.camera.**
 -keep class com.baseflow.geolocator.** { *; }
-
-# ── audioplayers / just_audio ─────────────────────────────────────────────────
+-keep class com.baseflow.permissionhandler.** { *; }
 -keep class xyz.luan.audioplayers.** { *; }
 -keep class com.ryanheise.** { *; }
-
-# ── permission_handler ────────────────────────────────────────────────────────
--keep class com.baseflow.permissionhandler.** { *; }
-
-# ── flutter_map (OpenStreetMap tiles — no native SDK needed) ──────────────────
-# flutter_map is pure Dart; no native proguard rules needed.
+-keep class com.llfbandit.record.** { *; }
+-keep class co.quis.flutter_contacts.** { *; }
+-keep class com.sesetech.sese_ride.app_launcher.** { *; }
+-keep class com.shorebird.** { *; }
+-dontwarn com.shorebird.**
 
 # ── Desugar library ───────────────────────────────────────────────────────────
 -keep class j$.** { *; }

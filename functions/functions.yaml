@@ -983,6 +983,90 @@
       "callableTrigger": {},
       "entryPoint": "requestReferralCashOut"
     },
+    "requestReferralWithdrawal": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "requestReferralWithdrawal"
+    },
+    "resolveBankAccountName": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "resolveBankAccountName"
+    },
+    "approveReferralWithdrawal": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "approveReferralWithdrawal"
+    },
+    "rejectReferralWithdrawal": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "rejectReferralWithdrawal"
+    },
+    "savePaymentSecretConfig": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "savePaymentSecretConfig"
+    },
+    "getPaymentSecretStatus": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "getPaymentSecretStatus"
+    },
     "sendTargetedBroadcast": {
       "platform": "gcfv2",
       "availableMemoryMb": null,
@@ -1543,6 +1627,90 @@
       "labels": {},
       "callableTrigger": {},
       "entryPoint": "verifyEmailOtp"
+    },
+    "onTripCompletedSendReceipt": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "eventTrigger": {
+        "eventType": "google.cloud.firestore.document.v1.updated",
+        "eventFilters": {
+          "database": "(default)",
+          "namespace": "(default)"
+        },
+        "eventFilterPathPatterns": {
+          "document": "trips/{tripId}"
+        },
+        "retry": false
+      },
+      "entryPoint": "onTripCompletedSendReceipt"
+    },
+    "sendWeeklyActivityStatements": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 512,
+      "timeoutSeconds": 300,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "scheduleTrigger": {
+        "schedule": "0 * * * *",
+        "retryConfig": {},
+        "timeZone": "UTC"
+      },
+      "entryPoint": "sendWeeklyActivityStatements"
+    },
+    "sendTestEmailDocument": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "sendTestEmailDocument"
+    },
+    "saveResendSecretConfig": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "saveResendSecretConfig"
+    },
+    "getResendSecretStatus": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "getResendSecretStatus"
     },
     "checkIdentifierAvailability": {
       "platform": "gcfv2",

@@ -3,7 +3,6 @@ description: "SeSe Ride Customer & Driver Application."
 publish_to: 'none'
 
 version: 1.0.38+39
-
 environment:
   sdk: ^3.13.2
 

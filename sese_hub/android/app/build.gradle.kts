@@ -118,9 +118,12 @@ android {
         }
     }
 
+    // Keep native .so libraries uncompressed and 16 KB page-aligned inside APKs
+    // so Google Play Console "Memory page size: Supports 16 KB" stays green and
+    // Android API 23+ loads shared libraries directly without extraction.
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
 }

@@ -157,13 +157,12 @@ android {
         }
     }
 
-    // package:jni (via geolocator_android) loads libdartjni.so with dlopen()
-    // by bare soname, which requires the .so to be extracted from the APK.
-    // AGP 8+ disables extraction by default, causing
-    // "Failed to load dynamic library ... libdartjni.so" at runtime.
+    // Keep native .so libraries uncompressed and 16 KB page-aligned inside APKs
+    // so Google Play Console "Memory page size: Supports 16 KB" stays green and
+    // Android API 23+ loads shared libraries directly without extraction.
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
 }

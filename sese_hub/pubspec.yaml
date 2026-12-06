@@ -2,8 +2,7 @@ name: sese_hub
 description: "SeSe Hub Management Application."
 publish_to: 'none'
 
-version: 1.0.28+29
-
+version: 1.0.29+30
 environment:
   sdk: ^3.13.2
 
