@@ -462,15 +462,15 @@ void main() {
         'opaySecretMasked': 'OPAYPRV••••••••5678',
       });
       expect(validKeyConfig.paystackPublicKey, 'pk_test_1234567890abcdef');
-      expect(validKeyConfig.paystackSecretMasked, 'sk_live_••••••••1234');
-      expect(validKeyConfig.opaySecretMasked, 'OPAYPRV••••••••5678');
+      expect(validKeyConfig.paystackSecretMasked, 'sk_l••••••••1234');
+      expect(validKeyConfig.opaySecretMasked, 'OPAY••••••••5678');
 
-      // Helper maskSecretKey test
-      expect(RemoteKeysConfig.maskSecretKey('sk_live_1234567890abcdef1234'), 'sk_live_••••••••1234');
-      expect(RemoteKeysConfig.maskSecretKey('sk_test_9876543210fedcba5678'), 'sk_test_••••••••5678');
-      expect(RemoteKeysConfig.maskSecretKey('OPAYPRV1234567890ABCDEF9999'), 'OPAYPRV••••••••9999');
+      // Helper maskSecretKey / maskFirst4Last4 strict First-4 / Last-4 test
+      expect(RemoteKeysConfig.maskSecretKey('sk_live_1234567890abcdef1234'), 'sk_l••••••••1234');
+      expect(RemoteKeysConfig.maskSecretKey('sk_test_9876543210fedcba5678'), 'sk_t••••••••5678');
+      expect(RemoteKeysConfig.maskSecretKey('OPAYPRV1234567890ABCDEF9999'), 'OPAY••••••••9999');
 
-      // Security check: toMap() must omit unmasked gateway secrets while serializing API keys
+      // Security check: toMap() must omit unmasked gateway secrets and normalize masks to First-4 / Last-4
       final configWithKeys = RemoteKeysConfig.fromMap({
         'paystackPublicKey': 'pk_test_1234567890abcdef',
         'paystackSecretMasked': 'sk_live_••••••••1234',
@@ -481,7 +481,9 @@ void main() {
       expect(serialized.containsKey('paystackSecretKey'), isFalse);
       expect(serialized['resendApiKey'], 're_1234567890abcdef');
       expect(serialized['exchangeRateApiKey'], 'ex_live_1234567890abcdef');
-      expect(serialized['paystackSecretMasked'], 'sk_live_••••••••1234');
+      expect(serialized['resendApiKeyMasked'], 're_1••••••••cdef');
+      expect(serialized['exchangeRateApiKeyMasked'], 'ex_l••••••••cdef');
+      expect(serialized['paystackSecretMasked'], 'sk_l••••••••1234');
       expect(serialized['opaySecretMasked'], '');
     });
 

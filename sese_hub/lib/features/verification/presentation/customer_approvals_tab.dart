@@ -1,5 +1,7 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
@@ -38,31 +40,74 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
 
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _queue() {
     try {
-      return _db
+      final kycStream = _db
           .collection('users')
           .where(CustomerVerification.fieldStatus,
               whereIn: [
                 CustomerVerification.pendingReview,
                 CustomerVerification.pending,
               ])
-          .snapshots()
-          .map((snap) {
-            final list = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
-                snap.docs);
-            // FIFO ordering: review oldest submissions first, one after another.
-            list.sort((a, b) {
-              DateTime? ts(Map<String, dynamic> d) {
-                final v = d['submittedAt'] ?? d['kycSubmittedAt'] ?? d['updatedAt'];
-                if (v is Timestamp) return v.toDate();
-                if (v is String) return DateTime.tryParse(v);
-                return null;
+          .snapshots();
+      final photoStream = _db
+          .collection('users')
+          .where('isPendingPhotoReview', isEqualTo: true)
+          .snapshots();
+
+      late final StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>> controller;
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> kycDocs = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> photoDocs = {};
+      StreamSubscription? sub1;
+      StreamSubscription? sub2;
+
+      DateTime ts(Map<String, dynamic> d) {
+        final v = d['photoResubmittedAt'] ??
+            d['submittedAt'] ??
+            d['kycSubmittedAt'] ??
+            d['updatedAt'];
+        if (v is Timestamp) return v.toDate();
+        if (v is String) return DateTime.tryParse(v) ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return DateTime.fromMillisecondsSinceEpoch(0);
+      }
+
+      void emit() {
+        final merged = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
+          ...kycDocs,
+          ...photoDocs,
+        };
+        final list = merged.values.toList()
+          ..sort((a, b) => ts(a.data()).compareTo(ts(b.data())));
+        if (!controller.isClosed) controller.add(list);
+      }
+
+      controller = StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.broadcast(
+        onListen: () {
+          sub1 = kycStream.listen(
+            (snap) {
+              kycDocs = {for (final d in snap.docs) d.id: d};
+              emit();
+            },
+            onError: (e) {
+              if (photoDocs.isEmpty && !controller.isClosed) {
+                controller.addError(e);
               }
-              final ta = ts(a.data()) ?? DateTime.fromMillisecondsSinceEpoch(0);
-              final tb = ts(b.data()) ?? DateTime.fromMillisecondsSinceEpoch(0);
-              return ta.compareTo(tb);
-            });
-            return list;
-          });
+            },
+          );
+          sub2 = photoStream.listen(
+            (snap) {
+              photoDocs = {for (final d in snap.docs) d.id: d};
+              emit();
+            },
+            onError: (_) {},
+          );
+        },
+        onCancel: () async {
+          await sub1?.cancel();
+          await sub2?.cancel();
+          if (!controller.isClosed) await controller.close();
+        },
+      );
+
+      return controller.stream;
     } catch (_) {
       return Stream.value(const []);
     }
@@ -77,8 +122,53 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
     }
   }
 
-  Future<void> _approve(String uid, String name) async {
+  bool _isPhotoOnlyReview(Map<String, dynamic>? data) {
+    if (data == null) return false;
+    final status = (data[CustomerVerification.fieldStatus] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isFullKycPending = CustomerVerification.isPending(status);
+    final pendingPhoto = (data['pendingPhotoUrl'] ?? '').toString().trim();
+    final isPendingPhoto =
+        data['isPendingPhotoReview'] == true || pendingPhoto.isNotEmpty;
+    return isPendingPhoto && !isFullKycPending;
+  }
+
+  Future<void> _approve(
+    String uid,
+    String name, {
+    Map<String, dynamic>? data,
+  }) async {
     try {
+      if (_isPhotoOnlyReview(data)) {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'hubReviewCustomerPhoto',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+            )
+            .call<Map<String, dynamic>>({
+          'customerId': uid,
+          'approved': true,
+        });
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$name profile photo APPROVED ✓ (6-month lock started)'),
+            backgroundColor: Colors.green.shade800,
+          ),
+        );
+        return;
+      }
+
+      final pendingPhoto = (data?['pendingPhotoUrl'] ?? '').toString().trim();
+      final kyc = data?[CustomerVerification.fieldKycData];
+      final kycSelfie =
+          kyc is Map ? (kyc['selfieUrl'] ?? '').toString().trim() : '';
+      final hasPhoto = pendingPhoto.isNotEmpty ||
+          (data?['photoUrl'] ?? '').toString().trim().isNotEmpty ||
+          kycSelfie.isNotEmpty;
+
       await _db.collection('users').doc(uid).set(
         {
           'verificationStatus': 'approved',
@@ -91,6 +181,16 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
           'reviewedAt': FieldValue.serverTimestamp(),
           'reviewedBy': _currentReviewer(),
           'verificationReviewedAt': FieldValue.serverTimestamp(),
+          if (hasPhoto) ...{
+            'lastPhotoApprovedAt': FieldValue.serverTimestamp(),
+            'photoVerificationStatus': 'approved',
+            'isPendingPhotoReview': false,
+            'photoRejectionReason': '',
+          },
+          if (pendingPhoto.isNotEmpty) ...{
+            'photoUrl': pendingPhoto,
+            'pendingPhotoUrl': FieldValue.delete(),
+          },
         },
         SetOptions(merge: true),
       );
@@ -112,13 +212,38 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
     }
   }
 
-  Future<void> _reject(String uid, String name) async {
+  Future<void> _reject(
+    String uid,
+    String name, {
+    Map<String, dynamic>? data,
+  }) async {
     final reason = await showDialog<String>(
       context: context,
       builder: (ctx) => _KycRejectionDialog(name: name),
     );
     if (reason == null || reason.isEmpty) return;
     try {
+      if (_isPhotoOnlyReview(data)) {
+        await FirebaseFunctions.instance
+            .httpsCallable(
+              'hubReviewCustomerPhoto',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+            )
+            .call<Map<String, dynamic>>({
+          'customerId': uid,
+          'approved': false,
+          'rejectionReason': reason,
+        });
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$name profile photo REJECTED.'),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+        return;
+      }
+
       await _db.collection('users').doc(uid).set(
         {
           'verificationStatus': CustomerVerification.rejected,
@@ -264,6 +389,9 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
             }
             if (email.isNotEmpty) contactParts.add(email);
 
+            final pendingPhotoUrl = (data['pendingPhotoUrl'] ?? '').toString().trim();
+            final isPhotoOnly = _isPhotoOnlyReview(data);
+
             return Card(
               key: Key('customer_approval_${doc.id}'),
               margin: const EdgeInsets.only(bottom: 16),
@@ -328,10 +456,15 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                           ),
                         ),
                         Chip(
-                          label: const Text('pending'),
-                          backgroundColor: Colors.orange.shade100,
+                          label: Text(isPhotoOnly ? 'photo update' : 'pending'),
+                          backgroundColor: isPhotoOnly
+                              ? Colors.blue.shade100
+                              : Colors.orange.shade100,
                           labelStyle: TextStyle(
-                              color: Colors.orange.shade900, fontSize: 11),
+                              color: isPhotoOnly
+                                  ? Colors.blue.shade900
+                                  : Colors.orange.shade900,
+                              fontSize: 11),
                         ),
                       ],
                     ),
@@ -381,6 +514,12 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                             kycMap['selfieUrl'] ??
                                 data['verificationSelfieUrl'] ??
                                 data['selfieUrl'] ?? ''),
+                        if (pendingPhotoUrl.isNotEmpty) ...[
+                          _docChip('Pending Profile Photo',
+                              Icons.add_a_photo_outlined, pendingPhotoUrl),
+                          _docChip('Current Photo', Icons.person_outline,
+                              (data['photoUrl'] ?? '').toString().trim()),
+                        ],
                       ],
                     ),
 
@@ -391,19 +530,20 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: () => _reject(doc.id, name),
+                            onPressed: () => _reject(doc.id, name, data: data),
                             style: OutlinedButton.styleFrom(
                                 foregroundColor: Colors.red.shade700),
-                            child: const Text('Reject'),
+                            child: Text(isPhotoOnly ? 'Reject Photo' : 'Reject'),
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: FilledButton(
-                            onPressed: () => _approve(doc.id, name),
+                            onPressed: () => _approve(doc.id, name, data: data),
                             style: FilledButton.styleFrom(
                                 backgroundColor: Colors.green.shade700),
-                            child: const Text('Verify ✓'),
+                            child: Text(
+                                isPhotoOnly ? 'Approve Photo ✓' : 'Verify ✓'),
                           ),
                         ),
                       ],

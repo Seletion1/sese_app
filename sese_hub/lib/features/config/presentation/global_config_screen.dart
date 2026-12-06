@@ -203,19 +203,19 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _maxDailyReferralCashOutCtrl = TextEditingController(text: '20000');
 
   // Remote Keys & API Configuration Controllers (/system_config/remote_keys)
-  final _paystackPublicKeyCtrl = TextEditingController();
-  final _paystackSecretKeyCtrl = TextEditingController();
+  final _paystackPublicKeyLock = LockedApiKeyController();
+  final _paystackSecretKeyLock = LockedApiKeyController();
   final _opayMerchantIdCtrl = TextEditingController();
-  final _opayPublicKeyCtrl = TextEditingController();
-  final _opaySecretKeyCtrl = TextEditingController();
+  final _opayPublicKeyLock = LockedApiKeyController();
+  final _opaySecretKeyLock = LockedApiKeyController();
   final _googleMapsApiKeyCtrl = TextEditingController();
   final _mapboxApiKeyCtrl = TextEditingController();
   final _mapboxStyleCtrl =
       TextEditingController(text: GlobalMapConfig.defaultMapboxStyle);
   final _googleQuotaCapCtrl = TextEditingController(text: '20000');
   final _mapboxQuotaCapCtrl = TextEditingController(text: '50000');
-  final _resendApiKeyCtrl = TextEditingController();
-  final _exchangeRateApiKeyCtrl = TextEditingController();
+  final _resendApiKeyLock = LockedApiKeyController();
+  final _exchangeRateApiKeyLock = LockedApiKeyController();
   final _osmTileServerUrlCtrl = TextEditingController();
   final _maxCashTripAmountCtrl = TextEditingController(text: '50000');
   String _activeMapProvider = 'google';
@@ -238,12 +238,6 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   String _opaySecretSource = 'none';
   String _paystackMode = 'unknown';
   bool _opaySandboxMode = false;
-  bool _obscurePaystackPublic = true;
-  bool _obscurePaystackSecret = true;
-  bool _obscureOpayPublic = true;
-  bool _obscureOpaySecret = true;
-  bool _obscureResendKey = true;
-  bool _obscureExchangeRateKey = true;
 
   // Driver Resting Break & Timer Configuration
   final _driverBreakOption1Ctrl = TextEditingController(text: '30');
@@ -327,18 +321,18 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _agentReferralDurationDaysCtrl.dispose();
     _minReferralCashOutCtrl.dispose();
     _maxDailyReferralCashOutCtrl.dispose();
-    _paystackPublicKeyCtrl.dispose();
-    _paystackSecretKeyCtrl.dispose();
+    _paystackPublicKeyLock.dispose();
+    _paystackSecretKeyLock.dispose();
     _opayMerchantIdCtrl.dispose();
-    _opayPublicKeyCtrl.dispose();
-    _opaySecretKeyCtrl.dispose();
+    _opayPublicKeyLock.dispose();
+    _opaySecretKeyLock.dispose();
     _googleMapsApiKeyCtrl.dispose();
     _mapboxApiKeyCtrl.dispose();
     _mapboxStyleCtrl.dispose();
     _googleQuotaCapCtrl.dispose();
     _mapboxQuotaCapCtrl.dispose();
-    _resendApiKeyCtrl.dispose();
-    _exchangeRateApiKeyCtrl.dispose();
+    _resendApiKeyLock.dispose();
+    _exchangeRateApiKeyLock.dispose();
     _osmTileServerUrlCtrl.dispose();
     _maxCashTripAmountCtrl.dispose();
     _driverBreakOption1Ctrl.dispose();
@@ -405,8 +399,13 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       _allConfigs = configs;
       if (!silent) {
         final gw = backendGatewayStatus ?? const <String, dynamic>{};
-        final backendPaystackPub =
-            (gw['paystackPublicKey']?.toString() ?? '').trim();
+        final backendPaystackPubPreview =
+            (gw['paystackPublicKeyPreview']?.toString() ??
+                    gw['paystackPublicKey']?.toString() ??
+                    '')
+                .trim();
+        final backendPaystackPubCfg = gw['paystackPublicKeyConfigured'] == true ||
+            backendPaystackPubPreview.isNotEmpty;
         final backendPaystackSecretCfg = gw['paystackSecretConfigured'] == true;
         final backendPaystackPreview =
             (gw['paystackSecretPreview']?.toString() ?? '').trim();
@@ -417,60 +416,111 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
 
         final backendOpayMerchant =
             (gw['opayMerchantId']?.toString() ?? '').trim();
-        final backendOpayPub = (gw['opayPublicKey']?.toString() ?? '').trim();
+        final backendOpayPubPreview =
+            (gw['opayPublicKeyPreview']?.toString() ??
+                    gw['opayPublicKey']?.toString() ??
+                    '')
+                .trim();
+        final backendOpayPubCfg =
+            gw['opayPublicKeyConfigured'] == true || backendOpayPubPreview.isNotEmpty;
         final backendOpaySecretCfg = gw['opaySecretConfigured'] == true;
         final backendOpayPreview =
             (gw['opaySecretPreview']?.toString() ?? '').trim();
         final backendOpaySource =
             (gw['opaySecretSource']?.toString() ?? 'none').trim();
 
-        _paystackPublicKeyCtrl.text = remoteKeys.paystackPublicKey.isNotEmpty
-            ? remoteKeys.paystackPublicKey
-            : backendPaystackPub;
+        final backendResendPreview =
+            (gw['resendApiKeyPreview']?.toString() ?? '').trim();
+        final backendResendCfg =
+            gw['resendApiKeyConfigured'] == true || backendResendPreview.isNotEmpty;
+
+        final backendExchangePreview =
+            (gw['exchangeRateApiKeyPreview']?.toString() ?? '').trim();
+        final backendExchangeCfg = gw['exchangeRateApiKeyConfigured'] == true ||
+            backendExchangePreview.isNotEmpty;
+
+        final paystackPubMask = remoteKeys.paystackPublicKeyMasked.isNotEmpty
+            ? remoteKeys.paystackPublicKeyMasked
+            : (remoteKeys.paystackPublicKey.isNotEmpty
+                ? remoteKeys.paystackPublicKey
+                : backendPaystackPubPreview);
+        _paystackPublicKeyLock.seedSaved(
+          rawOrMasked: paystackPubMask,
+          configured: backendPaystackPubCfg || paystackPubMask.isNotEmpty,
+        );
+
         _opayMerchantIdCtrl.text = remoteKeys.opayMerchantId.isNotEmpty
             ? remoteKeys.opayMerchantId
             : backendOpayMerchant;
-        _opayPublicKeyCtrl.text = remoteKeys.opayPublicKey.isNotEmpty
-            ? remoteKeys.opayPublicKey
-            : backendOpayPub;
+
+        final opayPubMask = remoteKeys.opayPublicKeyMasked.isNotEmpty
+            ? remoteKeys.opayPublicKeyMasked
+            : (remoteKeys.opayPublicKey.isNotEmpty
+                ? remoteKeys.opayPublicKey
+                : backendOpayPubPreview);
+        _opayPublicKeyLock.seedSaved(
+          rawOrMasked: opayPubMask,
+          configured: backendOpayPubCfg || opayPubMask.isNotEmpty,
+        );
+
         _enablePaystack = remoteKeys.enablePaystack;
         _enableOpay = remoteKeys.enableOpay;
 
         _paystackSecretConfigured =
             remoteKeys.paystackSecretConfigured || backendPaystackSecretCfg;
-        _paystackSecretMasked = remoteKeys.paystackSecretMasked.isNotEmpty
-            ? remoteKeys.paystackSecretMasked
-            : backendPaystackPreview;
+        _paystackSecretMasked = RemoteKeysConfig.maskFirst4Last4(
+          backendPaystackPreview.isNotEmpty
+              ? backendPaystackPreview
+              : remoteKeys.paystackSecretMasked,
+        );
         _paystackSecretSource = backendPaystackSource;
         _paystackMode = backendPaystackMode;
 
         _opaySecretConfigured =
             remoteKeys.opaySecretConfigured || backendOpaySecretCfg;
-        _opaySecretMasked = remoteKeys.opaySecretMasked.isNotEmpty
-            ? remoteKeys.opaySecretMasked
-            : backendOpayPreview;
+        _opaySecretMasked = RemoteKeysConfig.maskFirst4Last4(
+          backendOpayPreview.isNotEmpty
+              ? backendOpayPreview
+              : remoteKeys.opaySecretMasked,
+        );
         _opaySecretSource = backendOpaySource;
         _opaySandboxMode = gw['opaySandboxMode'] == true;
 
-        if (_paystackSecretConfigured) {
-          _paystackSecretKeyCtrl.text = _paystackSecretMasked.isNotEmpty
-              ? _paystackSecretMasked
-              : 'sk_••••••••';
-        } else {
-          _paystackSecretKeyCtrl.text = '';
-        }
+        _paystackSecretKeyLock.seedSaved(
+          rawOrMasked: _paystackSecretMasked,
+          configured: _paystackSecretConfigured,
+        );
+        _opaySecretKeyLock.seedSaved(
+          rawOrMasked: _opaySecretMasked,
+          configured: _opaySecretConfigured,
+        );
 
-        if (_opaySecretConfigured) {
-          _opaySecretKeyCtrl.text = _opaySecretMasked.isNotEmpty
-              ? _opaySecretMasked
-              : 'OPAYPRV••••••••';
-        } else {
-          _opaySecretKeyCtrl.text = '';
-        }
+        final resendMask = backendResendPreview.isNotEmpty
+            ? backendResendPreview
+            : (remoteKeys.resendApiKeyMasked.isNotEmpty
+                ? remoteKeys.resendApiKeyMasked
+                : remoteKeys.resendApiKey);
+        _resendApiKeyLock.seedSaved(
+          rawOrMasked: resendMask,
+          configured: backendResendCfg ||
+              remoteKeys.resendApiKeyConfigured ||
+              resendMask.isNotEmpty,
+        );
+
+        final exchangeMask = backendExchangePreview.isNotEmpty
+            ? backendExchangePreview
+            : (remoteKeys.exchangeRateApiKeyMasked.isNotEmpty
+                ? remoteKeys.exchangeRateApiKeyMasked
+                : remoteKeys.exchangeRateApiKey);
+        _exchangeRateApiKeyLock.seedSaved(
+          rawOrMasked: exchangeMask,
+          configured: backendExchangeCfg ||
+              remoteKeys.exchangeRateApiKeyConfigured ||
+              exchangeMask.isNotEmpty,
+        );
 
         _googleMapsApiKeyCtrl.text = remoteKeys.googleMapsApiKey;
-      _mapboxApiKeyCtrl.text = remoteKeys.mapboxToken;
-      _resendApiKeyCtrl.text = remoteKeys.resendApiKey;
+        _mapboxApiKeyCtrl.text = remoteKeys.mapboxToken;
       _activeMapProvider =
           GlobalMapConfig(activeProvider: remoteKeys.activeMapProvider).normalizedProvider;
       _manualOverrideProvider =
@@ -776,62 +826,95 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
         ),
       );
 
-      bool isMaskedSecret(String input) {
-        final t = input.trim();
-        return t.contains('•');
-      }
-
-      final enteredPaystackSecret = _paystackSecretKeyCtrl.text.trim();
-      final isPaystackMasked = isMaskedSecret(enteredPaystackSecret);
+      final pendingPaystackPub = _paystackPublicKeyLock.pendingNewKey;
+      final pendingPaystackSecret = _paystackSecretKeyLock.pendingNewKey;
+      final pendingOpayPub = _opayPublicKeyLock.pendingNewKey;
+      final pendingOpaySecret = _opaySecretKeyLock.pendingNewKey;
+      final pendingResendKey = _resendApiKeyLock.pendingNewKey;
+      final pendingExchangeKey = _exchangeRateApiKeyLock.pendingNewKey;
 
       bool paystackSecretSaved = _paystackSecretConfigured;
       String paystackMaskedToSave = _paystackSecretMasked;
 
-      if (enteredPaystackSecret.isEmpty) {
-        paystackSecretSaved = false;
-        paystackMaskedToSave = '';
-      } else if (!isPaystackMasked &&
-          (enteredPaystackSecret.startsWith('sk_test_') ||
-              enteredPaystackSecret.startsWith('sk_live_'))) {
-        paystackSecretSaved = true;
-        paystackMaskedToSave =
-            RemoteKeysConfig.maskSecretKey(enteredPaystackSecret);
+      if (pendingPaystackSecret != null) {
+        if (pendingPaystackSecret.isEmpty) {
+          paystackSecretSaved = false;
+          paystackMaskedToSave = '';
+        } else if (pendingPaystackSecret.startsWith('sk_test_') ||
+            pendingPaystackSecret.startsWith('sk_live_')) {
+          paystackSecretSaved = true;
+          paystackMaskedToSave =
+              RemoteKeysConfig.maskFirst4Last4(pendingPaystackSecret);
+        }
       }
 
-      final enteredOpaySecret = _opaySecretKeyCtrl.text.trim();
-      final isOpayMasked = isMaskedSecret(enteredOpaySecret);
+      String paystackPubMaskedToSave = _paystackPublicKeyLock.savedMaskedPreview;
+      if (pendingPaystackPub != null) {
+        paystackPubMaskedToSave = pendingPaystackPub.isEmpty
+            ? ''
+            : RemoteKeysConfig.maskFirst4Last4(pendingPaystackPub);
+      }
 
       bool opaySecretSaved = _opaySecretConfigured;
       String opayMaskedToSave = _opaySecretMasked;
 
-      if (enteredOpaySecret.isEmpty) {
-        opaySecretSaved = false;
-        opayMaskedToSave = '';
-      } else if (!isOpayMasked && enteredOpaySecret.isNotEmpty) {
-        opaySecretSaved = true;
-        opayMaskedToSave =
-            RemoteKeysConfig.maskSecretKey(enteredOpaySecret);
+      if (pendingOpaySecret != null) {
+        if (pendingOpaySecret.isEmpty) {
+          opaySecretSaved = false;
+          opayMaskedToSave = '';
+        } else {
+          opaySecretSaved = true;
+          opayMaskedToSave =
+              RemoteKeysConfig.maskFirst4Last4(pendingOpaySecret);
+        }
       }
 
-      // Save Remote Keys & API Config (payment gateways, email, and general flags).
+      String opayPubMaskedToSave = _opayPublicKeyLock.savedMaskedPreview;
+      if (pendingOpayPub != null) {
+        opayPubMaskedToSave = pendingOpayPub.isEmpty
+            ? ''
+            : RemoteKeysConfig.maskFirst4Last4(pendingOpayPub);
+      }
+
+      bool resendConfiguredToSave = _resendApiKeyLock.hasSavedKey;
+      String resendMaskedToSave = _resendApiKeyLock.savedMaskedPreview;
+      if (pendingResendKey != null) {
+        resendConfiguredToSave = pendingResendKey.isNotEmpty;
+        resendMaskedToSave = pendingResendKey.isEmpty
+            ? ''
+            : RemoteKeysConfig.maskFirst4Last4(pendingResendKey);
+      }
+
+      bool exchangeConfiguredToSave = _exchangeRateApiKeyLock.hasSavedKey;
+      String exchangeMaskedToSave = _exchangeRateApiKeyLock.savedMaskedPreview;
+      if (pendingExchangeKey != null) {
+        exchangeConfiguredToSave = pendingExchangeKey.isNotEmpty;
+        exchangeMaskedToSave = pendingExchangeKey.isEmpty
+            ? ''
+            : RemoteKeysConfig.maskFirst4Last4(pendingExchangeKey);
+      }
+
+      // Save Remote Keys & API Config (masked previews + general flags; raw keys go strictly to locked vaults).
       final remoteKeysConfig = RemoteKeysConfig(
-        paystackPublicKey: _paystackPublicKeyCtrl.text.trim(),
         opayMerchantId: _opayMerchantIdCtrl.text.trim(),
-        opayPublicKey: _opayPublicKeyCtrl.text.trim(),
         enablePaystack: _enablePaystack,
         enableOpay: _enableOpay,
         opaySecretConfigured: opaySecretSaved,
         paystackSecretConfigured: paystackSecretSaved,
         paystackSecretMasked: paystackMaskedToSave,
         opaySecretMasked: opayMaskedToSave,
+        paystackPublicKeyMasked: paystackPubMaskedToSave,
+        opayPublicKeyMasked: opayPubMaskedToSave,
+        resendApiKeyConfigured: resendConfiguredToSave,
+        resendApiKeyMasked: resendMaskedToSave,
+        exchangeRateApiKeyConfigured: exchangeConfiguredToSave,
+        exchangeRateApiKeyMasked: exchangeMaskedToSave,
         googleMapsApiKey: _googleMapsApiKeyCtrl.text.trim(),
         mapboxToken: _mapboxApiKeyCtrl.text.trim(),
         mapboxStyle: _mapboxStyleCtrl.text.trim().isNotEmpty
             ? _mapboxStyleCtrl.text.trim()
             : GlobalMapConfig.defaultMapboxStyle,
         featureProviders: Map<String, String>.from(_featureProviders),
-        resendApiKey: _resendApiKeyCtrl.text.trim(),
-        exchangeRateApiKey: _exchangeRateApiKeyCtrl.text.trim(),
         activeMapProvider: _activeMapProvider,
         osmTileServerUrl: _osmTileServerUrlCtrl.text.trim(),
         manualOverrideProvider:
@@ -865,39 +948,55 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       );
       await const RemoteKeysService().saveRemoteKeys(remoteKeysConfig);
 
-      if (enteredPaystackSecret.isNotEmpty &&
-          !isPaystackMasked &&
-          (enteredPaystackSecret.startsWith('sk_test_') ||
-              enteredPaystackSecret.startsWith('sk_live_'))) {
+      // Persist Paystack keys in write-only /system_config/paystack_secrets
+      if ((pendingPaystackSecret != null &&
+              (pendingPaystackSecret.startsWith('sk_test_') ||
+                  pendingPaystackSecret.startsWith('sk_live_'))) ||
+          pendingPaystackPub != null) {
         try {
+          final paystackUpdate = <String, dynamic>{
+            'updatedAt': FieldValue.serverTimestamp(),
+          };
+          if (pendingPaystackSecret != null &&
+              (pendingPaystackSecret.startsWith('sk_test_') ||
+                  pendingPaystackSecret.startsWith('sk_live_'))) {
+            paystackUpdate['secretKey'] = pendingPaystackSecret;
+            paystackUpdate['secretMasked'] = paystackMaskedToSave;
+          }
+          if (pendingPaystackPub != null) {
+            paystackUpdate['publicKey'] = pendingPaystackPub;
+            paystackUpdate['publicMasked'] = paystackPubMaskedToSave;
+          }
           await FirebaseFirestore.instance
               .collection('system_config')
               .doc('paystack_secrets')
-              .set({
-            'secretKey': enteredPaystackSecret,
-            'secretMasked': paystackMaskedToSave,
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-          _paystackSecretKeyCtrl.text = paystackMaskedToSave;
-          setState(() {
-            _paystackSecretConfigured = true;
-            _paystackSecretMasked = paystackMaskedToSave;
-            _paystackSecretSource = 'firestore';
-            _paystackMode = enteredPaystackSecret.startsWith('sk_live_')
-                ? 'live'
-                : 'test';
-          });
+              .set(paystackUpdate, SetOptions(merge: true));
+
+          if (pendingPaystackPub != null) {
+            _paystackPublicKeyLock.markSaved(pendingPaystackPub);
+          }
+          if (pendingPaystackSecret != null &&
+              pendingPaystackSecret.isNotEmpty) {
+            _paystackSecretKeyLock.markSaved(pendingPaystackSecret);
+            setState(() {
+              _paystackSecretConfigured = true;
+              _paystackSecretMasked = paystackMaskedToSave;
+              _paystackSecretSource = 'firestore';
+              _paystackMode = pendingPaystackSecret.startsWith('sk_live_')
+                  ? 'live'
+                  : 'test';
+            });
+          }
         } catch (e) {
           debugPrint('GlobalConfigScreen: paystack secret key save warning: $e');
         }
       }
 
+      // Persist OPay keys in write-only /system_config/opay_secrets
       final opayMerchantId = _opayMerchantIdCtrl.text.trim();
-      final opayPublicKey = _opayPublicKeyCtrl.text.trim();
-
-      if ((enteredOpaySecret.isNotEmpty && !isOpayMasked) ||
+      if (pendingOpaySecret != null ||
+          pendingOpayPub != null ||
           opayMerchantId.isNotEmpty ||
-          opayPublicKey.isNotEmpty ||
           _opaySecretConfigured) {
         try {
           final opayBaseUrl = _opaySandboxMode
@@ -905,9 +1004,11 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
               : 'https://liveapi.opaycheckout.com';
           final Map<String, dynamic> opayData = {
             if (opayMerchantId.isNotEmpty) 'merchantId': opayMerchantId,
-            if (opayPublicKey.isNotEmpty) 'publicKey': opayPublicKey,
-            if (enteredOpaySecret.isNotEmpty && !isOpayMasked)
-              'secretKey': enteredOpaySecret,
+            'publicKey': ?pendingOpayPub,
+            if (opayPubMaskedToSave.isNotEmpty)
+              'publicMasked': opayPubMaskedToSave,
+            if (pendingOpaySecret != null && pendingOpaySecret.isNotEmpty)
+              'secretKey': pendingOpaySecret,
             if (opayMaskedToSave.isNotEmpty)
               'secretMasked': opayMaskedToSave,
             'sandboxMode': _opaySandboxMode,
@@ -926,15 +1027,48 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
             'opaySandboxMode': _opaySandboxMode,
             'updatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true));
-          if (enteredOpaySecret.isNotEmpty && !isOpayMasked) {
-            _opaySecretKeyCtrl.text = opayMaskedToSave;
+          if (pendingOpayPub != null) {
+            _opayPublicKeyLock.markSaved(pendingOpayPub);
+          }
+          if (pendingOpaySecret != null) {
+            _opaySecretKeyLock.markSaved(pendingOpaySecret);
             setState(() {
-              _opaySecretConfigured = true;
+              _opaySecretConfigured = pendingOpaySecret.isNotEmpty;
               _opaySecretMasked = opayMaskedToSave;
             });
           }
         } catch (e) {
           debugPrint('GlobalConfigScreen: opay secret key save warning: $e');
+        }
+      }
+
+      // Persist Resend API key into locked secure_secrets/resend_config via callable
+      if (pendingResendKey != null && pendingResendKey.isNotEmpty) {
+        try {
+          await FirebaseFunctions.instance
+              .httpsCallable('saveResendSecretConfig')
+              .call<Map<String, dynamic>>({'apiKey': pendingResendKey});
+          _resendApiKeyLock.markSaved(pendingResendKey);
+        } catch (e) {
+          debugPrint('GlobalConfigScreen: resend secret save warning: $e');
+        }
+      }
+
+      // Persist Exchange Rate API key into write-only /system_config/exchange_rate_secrets
+      if (pendingExchangeKey != null) {
+        try {
+          await FirebaseFirestore.instance
+              .collection('system_config')
+              .doc('exchange_rate_secrets')
+              .set({
+            'apiKey': pendingExchangeKey,
+            'exchangeRateApiKey': pendingExchangeKey,
+            'apiKeyMasked': exchangeMaskedToSave,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+          _exchangeRateApiKeyLock.markSaved(pendingExchangeKey);
+        } catch (e) {
+          debugPrint('GlobalConfigScreen: exchange rate secret save warning: $e');
         }
       }
 
@@ -1193,18 +1327,17 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     Color borderCol = Colors.green.shade300;
     IconData icon = Icons.check_circle_outline;
 
-    if (val.startsWith('pk_live_') || val.startsWith('sk_live_')) {
+    if (val.startsWith('pk_l') || val.startsWith('sk_l')) {
       label = customLabel ?? 'Active (Live)';
       bg = Colors.green.shade50;
       textCol = Colors.green.shade800;
       borderCol = Colors.green.shade300;
-    } else if (val.startsWith('pk_test_') || val.startsWith('sk_test_')) {
+    } else if (val.startsWith('pk_t') || val.startsWith('sk_t')) {
       label = customLabel ?? 'Active (Test)';
       bg = Colors.amber.shade50;
       textCol = Colors.amber.shade900;
       borderCol = Colors.amber.shade400;
-    } else if (val.toUpperCase().startsWith('OPAYPRV') ||
-        val.toUpperCase().startsWith('OPAYPUB')) {
+    } else if (val.toUpperCase().startsWith('OPAY')) {
       label = customLabel ??
           (_opaySandboxMode ? 'Active (Sandbox)' : 'Active (Live)');
       bg = _opaySandboxMode ? Colors.amber.shade50 : Colors.teal.shade50;
@@ -1299,8 +1432,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _paystackPublicKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _paystackPublicKeyCtrl.text.trim(),
+                            isConfigured: _paystackPublicKeyLock.isConfigured,
+                            keyText: _paystackPublicKeyLock.statusProbeText,
                             notConfiguredLabel: _paystackSecretConfigured
                                 ? 'Optional (Not Set)'
                                 : 'Not Configured',
@@ -1308,32 +1441,16 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _paystackPublicKeyCtrl,
-                        obscureText: _obscurePaystackPublic,
+                      LockedApiKeyField(
+                        key: const Key('input_paystack_public_key'),
+                        lockController: _paystackPublicKeyLock,
+                        hintText: 'pk_live_... or pk_test_...',
+                        helperText: !_paystackPublicKeyLock.isConfigured
+                            ? (_paystackSecretConfigured
+                                ? 'Optional — Paystack hosted checkout runs server-side with your Secret Key below.'
+                                : 'Optional pk_test_... or pk_live_... key')
+                            : '✓ Locked in vault (First-4 / Last-4 preview only)',
                         onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: 'pk_live_... or pk_test_...',
-                          helperText: _paystackPublicKeyCtrl.text.trim().isEmpty
-                              ? (_paystackSecretConfigured
-                                  ? 'Optional — Paystack hosted checkout runs server-side with your Secret Key below. Paste pk_... to store it here.'
-                                  : 'Optional pk_test_... or pk_live_... key')
-                              : '✓ Saved Paystack Public Key',
-                          helperMaxLines: 2,
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscurePaystackPublic
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscurePaystackPublic = !_obscurePaystackPublic;
-                              });
-                            },
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -1352,11 +1469,10 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                           ),
                           _buildKeyStatusBadge(
                             isConfigured: _paystackSecretConfigured ||
-                                _paystackSecretKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _paystackSecretKeyCtrl.text.trim(),
+                                _paystackSecretKeyLock.isConfigured,
+                            keyText: _paystackSecretKeyLock.statusProbeText,
                             customLabel: _paystackSecretSource == 'env' &&
-                                    _paystackSecretKeyCtrl.text.trim() ==
-                                        _paystackSecretMasked
+                                    !_paystackSecretKeyLock.isEditingNewKey
                                 ? (_paystackMode == 'live'
                                     ? 'Active (Live • Env)'
                                     : _paystackMode == 'test'
@@ -1367,32 +1483,16 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _paystackSecretKeyCtrl,
-                        obscureText: _obscurePaystackSecret,
+                      LockedApiKeyField(
+                        key: const Key('input_paystack_secret_key'),
+                        lockController: _paystackSecretKeyLock,
+                        hintText: 'sk_live_... or sk_test_...',
+                        helperText: _paystackSecretConfigured
+                            ? (_paystackSecretSource == 'env'
+                                ? '✓ Active from Cloud Functions environment. Replace to override in Hub.'
+                                : '✓ Locked in vault (First-4 / Last-4 preview only)')
+                            : 'Enter secret key starting with sk_test_... or sk_live_...',
                         onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: 'sk_live_... or sk_test_...',
-                          helperText: _paystackSecretConfigured
-                              ? (_paystackSecretSource == 'env'
-                                  ? '✓ Active from Cloud Functions environment. Enter sk_... and save to override in Hub.'
-                                  : '✓ Active secret preview. Edit to update, or leave unchanged.')
-                              : 'Enter secret key starting with sk_test_... or sk_live_...',
-                          helperMaxLines: 2,
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscurePaystackSecret
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscurePaystackSecret = !_obscurePaystackSecret;
-                              });
-                            },
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -1454,33 +1554,20 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _opayPublicKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _opayPublicKeyCtrl.text.trim(),
+                            isConfigured: _opayPublicKeyLock.isConfigured,
+                            keyText: _opayPublicKeyLock.statusProbeText,
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _opayPublicKeyCtrl,
-                        obscureText: _obscureOpayPublic,
+                      LockedApiKeyField(
+                        key: const Key('input_opay_public_key'),
+                        lockController: _opayPublicKeyLock,
+                        hintText: 'OPAYPUB...',
+                        helperText: _opayPublicKeyLock.isConfigured
+                            ? '✓ Locked in vault (First-4 / Last-4 preview only)'
+                            : 'OPAYPUB... credential from OPay dashboard',
                         onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: 'OPAYPUB...',
-                          helperText: 'OPAYPUB... credential from OPay dashboard',
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscureOpayPublic
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscureOpayPublic = !_obscureOpayPublic;
-                              });
-                            },
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -1499,38 +1586,22 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                           ),
                           _buildKeyStatusBadge(
                             isConfigured: _opaySecretConfigured ||
-                                _opaySecretKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _opaySecretKeyCtrl.text.trim(),
+                                _opaySecretKeyLock.isConfigured,
+                            keyText: _opaySecretKeyLock.statusProbeText,
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _opaySecretKeyCtrl,
-                        obscureText: _obscureOpaySecret,
+                      LockedApiKeyField(
+                        key: const Key('input_opay_secret_key'),
+                        lockController: _opaySecretKeyLock,
+                        hintText: 'OPAYPRV...',
+                        helperText: _opaySecretConfigured
+                            ? (_opaySecretSource == 'env'
+                                ? '✓ Active from Cloud Functions environment. Replace to override in Hub.'
+                                : '✓ Locked in vault (First-4 / Last-4 preview only)')
+                            : 'Enter secret key starting with OPAYPRV...',
                         onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: 'OPAYPRV...',
-                          helperText: _opaySecretConfigured
-                              ? (_opaySecretSource == 'env'
-                                  ? '✓ Active from Cloud Functions environment. Enter OPAYPRV... to override in Hub.'
-                                  : '✓ Active secret preview. Edit to update, or leave unchanged.')
-                              : 'Enter secret key starting with OPAYPRV...',
-                          helperMaxLines: 2,
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscureOpaySecret
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscureOpaySecret = !_obscureOpaySecret;
-                              });
-                            },
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -1548,32 +1619,20 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _resendApiKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _resendApiKeyCtrl.text.trim(),
+                            isConfigured: _resendApiKeyLock.isConfigured,
+                            keyText: _resendApiKeyLock.statusProbeText,
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _resendApiKeyCtrl,
-                        obscureText: _obscureResendKey,
-                        decoration: InputDecoration(
-                          hintText: 're_...',
-                          helperText: 'Transactional email API key for noreply@sesetech.com',
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscureResendKey
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscureResendKey = !_obscureResendKey;
-                              });
-                            },
-                          ),
-                        ),
+                      LockedApiKeyField(
+                        key: const Key('input_resend_api_key'),
+                        lockController: _resendApiKeyLock,
+                        hintText: 're_...',
+                        helperText: _resendApiKeyLock.isConfigured
+                            ? '✓ Locked in secure_secrets/resend_config (First-4 / Last-4 only)'
+                            : 'Transactional email API key for noreply@sesetech.com',
+                        onChanged: (_) => setState(() {}),
                       ),
                     ],
                   ),
@@ -1591,32 +1650,20 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           _buildKeyStatusBadge(
-                            isConfigured: _exchangeRateApiKeyCtrl.text.trim().isNotEmpty,
-                            keyText: _exchangeRateApiKeyCtrl.text.trim(),
+                            isConfigured: _exchangeRateApiKeyLock.isConfigured,
+                            keyText: _exchangeRateApiKeyLock.statusProbeText,
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextFormField(
-                        controller: _exchangeRateApiKeyCtrl,
-                        obscureText: _obscureExchangeRateKey,
-                        decoration: InputDecoration(
-                          hintText: 'ex_live_...',
-                          helperText: 'Currency conversion API key from exchangerate-api.com',
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscureExchangeRateKey
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscureExchangeRateKey = !_obscureExchangeRateKey;
-                              });
-                            },
-                          ),
-                        ),
+                      LockedApiKeyField(
+                        key: const Key('input_exchange_rate_api_key'),
+                        lockController: _exchangeRateApiKeyLock,
+                        hintText: 'ex_live_...',
+                        helperText: _exchangeRateApiKeyLock.isConfigured
+                            ? '✓ Locked in exchange_rate_secrets (First-4 / Last-4 only)'
+                            : 'Currency conversion API key from exchangerate-api.com',
+                        onChanged: (_) => setState(() {}),
                       ),
                     ],
                   ),

@@ -188,33 +188,55 @@ class _DriverProfileApprovalsTabState
           (data?[DriverVerification.fieldPendingPhotoUrl] ?? '')
               .toString()
               .trim();
+      final rawStatus =
+          (data?[DriverVerification.fieldStatus] ?? '').toString().trim().toLowerCase();
+      final isFullKycPending = rawStatus == 'pending_review' ||
+          rawStatus == 'pending' ||
+          rawStatus == 'submitted' ||
+          data?['isPendingReview'] == true;
+      final isPhotoOnlyApprove = pendingPhotoUrl.isNotEmpty &&
+          !isFullKycPending &&
+          data?[DriverVerification.fieldProfileVerified] != true;
+
       String reviewer = '';
       try {
         final u = FirebaseAuth.instance.currentUser;
         reviewer = (u?.email?.isNotEmpty == true ? u!.email! : u?.uid) ?? '';
       } catch (_) {}
-      final update = <String, dynamic>{
-        'profileStatus': 'approved',
-        DriverVerification.fieldStatus: DriverVerification.approved,
-        DriverVerification.fieldProfileVerified: true,
-        'isPendingReview': false,
-        'isActive': true,
-        'rejectionReason': '',
-        'profileRejectionReason': '',
-        'reviewedAt': FieldValue.serverTimestamp(),
-        'reviewedBy': reviewer,
-        'profileApprovedAt': FieldValue.serverTimestamp(),
-        DriverVerification.fieldLastPhotoApprovedAt:
-            FieldValue.serverTimestamp(),
-        if (pendingPhotoUrl.isNotEmpty) ...{
-          'photoUrl': pendingPhotoUrl,
-          'selfieUrl': pendingPhotoUrl,
-          DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
-          DriverVerification.fieldIsPendingPhotoReview: false,
-          DriverVerification.fieldPhotoVerificationStatus: 'approved',
-          DriverVerification.fieldPhotoRejectionReason: FieldValue.delete(),
-        },
-      };
+      final update = isPhotoOnlyApprove
+          ? <String, dynamic>{
+              'photoUrl': pendingPhotoUrl,
+              'selfieUrl': pendingPhotoUrl,
+              DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+              DriverVerification.fieldIsPendingPhotoReview: false,
+              DriverVerification.fieldPhotoVerificationStatus: 'approved',
+              DriverVerification.fieldPhotoRejectionReason: FieldValue.delete(),
+              DriverVerification.fieldLastPhotoApprovedAt:
+                  FieldValue.serverTimestamp(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            }
+          : <String, dynamic>{
+              'profileStatus': 'approved',
+              DriverVerification.fieldStatus: DriverVerification.approved,
+              DriverVerification.fieldProfileVerified: true,
+              'isPendingReview': false,
+              'isActive': true,
+              'rejectionReason': '',
+              'profileRejectionReason': '',
+              'reviewedAt': FieldValue.serverTimestamp(),
+              'reviewedBy': reviewer,
+              'profileApprovedAt': FieldValue.serverTimestamp(),
+              DriverVerification.fieldLastPhotoApprovedAt:
+                  FieldValue.serverTimestamp(),
+              if (pendingPhotoUrl.isNotEmpty) ...{
+                'photoUrl': pendingPhotoUrl,
+                'selfieUrl': pendingPhotoUrl,
+                DriverVerification.fieldPendingPhotoUrl: FieldValue.delete(),
+                DriverVerification.fieldIsPendingPhotoReview: false,
+                DriverVerification.fieldPhotoVerificationStatus: 'approved',
+                DriverVerification.fieldPhotoRejectionReason: FieldValue.delete(),
+              },
+            };
       await _db.collection('drivers').doc(driverId).set(
             update,
             SetOptions(merge: true),
@@ -256,8 +278,15 @@ class _DriverProfileApprovalsTabState
           (data?[DriverVerification.fieldPendingPhotoUrl] ?? '')
               .toString()
               .trim();
+      final rawStatus =
+          (data?[DriverVerification.fieldStatus] ?? '').toString().trim().toLowerCase();
+      final isFullKycPending = rawStatus == 'pending_review' ||
+          rawStatus == 'pending' ||
+          rawStatus == 'submitted' ||
+          data?['isPendingReview'] == true;
       final isPhotoOnlyResubmission = pendingPhotoUrl.isNotEmpty &&
-          data?[DriverVerification.fieldProfileVerified] == true;
+          (data?[DriverVerification.fieldProfileVerified] == true ||
+              !isFullKycPending);
       final update = isPhotoOnlyResubmission
           ? <String, dynamic>{
               DriverVerification.fieldIsPendingPhotoReview: false,
@@ -532,8 +561,17 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
         (widget.data[DriverVerification.fieldPendingPhotoUrl] ?? '')
             .toString()
             .trim();
+    final rawStatus = (widget.data[DriverVerification.fieldStatus] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isFullKycPending = rawStatus == 'pending_review' ||
+        rawStatus == 'pending' ||
+        rawStatus == 'submitted' ||
+        widget.data['isPendingReview'] == true;
     final isPhotoOnlyResubmission = pendingPhotoUrl.isNotEmpty &&
-        widget.data[DriverVerification.fieldProfileVerified] == true;
+        (widget.data[DriverVerification.fieldProfileVerified] == true ||
+            !isFullKycPending);
     final photoDecisionKey =
         pendingPhotoUrl.isNotEmpty ? 'pendingPhoto' : 'selfie';
 
@@ -551,7 +589,8 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
           : (_decisions['pendingPhoto']?.isApproved == true
               ? DriverVerification.approved
               : DriverVerification.pending);
-      isProfileVerified = true;
+      isProfileVerified =
+          widget.data[DriverVerification.fieldProfileVerified] == true;
     } else if (anyRejected) {
       overallStatus = DriverVerification.rejected;
       isProfileVerified = false;

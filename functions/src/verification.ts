@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { writeOperationalAuditLog } from "./auditLogs";
-import { guardedOnCall } from "./accountGuard";
+import { guardedOnCall, hubAdminOnCall } from "./accountGuard";
 import { _assignSequentialId } from "./sequentialIds";
 
 const db = () => admin.firestore();
@@ -315,21 +315,53 @@ export const reviewCustomerVerification = guardedOnCall<ReviewCustomerData>(
     const reviewerEmail = String(request.auth.token.email ?? "").trim();
 
     if (approved) {
-      await userRef.set(
-        {
-          customerVerificationStatus: "verified",
-          verificationStatus: "approved",
-          isPendingReview: false,
-          isProfileVerified: true,
-          isVerifiedCustomer: true,
-          rejectionReason: "",
-          kycRejectionReason: "",
-          reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
-          reviewedBy: reviewerEmail || request.auth.uid,
-          verificationReviewedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const pendingPhoto = String(userData.pendingPhotoUrl || "").trim();
+      const kycSelfie = String(
+        (userData.kycData as Record<string, unknown> | undefined)?.selfieUrl ?? ""
+      ).trim();
+      const hasPhoto =
+        pendingPhoto.length > 0 ||
+        String(userData.photoUrl || "").trim().length > 0 ||
+        kycSelfie.length > 0;
+      const approvePayload: Record<string, any> = {
+        customerVerificationStatus: "verified",
+        verificationStatus: "approved",
+        isPendingReview: false,
+        isProfileVerified: true,
+        isVerifiedCustomer: true,
+        rejectionReason: "",
+        kycRejectionReason: "",
+        reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+        reviewedBy: reviewerEmail || request.auth.uid,
+        verificationReviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      if (hasPhoto) {
+        approvePayload.lastPhotoApprovedAt =
+          admin.firestore.FieldValue.serverTimestamp();
+        approvePayload.photoVerificationStatus = "approved";
+        approvePayload.isPendingPhotoReview = false;
+        approvePayload.photoRejectionReason = "";
+      }
+      if (pendingPhoto) {
+        approvePayload.photoUrl = pendingPhoto;
+        approvePayload.pendingPhotoUrl = admin.firestore.FieldValue.delete();
+      }
+      await userRef.set(approvePayload, { merge: true });
+      if (pendingPhoto) {
+        await Promise.allSettled([
+          userRef
+            .collection("public")
+            .doc("profile")
+            .set(
+              {
+                photoUrl: pendingPhoto,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            ),
+          admin.auth().updateUser(userId, { photoURL: pendingPhoto }),
+        ]);
+      }
 
       await writeOperationalAuditLog({
         actorUid: request.auth.uid,
@@ -494,26 +526,52 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
 
     if (approved) {
       const isVehicleVerified = driverData.isVehicleVerified === true;
-      const updatePayload: Record<string, any> = {
-        verificationStatus: "approved",
-        isPendingReview: false,
-        isProfileVerified: true,
-        canGoOnline: isVehicleVerified,
-        isActive: true,
-        rejectionReason: "",
-        profileRejectionReason: "",
-        reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
-        reviewedBy: reviewerEmail || request.auth.uid,
-        profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
-      };
-
-      if (isPhotoResubmission && pendingPhoto) {
-        updatePayload.photoUrl = pendingPhoto;
-        updatePayload.pendingPhotoUrl = admin.firestore.FieldValue.delete();
-        updatePayload.isPendingPhotoReview = false;
-        updatePayload.photoVerificationStatus = "approved";
-        updatePayload.lastPhotoApprovedAt = admin.firestore.FieldValue.serverTimestamp();
-      }
+      const hasExistingPhoto =
+        String(driverData.photoUrl || driverData.selfieUrl || "").trim().length > 0;
+      const isFullKycPending =
+        driverData.verificationStatus === "pending_review" ||
+        driverData.verificationStatus === "pending" ||
+        driverData.isPendingReview === true;
+      const updatePayload: Record<string, any> =
+        isPhotoResubmission && !isFullKycPending && driverData.isProfileVerified !== true
+          ? {
+              photoUrl: pendingPhoto,
+              selfieUrl: pendingPhoto,
+              pendingPhotoUrl: admin.firestore.FieldValue.delete(),
+              isPendingPhotoReview: false,
+              photoVerificationStatus: "approved",
+              photoRejectionReason: "",
+              lastPhotoApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }
+          : {
+              verificationStatus: "approved",
+              isPendingReview: false,
+              isProfileVerified: true,
+              canGoOnline: isVehicleVerified,
+              isActive: true,
+              rejectionReason: "",
+              profileRejectionReason: "",
+              reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+              reviewedBy: reviewerEmail || request.auth.uid,
+              profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
+              ...(hasExistingPhoto || pendingPhoto
+                ? {
+                    lastPhotoApprovedAt:
+                      admin.firestore.FieldValue.serverTimestamp(),
+                    photoVerificationStatus: "approved",
+                    isPendingPhotoReview: false,
+                    photoRejectionReason: "",
+                  }
+                : {}),
+              ...(isPhotoResubmission && pendingPhoto
+                ? {
+                    photoUrl: pendingPhoto,
+                    selfieUrl: pendingPhoto,
+                    pendingPhotoUrl: admin.firestore.FieldValue.delete(),
+                  }
+                : {}),
+            };
 
       await driverRef.set(updatePayload, { merge: true });
 
@@ -582,8 +640,13 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       const reason =
         rejectionReason?.trim() || "Driver documents could not be verified";
 
-      if (isPhotoResubmission && driverData.isProfileVerified === true) {
-        // Resubmitted photo rejected, but driver's overall profile remains verified!
+      const isFullKycPendingReject =
+        driverData.verificationStatus === "pending_review" ||
+        driverData.verificationStatus === "pending" ||
+        driverData.isPendingReview === true;
+
+      if (isPhotoResubmission && (driverData.isProfileVerified === true || !isFullKycPendingReject)) {
+        // Photo-only update rejected, preserving overall profile verification state.
         await driverRef.set(
           {
             isPendingPhotoReview: false,
@@ -897,5 +960,196 @@ export const onDriverVehicleVerified = onDocumentUpdated(
     } catch (err) {
       console.warn(`Vehicle FCM failed for driver ${driverId}:`, err);
     }
+  }
+);
+
+export interface ReviewCustomerPhotoData {
+  customerId: string;
+  approved: boolean;
+  rejectionReason?: string;
+}
+
+/**
+ * Callable: hubReviewCustomerPhoto
+ * Approves or rejects a customer's `pendingPhotoUrl` update (triggered anytime
+ * a user adds a missing profile photo or changes their existing one).
+ * On approval, activates `photoUrl`, starts the 6-month (180-day) lock via
+ * `lastPhotoApprovedAt`, and syncs public/driver/Auth profile photos.
+ */
+export const hubReviewCustomerPhoto = hubAdminOnCall<ReviewCustomerPhotoData>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const callerUid = request.auth.uid;
+    const callerEmail = String(request.auth.token?.email ?? "")
+      .trim()
+      .toLowerCase();
+    await assertHubStaffOrAdmin(callerUid, callerEmail, request.auth.token ?? {});
+
+    const data = request.data ?? ({} as ReviewCustomerPhotoData);
+    const customerId = String(data.customerId ?? "").trim();
+    if (!customerId) {
+      throw new HttpsError("invalid-argument", "customerId is required.");
+    }
+    if (customerId === callerUid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Self-Verification Lock: Staff cannot approve their own profile photo."
+      );
+    }
+
+    const approved = data.approved === true;
+    const userRef = db().collection("users").doc(customerId);
+    const driverRef = db().collection("drivers").doc(customerId);
+
+    const [userSnap, driverSnap] = await Promise.all([
+      userRef.get(),
+      driverRef.get(),
+    ]);
+    if (!userSnap.exists) {
+      throw new HttpsError("not-found", "Customer document not found.");
+    }
+
+    const userData = userSnap.data() ?? {};
+    const pendingPhoto = String(userData.pendingPhotoUrl ?? "").trim();
+    const reviewerEmail = String(request.auth.token?.email ?? "").trim();
+    const now = admin.firestore.FieldValue.serverTimestamp();
+
+    if (approved) {
+      if (!pendingPhoto) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No pending profile photo found to approve."
+        );
+      }
+
+      const batch = db().batch();
+      batch.set(
+        userRef,
+        {
+          photoUrl: pendingPhoto,
+          pendingPhotoUrl: admin.firestore.FieldValue.delete(),
+          isPendingPhotoReview: false,
+          photoVerificationStatus: "approved",
+          photoRejectionReason: "",
+          lastPhotoApprovedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      batch.set(
+        userRef.collection("public").doc("profile"),
+        {
+          photoUrl: pendingPhoto,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      if (driverSnap.exists) {
+        batch.set(
+          driverRef,
+          {
+            photoUrl: pendingPhoto,
+            lastPhotoApprovedAt: now,
+            photoVerificationStatus: "approved",
+            isPendingPhotoReview: false,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+
+      await admin
+        .auth()
+        .updateUser(customerId, { photoURL: pendingPhoto })
+        .catch(() => {});
+
+      await writeOperationalAuditLog({
+        actorUid: callerUid,
+        actorEmail: reviewerEmail,
+        action: "customer_photo_approved",
+        targetCollection: "users",
+        targetDocId: customerId,
+        reason: "Customer profile photo approved (6-month lock started)",
+      });
+
+      await userRef.collection("notifications").add({
+        title: "Profile Photo Approved ✅",
+        body: "Your profile photo has been approved by SeseHub.",
+        type: "customer_photo_approved",
+        isRead: false,
+        createdAt: now,
+      });
+
+      await admin
+        .messaging()
+        .send({
+          topic: `user_${customerId}`,
+          notification: {
+            title: "Profile Photo Approved ✅",
+            body: "Your profile photo has been approved.",
+          },
+          data: {
+            type: "customer_photo_approved",
+            userId: customerId,
+          },
+        })
+        .catch(() => {});
+
+      return { success: true, status: "photo_approved" };
+    }
+
+    const reason =
+      String(data.rejectionReason ?? "").trim() ||
+      "Profile photo does not meet guidelines. Please upload a clear selfie.";
+
+    await userRef.set(
+      {
+        pendingPhotoUrl: admin.firestore.FieldValue.delete(),
+        isPendingPhotoReview: false,
+        photoVerificationStatus: "rejected",
+        photoRejectionReason: reason,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    await writeOperationalAuditLog({
+      actorUid: callerUid,
+      actorEmail: reviewerEmail,
+      action: "customer_photo_rejected",
+      targetCollection: "users",
+      targetDocId: customerId,
+      reason,
+    });
+
+    await userRef.collection("notifications").add({
+      title: "Profile Photo Not Approved ⚠️",
+      body: reason,
+      type: "customer_photo_rejected",
+      isRead: false,
+      createdAt: now,
+    });
+
+    await admin
+      .messaging()
+      .send({
+        topic: `user_${customerId}`,
+        notification: {
+          title: "Profile Photo Update ⚠️",
+          body: "Your profile photo could not be approved. Check your profile for details.",
+        },
+        data: {
+          type: "customer_photo_rejected",
+          userId: customerId,
+          reason,
+        },
+      })
+      .catch(() => {});
+
+    return { success: true, status: "photo_rejected", reason };
   }
 );

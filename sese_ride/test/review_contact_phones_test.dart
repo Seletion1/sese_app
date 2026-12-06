@@ -15,6 +15,37 @@ class _FakeRideBackend implements FareBackend {
   @override
   Future<Map<String, dynamic>> callCalculateFare(
       Map<String, dynamic> payload) async {
+    final serviceType = (payload['serviceType'] ?? 'ride').toString();
+    if (serviceType == 'send_item' || serviceType == 'receive_item') {
+      return {
+        'distanceKm': 14.2,
+        'durationMins': 35,
+        'tiers': [
+          {
+            'tierId': 'bicycle',
+            'name': 'Bicycle',
+            'isRecommended': false,
+            'fareFormatted': '₦1,500.00',
+            'fareAmount': 1500.0,
+          },
+          {
+            'tierId': 'motorcycle',
+            'name': 'Motorcycle',
+            'isRecommended': true,
+            'fareFormatted': '₦2,200.00',
+            'fareAmount': 2200.0,
+          },
+          {
+            'tierId': 'car',
+            'name': 'Car',
+            'isRecommended': false,
+            'fareFormatted': '₦4,010.00',
+            'fareAmount': 4010.0,
+          },
+        ],
+        'fareToken': 'test-fare-token',
+      };
+    }
     return {
       'distanceKm': 14.2,
       'durationMins': 35,
@@ -441,6 +472,97 @@ void main() {
       expect(find.text('Live Trip'), findsOneWidget);
       expect(find.textContaining('Searching for nearby'), findsOneWidget);
       expect(find.text('Confirm & Book Ride'), findsNothing);
+    });
+
+    testWidgets(
+        'Courier Send Item vs Receive Item auto-fills logged-in user name and phone on the matching endpoint without clipping',
+        (tester) async {
+      final user = AppUser(
+        uid: 'u_courier',
+        fullName: 'SeSe Testing',
+        email: 'sesetesting@gmail.com',
+        phoneNumber: '+2348161561593',
+        role: UserRole.customer,
+        createdAt: DateTime(2026),
+      );
+
+      // 1. Send Item (Sending Package) -> pre-fills Pickup Name + Pickup Phone, leaves Drop-off empty
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CustomerDispatchScreen(
+            key: const ValueKey('send_courier'),
+            initialConfig: RegionConfig.globalDefault(),
+            user: user,
+            initialModeIndex: 0, // Courier Delivery
+            isReceiving: false,
+            fareService: FareService(_FakeRideBackend()),
+            initialPickupAddress: 'Sender Pickup, Lagos',
+            initialPickupLatLng: pickupPos,
+            initialDropoffAddress: 'Recipient Dropoff, Lagos',
+            initialDropoffLatLng: dropoffPos,
+            tripRepository: _FakeTripRepository(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await goToStep3(tester);
+
+      final sendPickupName = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Pickup Contact Name'),
+      );
+      final sendDropoffName = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Drop-off Contact Name'),
+      );
+      final sendPickupPhone = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'Pickup Phone'),
+      );
+      final sendDropoffPhone = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'Drop-off Phone'),
+      );
+
+      expect(sendPickupName.controller?.text, 'SeSe Testing');
+      expect(sendPickupPhone.controller?.text, '8161561593');
+      expect(sendDropoffName.controller?.text ?? '', isEmpty);
+      expect(sendDropoffPhone.controller?.text ?? '', isEmpty);
+
+      // 2. Receive Item (Receiving Package) -> pre-fills Drop-off Name + Drop-off Phone, leaves Pickup empty
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CustomerDispatchScreen(
+            key: const ValueKey('receive_courier'),
+            initialConfig: RegionConfig.globalDefault(),
+            user: user,
+            initialModeIndex: 0, // Courier Delivery
+            isReceiving: true,
+            fareService: FareService(_FakeRideBackend()),
+            initialPickupAddress: 'Remote Sender, Lagos',
+            initialPickupLatLng: pickupPos,
+            initialDropoffAddress: 'My Home Dropoff, Lagos',
+            initialDropoffLatLng: dropoffPos,
+            tripRepository: _FakeTripRepository(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await goToStep3(tester);
+
+      final recvPickupName = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Pickup Contact Name'),
+      );
+      final recvDropoffName = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Drop-off Contact Name'),
+      );
+      final recvPickupPhone = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'Pickup Phone'),
+      );
+      final recvDropoffPhone = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'Drop-off Phone'),
+      );
+
+      expect(recvPickupName.controller?.text ?? '', isEmpty);
+      expect(recvPickupPhone.controller?.text ?? '', isEmpty);
+      expect(recvDropoffName.controller?.text, 'SeSe Testing');
+      expect(recvDropoffPhone.controller?.text, '8161561593');
     });
   });
 }

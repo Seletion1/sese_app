@@ -30,18 +30,19 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
   late final ApiKeysService _service;
   late final Stream<ApiKeysConfig> _apiKeysStream;
 
-  late final TextEditingController _googleAndroidCtrl;
-  late final TextEditingController _googleIosCtrl;
-  late final TextEditingController _googleWebCtrl;
-  late final TextEditingController _googleRestCtrl;
+  late final LockedApiKeyController _googleAndroidLock;
+  late final LockedApiKeyController _googleIosLock;
+  late final LockedApiKeyController _googleWebLock;
+  late final LockedApiKeyController _googleRestLock;
 
-  late final TextEditingController _mapboxAndroidCtrl;
-  late final TextEditingController _mapboxIosCtrl;
-  late final TextEditingController _mapboxWebCtrl;
+  late final LockedApiKeyController _mapboxAndroidLock;
+  late final LockedApiKeyController _mapboxIosLock;
+  late final LockedApiKeyController _mapboxWebLock;
 
   late final TextEditingController _googleCapCtrl;
   late final TextEditingController _mapboxCapCtrl;
 
+  ApiKeysConfig _loadedConfig = const ApiKeysConfig();
   String _activeProvider = 'google';
   bool _autoFallback = true;
   bool _obscureGoogleKeys = true;
@@ -55,14 +56,14 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
     super.initState();
     _service = widget.apiKeysService ?? const ApiKeysService();
     _apiKeysStream = _service.streamApiKeys().asBroadcastStream();
-    _googleAndroidCtrl = TextEditingController();
-    _googleIosCtrl = TextEditingController();
-    _googleWebCtrl = TextEditingController();
-    _googleRestCtrl = TextEditingController();
+    _googleAndroidLock = LockedApiKeyController();
+    _googleIosLock = LockedApiKeyController();
+    _googleWebLock = LockedApiKeyController();
+    _googleRestLock = LockedApiKeyController();
 
-    _mapboxAndroidCtrl = TextEditingController();
-    _mapboxIosCtrl = TextEditingController();
-    _mapboxWebCtrl = TextEditingController();
+    _mapboxAndroidLock = LockedApiKeyController();
+    _mapboxIosLock = LockedApiKeyController();
+    _mapboxWebLock = LockedApiKeyController();
 
     _googleCapCtrl = TextEditingController(text: '20000');
     _mapboxCapCtrl = TextEditingController(text: '50000');
@@ -72,13 +73,13 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
 
   @override
   void dispose() {
-    _googleAndroidCtrl.dispose();
-    _googleIosCtrl.dispose();
-    _googleWebCtrl.dispose();
-    _googleRestCtrl.dispose();
-    _mapboxAndroidCtrl.dispose();
-    _mapboxIosCtrl.dispose();
-    _mapboxWebCtrl.dispose();
+    _googleAndroidLock.dispose();
+    _googleIosLock.dispose();
+    _googleWebLock.dispose();
+    _googleRestLock.dispose();
+    _mapboxAndroidLock.dispose();
+    _mapboxIosLock.dispose();
+    _mapboxWebLock.dispose();
     _googleCapCtrl.dispose();
     _mapboxCapCtrl.dispose();
     super.dispose();
@@ -90,19 +91,20 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
       if (!mounted) return;
 
       setState(() {
+        _loadedConfig = config;
         _activeProvider = config.normalizedProvider;
         _autoFallback = config.autoFallback;
         _googleCapCtrl.text = config.googleMonthlyCap.toString();
         _mapboxCapCtrl.text = config.mapboxMonthlyCap.toString();
 
-        _googleAndroidCtrl.text = config.googleAndroidKey;
-        _googleIosCtrl.text = config.googleIosKey;
-        _googleWebCtrl.text = config.googleWebKey;
-        _googleRestCtrl.text = config.googleRestKey;
+        _googleAndroidLock.seedSaved(rawOrMasked: config.googleAndroidKey);
+        _googleIosLock.seedSaved(rawOrMasked: config.googleIosKey);
+        _googleWebLock.seedSaved(rawOrMasked: config.googleWebKey);
+        _googleRestLock.seedSaved(rawOrMasked: config.googleRestKey);
 
-        _mapboxAndroidCtrl.text = config.mapboxAndroidToken;
-        _mapboxIosCtrl.text = config.mapboxIosToken;
-        _mapboxWebCtrl.text = config.mapboxWebToken;
+        _mapboxAndroidLock.seedSaved(rawOrMasked: config.mapboxAndroidToken);
+        _mapboxIosLock.seedSaved(rawOrMasked: config.mapboxIosToken);
+        _mapboxWebLock.seedSaved(rawOrMasked: config.mapboxWebToken);
 
         _isLoading = false;
       });
@@ -115,14 +117,21 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
   }
 
   Future<void> _saveConfiguration() async {
-    final gAndroid = _googleAndroidCtrl.text.trim();
-    final gIos = _googleIosCtrl.text.trim();
-    final gWeb = _googleWebCtrl.text.trim();
-    final gRest = _googleRestCtrl.text.trim();
+    final gAndroid =
+        _googleAndroidLock.resolveValue(fallbackSaved: _loadedConfig.googleAndroidKey);
+    final gIos =
+        _googleIosLock.resolveValue(fallbackSaved: _loadedConfig.googleIosKey);
+    final gWeb =
+        _googleWebLock.resolveValue(fallbackSaved: _loadedConfig.googleWebKey);
+    final gRest =
+        _googleRestLock.resolveValue(fallbackSaved: _loadedConfig.googleRestKey);
 
-    final mAndroid = _mapboxAndroidCtrl.text.trim();
-    final mIos = _mapboxIosCtrl.text.trim();
-    final mWeb = _mapboxWebCtrl.text.trim();
+    final mAndroid =
+        _mapboxAndroidLock.resolveValue(fallbackSaved: _loadedConfig.mapboxAndroidToken);
+    final mIos =
+        _mapboxIosLock.resolveValue(fallbackSaved: _loadedConfig.mapboxIosToken);
+    final mWeb =
+        _mapboxWebLock.resolveValue(fallbackSaved: _loadedConfig.mapboxWebToken);
 
     // ── Validation: Guard against saving completely empty configuration ───────
     final allGoogleEmpty =
@@ -175,6 +184,16 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
 
       await _service.saveApiKeys(updatedConfig);
       MapConfigController.instance.applyApiKeysConfig(updatedConfig);
+      _loadedConfig = updatedConfig;
+      _googleAndroidLock.markSaved(gAndroid);
+      _googleIosLock.markSaved(gIos);
+      _googleWebLock.markSaved(gWeb);
+      _googleRestLock.markSaved(gRest);
+      _mapboxAndroidLock.markSaved(mAndroid);
+      _mapboxIosLock.markSaved(mIos);
+      _mapboxWebLock.markSaved(mWeb);
+      _obscureGoogleKeys = true;
+      _obscureMapboxTokens = true;
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -588,10 +607,16 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                             : Icons.visibility_off_outlined,
                         size: 16,
                       ),
-                      label: Text(_obscureGoogleKeys ? 'Show Keys' : 'Hide Keys'),
-                      onPressed: () => setState(
-                        () => _obscureGoogleKeys = !_obscureGoogleKeys,
-                      ),
+                      label: Text(_obscureGoogleKeys ? 'Show Previews' : 'Hide Previews'),
+                      onPressed: () {
+                        setState(() {
+                          _obscureGoogleKeys = !_obscureGoogleKeys;
+                          _googleAndroidLock.setObscure(_obscureGoogleKeys);
+                          _googleIosLock.setObscure(_obscureGoogleKeys);
+                          _googleWebLock.setObscure(_obscureGoogleKeys);
+                          _googleRestLock.setObscure(_obscureGoogleKeys);
+                        });
+                      },
                     ),
                   ],
                 ),
@@ -602,42 +627,38 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                       children: [
                         _CredentialField(
                           key: const Key('input_google_maps_android_key'),
-                          controller: _googleAndroidCtrl,
+                          lockController: _googleAndroidLock,
                           labelText: 'Android API Key',
                           helperText:
                               'Stored in google_maps.android_key (used by Android Maps SDK)',
                           icon: Icons.android_rounded,
-                          obscureText: _obscureGoogleKeys,
                         ),
                         const SizedBox(height: 16),
                         _CredentialField(
                           key: const Key('input_google_maps_ios_key'),
-                          controller: _googleIosCtrl,
+                          lockController: _googleIosLock,
                           labelText: 'iOS API Key',
                           helperText:
                               'Stored in google_maps.ios_key (passed to GMSServices.provideAPIKey)',
                           icon: Icons.apple_rounded,
-                          obscureText: _obscureGoogleKeys,
                         ),
                         const SizedBox(height: 16),
                         _CredentialField(
                           key: const Key('input_google_maps_web_key'),
-                          controller: _googleWebCtrl,
+                          lockController: _googleWebLock,
                           labelText: 'Web API Key',
                           helperText:
                               'Stored in google_maps.web_key (Web Maps JavaScript API; fallback for REST if rest_key is empty)',
                           icon: Icons.language_rounded,
-                          obscureText: _obscureGoogleKeys,
                         ),
                         const SizedBox(height: 16),
                         _CredentialField(
                           key: const Key('input_google_maps_rest_key'),
-                          controller: _googleRestCtrl,
+                          lockController: _googleRestLock,
                           labelText: 'Web Services / REST API Key',
                           helperText:
                               'Stored in google_maps.rest_key (Places, Geocoding & Directions — do NOT set HTTP referer restrictions)',
                           icon: Icons.api_rounded,
-                          obscureText: _obscureGoogleKeys,
                         ),
                       ],
                     ),
@@ -660,11 +681,16 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                         size: 16,
                       ),
                       label: Text(
-                        _obscureMapboxTokens ? 'Show Tokens' : 'Hide Tokens',
+                        _obscureMapboxTokens ? 'Show Previews' : 'Hide Previews',
                       ),
-                      onPressed: () => setState(
-                        () => _obscureMapboxTokens = !_obscureMapboxTokens,
-                      ),
+                      onPressed: () {
+                        setState(() {
+                          _obscureMapboxTokens = !_obscureMapboxTokens;
+                          _mapboxAndroidLock.setObscure(_obscureMapboxTokens);
+                          _mapboxIosLock.setObscure(_obscureMapboxTokens);
+                          _mapboxWebLock.setObscure(_obscureMapboxTokens);
+                        });
+                      },
                     ),
                   ],
                 ),
@@ -675,32 +701,29 @@ class _MapApiKeyConfigScreenState extends State<MapApiKeyConfigScreen> {
                       children: [
                         _CredentialField(
                           key: const Key('input_mapbox_android_token'),
-                          controller: _mapboxAndroidCtrl,
+                          lockController: _mapboxAndroidLock,
                           labelText: 'Android Access Token',
                           helperText:
                               'Stored in mapbox.android_token (pk.eyJ1...)',
                           icon: Icons.android_rounded,
-                          obscureText: _obscureMapboxTokens,
                         ),
                         const SizedBox(height: 16),
                         _CredentialField(
                           key: const Key('input_mapbox_ios_token'),
-                          controller: _mapboxIosCtrl,
+                          lockController: _mapboxIosLock,
                           labelText: 'iOS Access Token',
                           helperText:
                               'Stored in mapbox.ios_token (pk.eyJ1...)',
                           icon: Icons.apple_rounded,
-                          obscureText: _obscureMapboxTokens,
                         ),
                         const SizedBox(height: 16),
                         _CredentialField(
                           key: const Key('input_mapbox_web_token'),
-                          controller: _mapboxWebCtrl,
+                          lockController: _mapboxWebLock,
                           labelText: 'Web Access Token',
                           helperText:
                               'Stored in mapbox.web_token (pk.eyJ1...)',
                           icon: Icons.language_rounded,
-                          obscureText: _obscureMapboxTokens,
                         ),
                       ],
                     ),
@@ -863,33 +886,27 @@ class _ProviderRadioOption extends StatelessWidget {
 }
 
 class _CredentialField extends StatelessWidget {
-  final TextEditingController controller;
+  final LockedApiKeyController lockController;
   final String labelText;
   final String helperText;
   final IconData icon;
-  final bool obscureText;
 
   const _CredentialField({
     super.key,
-    required this.controller,
+    required this.lockController,
     required this.labelText,
     required this.helperText,
     required this.icon,
-    required this.obscureText,
   });
 
   @override
   Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      obscureText: obscureText,
-      decoration: InputDecoration(
-        labelText: labelText,
-        helperText: helperText,
-        prefixIcon: Icon(icon),
-        border: const OutlineInputBorder(),
-        isDense: true,
-      ),
+    return LockedApiKeyField(
+      lockController: lockController,
+      labelText: labelText,
+      helperText: helperText,
+      prefixIcon: Icon(icon),
+      isDense: true,
     );
   }
 }

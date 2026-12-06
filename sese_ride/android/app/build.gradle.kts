@@ -38,6 +38,12 @@ if (googleMapsSdkKey.isEmpty()) {
     logger.warn("⚠️  GOOGLE_MAPS_SDK_KEY is missing from local.properties and environment. Add GOOGLE_MAPS_SDK_KEY=AIza<your-key> to android/local.properties or export GOOGLE_MAPS_SDK_KEY for native map rendering.")
 }
 
+apply(from = rootProject.file("../../scripts/release_versioning.gradle.kts"))
+val seseVersionCodeProp: Int? =
+    if (extra.has("seseVersionCode")) extra["seseVersionCode"] as? Int else null
+val seseVersionNameProp: String? =
+    if (extra.has("seseVersionName")) extra["seseVersionName"] as? String else null
+
 android {
     namespace = "com.sesetech.sese_ride"
     compileSdk = flutter.compileSdkVersion
@@ -60,12 +66,9 @@ android {
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
         }
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        // Pre-build monotonic version bump ensures the packaged artifact matches pubspec.yaml.
+        versionCode = seseVersionCodeProp ?: flutter.versionCode
+        versionName = seseVersionNameProp ?: flutter.versionName
         // Injects the Maps SDK key into AndroidManifest.xml at build time.
         // The key is read from local.properties — never committed to source.
         manifestPlaceholders["GOOGLE_MAPS_SDK_KEY"] = googleMapsSdkKey
@@ -183,39 +186,4 @@ kotlin {
 
 flutter {
     source = "../.."
-}
-
-// ── Automatic version bump after every successful local release build ─────────
-// Keeps pubspec.yaml automatically ready for the next Play Store / App Store
-// release (e.g. 1.0.38+39 -> 1.0.39+40). Skipped in CI or when
-// `-PskipVersionBump=true` is passed.
-val bumpPubspecVersionAfterRelease by tasks.registering {
-    group = "versioning"
-    description = "Auto-increments pubspec.yaml patch and build number after a successful release build."
-    onlyIf {
-        System.getenv("CI") != "true" &&
-            !project.hasProperty("skipVersionBump") &&
-            gradle.taskGraph.allTasks.none { it.state.failure != null }
-    }
-    doLast {
-        val pubspecFile = rootProject.file("../pubspec.yaml")
-        if (!pubspecFile.exists()) return@doLast
-        val content = pubspecFile.readText()
-        val regex = Regex("""(?m)^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)\s*$""")
-        val match = regex.find(content) ?: return@doLast
-        val major = match.groupValues[1].toInt()
-        val minor = match.groupValues[2].toInt()
-        val patch = match.groupValues[3].toInt()
-        val build = match.groupValues[4].toInt()
-        val current = "$major.$minor.$patch+$build"
-        val next = "$major.$minor.${patch + 1}+${build + 1}"
-        pubspecFile.writeText(content.replaceFirst(match.value, "version: $next"))
-        logger.lifecycle("🔼 [sese_ride] Auto-bumped pubspec.yaml for next release: $current -> $next")
-    }
-}
-
-tasks.configureEach {
-    if (name == "bundleRelease" || name == "assembleRelease") {
-        finalizedBy(bumpPubspecVersionAfterRelease)
-    }
 }

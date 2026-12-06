@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sese_core/sese_core.dart';
@@ -236,15 +235,18 @@ class DriverProfile {
   /// Cooldown window constant: 180 days (~ 6 months).
   static const int photoCooldownDays = 180;
 
-  /// Returns true if the driver is currently eligible to change/resubmit their profile photo.
+  DateTime? get _effectiveLastPhotoApprovedAt =>
+      lastPhotoApprovedAt ??
+      (photoUrl.trim().isNotEmpty && isProfileVerified ? createdAt : null);
+
+  /// Returns true if the driver is currently eligible to add or change their profile photo.
   ///
-  /// - Unapproved drivers (initial onboarding) use the onboarding pipeline.
   /// - Drivers currently awaiting photo review ([isPendingPhotoReview]) are locked.
-  /// - Approved drivers must be at least 180 days (~ 6 months) past their last photo approval date.
+  /// - Any user who already has a Hub-approved photo must wait 180 days (~6 months)
+  ///   after approval before adding/changing again.
   bool get isPhotoUpdateEligible {
     if (isPendingPhotoReview) return false;
-    if (!isProfileVerified) return true;
-    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    final lastApproved = _effectiveLastPhotoApprovedAt;
     if (lastApproved == null) return true;
     final elapsedDays = DateTime.now().difference(lastApproved).inDays;
     return elapsedDays >= photoCooldownDays;
@@ -253,7 +255,7 @@ class DriverProfile {
   /// Calculates the remaining days until the driver becomes eligible for their next 6-month photo update.
   int get photoUpdateCooldownDaysRemaining {
     if (isPhotoUpdateEligible) return 0;
-    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    final lastApproved = _effectiveLastPhotoApprovedAt;
     if (lastApproved == null) return 0;
     final nextAvailable = lastApproved.add(const Duration(days: photoCooldownDays));
     final remaining = nextAvailable.difference(DateTime.now()).inDays;
@@ -262,7 +264,7 @@ class DriverProfile {
 
   /// The exact date when the next 6-month photo update window opens.
   DateTime? get nextPhotoUpdateAvailableDate {
-    final lastApproved = lastPhotoApprovedAt ?? createdAt;
+    final lastApproved = _effectiveLastPhotoApprovedAt;
     if (lastApproved == null) return null;
     return lastApproved.add(const Duration(days: photoCooldownDays));
   }
@@ -605,7 +607,7 @@ class DriverProfileService {
             'Your profile photo update is currently under review by SeSe Support.',
           );
         }
-        if (profile.isProfileVerified && !profile.isPhotoUpdateEligible) {
+        if (!profile.isPhotoUpdateEligible) {
           final remainingDays = profile.photoUpdateCooldownDaysRemaining;
           throw DriverProfileException(
             'cooldown-active',
@@ -635,40 +637,17 @@ class DriverProfileService {
         : await _uploadAvatar(uid, file);
 
     if (db != null) {
-      final doc = await db.collection('drivers').doc(uid).get();
-      final isVerified = doc.exists && doc.data()?['isProfileVerified'] == true;
-
-      if (isVerified) {
-        // Verified driver -> Write to pendingPhotoUrl for SeseHub review
-        await db.collection('drivers').doc(uid).set({
-          'pendingPhotoUrl': url,
-          'isPendingPhotoReview': true,
-          'photoVerificationStatus': 'pending_review',
-          'photoResubmittedAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-      } else {
-        // Unverified driver -> Initial onboarding photo update
-        await db.collection('drivers').doc(uid).set({
-          'photoUrl': url,
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-        try {
-          final userDoc = await db.collection('users').doc(uid).get();
-          if (userDoc.exists) {
-            await db.collection('users').doc(uid).update({'photoUrl': url});
-          }
-        } catch (_) {}
-        try {
-          await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
-        } catch (_) {}
-        try {
-          await PublicProfileAvatarService.instance.syncOwnPublicProfile(
-            uid: uid,
-            photoUrl: url,
-          );
-        } catch (_) {}
-      }
+      // Every photo addition or change goes to pendingPhotoUrl for Hub approval.
+      // Active photoUrl remains unchanged until approved by SeseHub, which then
+      // activates the 6-month (180-day) lock via lastPhotoApprovedAt.
+      await db.collection('drivers').doc(uid).set({
+        'pendingPhotoUrl': url,
+        'isPendingPhotoReview': true,
+        'photoVerificationStatus': 'pending_review',
+        'photoRejectionReason': '',
+        'photoResubmittedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
     }
 
     return url;

@@ -89,7 +89,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
         return;
       }
 
-      if (profile.isProfileVerified && !profile.isPhotoUpdateEligible) {
+      if (!profile.isPhotoUpdateEligible) {
         final remainingDays = profile.photoUpdateCooldownDaysRemaining;
         final nextDate = profile.nextPhotoUpdateAvailableDate;
         final dateStr = nextDate != null
@@ -122,7 +122,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
         return;
       }
 
-      if (profile.isProfileVerified && profile.isPhotoUpdateEligible) {
+      if (profile.isPhotoUpdateEligible) {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(

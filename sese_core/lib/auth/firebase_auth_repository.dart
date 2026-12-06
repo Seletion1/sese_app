@@ -220,6 +220,14 @@ class FirebaseAuthRepository implements AuthRepository {
         final data = Map<String, dynamic>.from(existing.data()!);
         data['uid'] = firebaseUser.uid;
         data['email'] = firebaseUser.email ?? data['email'] ?? '';
+        if ((data['displayName'] ?? '').toString().trim().isEmpty &&
+            (firebaseUser.displayName ?? '').trim().isNotEmpty) {
+          data['displayName'] = firebaseUser.displayName!.trim();
+        }
+        if ((data['phoneNumber'] ?? '').toString().trim().isEmpty &&
+            (firebaseUser.phoneNumber ?? '').trim().isNotEmpty) {
+          data['phoneNumber'] = firebaseUser.phoneNumber!.trim();
+        }
         data.putIfAbsent('role', () => 'driver');
         data.putIfAbsent(
           'photoUrl',
@@ -1405,6 +1413,14 @@ class FirebaseAuthRepository implements AuthRepository {
             final data = Map<String, dynamic>.from(userDoc.data()!);
             data['uid'] = firebaseUser.uid;
             data['email'] = firebaseUser.email ?? data['email'] ?? '';
+            if ((data['displayName'] ?? '').toString().trim().isEmpty &&
+                (firebaseUser.displayName ?? '').trim().isNotEmpty) {
+              data['displayName'] = firebaseUser.displayName!.trim();
+            }
+            if ((data['phoneNumber'] ?? '').toString().trim().isEmpty &&
+                (firebaseUser.phoneNumber ?? '').trim().isNotEmpty) {
+              data['phoneNumber'] = firebaseUser.phoneNumber!.trim();
+            }
             data.putIfAbsent('role', () => 'customer');
             data.putIfAbsent(
               'photoUrl',
@@ -1450,6 +1466,14 @@ class FirebaseAuthRepository implements AuthRepository {
           }
           data['uid'] = firebaseUser.uid;
           data['email'] = firebaseUser.email ?? data['email'] ?? '';
+          if ((data['displayName'] ?? '').toString().trim().isEmpty &&
+              (firebaseUser.displayName ?? '').trim().isNotEmpty) {
+            data['displayName'] = firebaseUser.displayName!.trim();
+          }
+          if ((data['phoneNumber'] ?? '').toString().trim().isEmpty &&
+              (firebaseUser.phoneNumber ?? '').trim().isNotEmpty) {
+            data['phoneNumber'] = firebaseUser.phoneNumber!.trim();
+          }
           data.putIfAbsent('role', () => 'driver');
           data.putIfAbsent(
             'photoUrl',
@@ -1547,6 +1571,14 @@ class FirebaseAuthRepository implements AuthRepository {
           }
           data['uid'] = firebaseUser.uid;
           data['email'] = firebaseUser.email ?? data['email'] ?? '';
+          if ((data['displayName'] ?? '').toString().trim().isEmpty &&
+              (firebaseUser.displayName ?? '').trim().isNotEmpty) {
+            data['displayName'] = firebaseUser.displayName!.trim();
+          }
+          if ((data['phoneNumber'] ?? '').toString().trim().isEmpty &&
+              (firebaseUser.phoneNumber ?? '').trim().isNotEmpty) {
+            data['phoneNumber'] = firebaseUser.phoneNumber!.trim();
+          }
           data.putIfAbsent(
             'photoUrl',
             () => data['photoURL'] ?? firebaseUser.photoURL ?? '',

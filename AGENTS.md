@@ -72,6 +72,26 @@ Per explicit user instruction (2026-10-31): **always push git commits to the rem
 
 # Decision log
 
+## 2026-12-06 — Courier Contact Auto-Fill, Strict First-4/Last-4 API Key Masking, Resend Email Delivery & Monotonic Release Versioning (`sese_core`, `sese_ride`, `sese_hub`, `functions`, `firestore.rules`)
+
+- **1. Courier Contact Auto-Fill & Label Clipping Fix (`sese_core`, `sese_ride`)**:
+  - Updated `AppUser.fromMap` (`sese_core/lib/models/user_model.dart`) and `FirebaseAuthRepository` (`sese_core/lib/auth/firebase_auth_repository.dart`) to resolve canonical full names (`fullName`, `firstName`+`middleName`+`lastName`, `displayName`, `kycData`), email, and phone numbers across Firestore and Firebase Auth.
+  - Updated `SesePhoneInputField` (`sese_core/lib/widgets/sese_phone_input_field.dart`) and `CustomerDispatchScreen` (`sese_ride/lib/features/customer/presentation/customer_dispatch_screen.dart`) so `Sending Package` auto-fills Pickup Contact Name + Phone, `Receiving Package` auto-fills Drop-off Contact Name + Phone, live `users/{uid}` / `drivers/{uid}` hydration fills missing session fields without overwriting manual edits, `+234` / E.164 prefixes split cleanly into the country picker, and `FloatingLabelBehavior.always` + concise hints prevent label clipping.
+- **2. Strict First-4 / Last-4 API Key Masking & Write-Only Secret Vaults (`sese_core`, `sese_hub`, `functions`, `firestore.rules`)**:
+  - Added `LockedApiKeyController` and `LockedApiKeyField` (`sese_core/lib/widgets/locked_api_key_field.dart`) + `RemoteKeysConfig.maskFirst4Last4` (`sese_core/lib/services/remote_keys_service.dart`): saved keys are never held in cleartext on client state, copy/cut shortcuts and context menus are disabled, and toggling the eye icon switches strictly between `••••••••••••` and `first4••••••••last4`.
+  - Wired `LockedApiKeyField` across `GlobalConfigScreen`, `EmailDocumentsConfigScreen`, `ReferralPayoutsScreen`, `MapApiKeyConfigScreen`, and `CallingConfigScreen`, and updated `RemoteKeysService.saveRemoteKeys`, `getPaymentGatewayConfigStatus`, `getResendSecretStatus`, and `getPaymentSecretStatus` to scrub cleartext keys from `system_config/remote_keys` and migrate them into write-only vaults (`secure_secrets/*`, `system_config/*_secrets`).
+  - Locked `firestore.rules` (`system_config/exchange_rate_secrets` and `secure_secrets/{secretId}`) to `allow read: if false;`.
+- **3. Resend Trip Receipt & Weekly Statement Delivery Fix (`functions/src/email.ts`, `emailDocuments.ts`)**:
+  - Added `resolveAccountIdentityForEmail` in `emailDocuments.ts` to resolve missing customer/driver emails across `users/{uid}`, `drivers/{uid}`, `kycData`, and `admin.auth().getUser(uid)` (backfilling Firestore so trips no longer skip with `missing_customer_email`).
+  - Updated `getResendApiKey` to auto-migrate legacy `system_config/remote_keys` keys into `secure_secrets/resend_config` and encoded PDF attachments as base64 with `contentType: "application/pdf"` in `sendEmailViaResend`.
+- **4. Monotonic Release Versioning & Builds (`scripts/release_versioning.gradle.kts`, `build.gradle.kts`)**:
+  - Verified pre-build version bump wiring in `sese_hub` (`1.0.37+38`, manifest `versionCode="38"`) and `sese_ride` (`1.0.43+44`, manifest `versionCode="44"`).
+- **5. Verification & Deployment**:
+  - `functions`: 205/205 unit tests passed; deployed `firestore:rules` and 16 updated Cloud Functions (`onTripCompletedSendReceipt`, `sendWeeklyActivityStatements`, `sendTestEmailDocument`, `saveResendSecretConfig`, `getResendSecretStatus`, `getPaymentGatewayConfigStatus`, etc.); verified live 1-page PDF delivery via Resend API.
+  - `sese_core`: `flutter analyze` 0 issues; 184/184 tests passed.
+  - `sese_hub`: `flutter analyze` 0 issues; 81/81 tests passed; built release AAB (`1.0.37+38`).
+  - `sese_ride`: `flutter analyze` 0 issues; `review_contact_phones_test.dart` (16/16) and `order_pool_bidding_test.dart` / `customer_home_map_test.dart` / `fast_wake_hydration_test.dart` (23/23) passed; built release AAB (`1.0.43+44`).
+
 ## 2026-11-27 — Incoming Call Routing, Notification Accept Connection & Post-Call Cleanup (`sese_core`, `sese_ride`)
 
 - **1. Eliminated Duplicate `answerCall` Race on Notification Accept (`sese_ride/lib/main.dart`)**:

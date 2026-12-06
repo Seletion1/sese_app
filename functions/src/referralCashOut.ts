@@ -853,14 +853,19 @@ export const savePaymentSecretConfig = hubAdminOnCall<{
     token: request.auth.token as Record<string, unknown>,
   });
   const key = String(request.data?.paystackSecretKey ?? "").trim();
-  if (!key || key.length < 12) {
+  if (!key || key.length < 12 || key.includes("•")) {
     throw new HttpsError("invalid-argument", "Enter a valid Paystack/OPay secret key.");
   }
+  const masked =
+    key.length > 8
+      ? `${key.slice(0, 4)}••••••••${key.slice(-4)}`
+      : "••••••••";
 
   // Strictly stored in `secure_secrets/payment_config`; NEVER logged to admin_audit_logs
   await db().doc("secure_secrets/payment_config").set(
     {
       paystackSecretKey: key,
+      secretMasked: masked,
       provider: String(request.data?.provider ?? "paystack").trim().toLowerCase(),
       configured: true,
       updatedByUid: actor.uid,
@@ -869,7 +874,7 @@ export const savePaymentSecretConfig = hubAdminOnCall<{
     { merge: true }
   );
 
-  return { success: true, configured: true };
+  return { success: true, configured: true, maskedPreview: masked };
 });
 
 export const getPaymentSecretStatus = hubAdminOnCall<Record<string, never>>(
@@ -883,11 +888,23 @@ export const getPaymentSecretStatus = hubAdminOnCall<Record<string, never>>(
     });
     const snap = await db().doc("secure_secrets/payment_config").get();
     const d = snap.data();
-    const configured =
-      (snap.exists && typeof d?.paystackSecretKey === "string" && d.paystackSecretKey.trim().length > 0) ||
-      Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
+    const docKey =
+      snap.exists &&
+      typeof d?.paystackSecretKey === "string" &&
+      !d.paystackSecretKey.includes("•")
+        ? d.paystackSecretKey.trim()
+        : "";
+    const envKey = String(process.env.PAYSTACK_SECRET_KEY ?? "").trim();
+    const effective = docKey || envKey;
+    const maskedPreview =
+      effective.length > 8
+        ? `${effective.slice(0, 4)}••••••••${effective.slice(-4)}`
+        : effective.length > 0
+          ? "••••••••"
+          : "";
     return {
-      configured,
+      configured: effective.length > 0,
+      maskedPreview,
       provider: String(d?.provider ?? "paystack"),
     };
   }

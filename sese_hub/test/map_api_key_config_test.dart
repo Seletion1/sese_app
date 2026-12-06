@@ -201,4 +201,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(resetBtnFinder, findsOneWidget);
   });
+
+  testWidgets(
+      'Saved API keys never expose raw cleartext — eye toggle shows strict First-4 / Last-4 only',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const rawAndroidKey = 'AIzaSySecretMiddle9876543210XyZ9';
+    final fakeService = _FakeApiKeysService(
+      const ApiKeysConfig(
+        activeMapProvider: 'google',
+        googleAndroidKey: rawAndroidKey,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MapApiKeyConfigScreen(apiKeysService: fakeService),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Default state: plain obscured dots, raw key is absent from widget tree & controller
+    expect(find.text(rawAndroidKey), findsNothing);
+    expect(find.text('••••••••••••'), findsWidgets);
+
+    // Toggle "Show Previews" -> shows ONLY First-4 / Last-4 ('AIza••••••••XyZ9'), NEVER raw key
+    await tester.tap(find.text('Show Previews').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text(rawAndroidKey), findsNothing);
+    expect(find.text('AIza••••••••XyZ9'), findsOneWidget);
+  });
 }

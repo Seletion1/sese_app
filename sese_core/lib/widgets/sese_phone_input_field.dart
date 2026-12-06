@@ -128,7 +128,9 @@ class _SesePhoneInputFieldState extends State<SesePhoneInputField> {
     }
     if (widget.initialCountryCode != null &&
         widget.initialCountryCode != oldWidget.initialCountryCode) {
-      _activeIsoCode = widget.initialCountryCode!.toUpperCase();
+      setState(() {
+        _activeIsoCode = widget.initialCountryCode!.toUpperCase();
+      });
     }
   }
 
@@ -151,11 +153,31 @@ class _SesePhoneInputFieldState extends State<SesePhoneInputField> {
       return;
     }
 
-    // If user pasted/typed a number with explicit '+' or dial code, adapt country
+    // If user pasted or code programmatically populated a full E.164 number
+    // with an explicit '+' dial prefix (e.g. '+2348161561593'), split the
+    // country code cleanly into the country selector and keep local digits
+    // in the input box so the dial code never duplicates.
     final parsed = SesePhoneSanitizer.parse(rawText, defaultIsoCode: _activeIsoCode);
-    if (parsed.hasExplicitCountryPrefix && parsed.isoCode != _activeIsoCode) {
-      _activeIsoCode = parsed.isoCode;
-      if (mounted) setState(() {});
+    if (parsed.hasExplicitCountryPrefix) {
+      final changedCountry = parsed.isoCode != _activeIsoCode;
+      if (changedCountry) {
+        _activeIsoCode = parsed.isoCode;
+      }
+      if (rawText.trimLeft().startsWith('+') &&
+          parsed.nationalNumber.length >= 6 &&
+          parsed.nationalNumber != rawText) {
+        _isFormattingInternal = true;
+        _internalController.value = TextEditingValue(
+          text: parsed.nationalNumber,
+          selection: TextSelection.collapsed(
+            offset: parsed.nationalNumber.length,
+          ),
+        );
+        _isFormattingInternal = false;
+      }
+      if (changedCountry && mounted) {
+        setState(() {});
+      }
     }
 
     _notifyCurrentValue();
@@ -278,11 +300,14 @@ class _SesePhoneInputFieldState extends State<SesePhoneInputField> {
     final inputDec = (widget.decoration ?? const InputDecoration()).copyWith(
       labelText: widget.labelText,
       hintText: widget.hintText,
+      hintMaxLines: 1,
+      floatingLabelBehavior:
+          widget.decoration?.floatingLabelBehavior ?? FloatingLabelBehavior.always,
       prefixIcon: prefixSelector,
       prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
       suffixIcon: effectiveSuffixIcon,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
     );
 
     return TextFormField(

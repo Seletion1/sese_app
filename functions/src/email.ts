@@ -27,18 +27,50 @@ function hashOtp(otp: string, salt: string): string {
   return sha256Hex(`${salt}:${otp}`);
 }
 
+export function maskFirst4Last4(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("•")) {
+    if (trimmed === "••••••••••••") return trimmed;
+    const firstB = trimmed.indexOf("•");
+    const lastB = trimmed.lastIndexOf("•");
+    const head = trimmed.slice(0, firstB);
+    const tail = trimmed.slice(lastB + 1);
+    if (head && tail) {
+      return `${head.slice(0, 4)}••••••••${tail.slice(-4)}`;
+    }
+    return "••••••••••••";
+  }
+  if (trimmed.length > 8) {
+    return `${trimmed.slice(0, 4)}••••••••${trimmed.slice(-4)}`;
+  }
+  if (trimmed.length > 4) {
+    return `${trimmed.slice(0, 2)}••••••••${trimmed.slice(-2)}`;
+  }
+  return "••••••••";
+}
+
+function isValidRawResendKey(val: unknown): val is string {
+  return (
+    typeof val === "string" &&
+    val.trim().length >= 10 &&
+    !val.includes("•")
+  );
+}
+
 /**
- * Dynamically fetches the Resend API key from Firestore (`/system_config/remote_keys`).
- * Falls back to environment variables (`process.env.RESEND_API_KEY`) if unconfigured in Firestore.
+ * Dynamically fetches the Resend API key from locked server vault
+ * (`secure_secrets/resend_config`), migrating any legacy raw key from
+ * `system_config/remote_keys`, and falling back to `process.env.RESEND_API_KEY`.
  */
 export async function getResendApiKey(): Promise<string> {
-  // 1. Primary locked server/Super-Admin-only secret store (`secure_secrets/resend_config`)
+  // 1. Primary locked server-only secret store (`secure_secrets/resend_config`)
   try {
     const secretSnap = await db().doc("secure_secrets/resend_config").get();
     if (secretSnap.exists) {
       const data = secretSnap.data();
       const raw = data?.resendApiKey ?? data?.apiKey;
-      if (typeof raw === "string" && raw.trim()) {
+      if (isValidRawResendKey(raw)) {
         return raw.trim();
       }
     }
@@ -46,13 +78,7 @@ export async function getResendApiKey(): Promise<string> {
     console.error("getResendApiKey: Error reading secure_secrets/resend_config:", e);
   }
 
-  // 2. Environment variable fallback
-  const envKey = process.env.RESEND_API_KEY;
-  if (envKey && envKey.trim()) {
-    return envKey.trim();
-  }
-
-  // 3. Legacy fallback paths written by older SeseHub versions
+  // 2. Legacy Firestore fallback paths (auto-migrates raw key to secure_secrets/resend_config)
   const docPaths = [
     "system_config/remote_keys",
     "system_config/global_default",
@@ -69,14 +95,49 @@ export async function getResendApiKey(): Promise<string> {
         const data = snap.data();
         if (data) {
           const raw = data.resendApiKey ?? data.resend_api_key ?? data.resendKey;
-          if (typeof raw === "string" && raw.trim()) {
-            return raw.trim();
+          if (isValidRawResendKey(raw)) {
+            const cleanKey = raw.trim();
+            const masked = maskFirst4Last4(cleanKey);
+            // Auto-migrate into locked secure_secrets/resend_config & scrub remote_keys
+            try {
+              await db().doc("secure_secrets/resend_config").set(
+                {
+                  resendApiKey: cleanKey,
+                  resendApiKeyMasked: masked,
+                  configured: true,
+                  migratedFrom: path,
+                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              );
+              if (path === "system_config/remote_keys") {
+                await db().doc(path).set(
+                  {
+                    resendApiKey: admin.firestore.FieldValue.delete(),
+                    resend_api_key: admin.firestore.FieldValue.delete(),
+                    resendKey: admin.firestore.FieldValue.delete(),
+                    resendApiKeyConfigured: true,
+                    resendApiKeyMasked: masked,
+                  },
+                  { merge: true }
+                );
+              }
+            } catch (migErr) {
+              console.warn("getResendApiKey auto-migration warning:", migErr);
+            }
+            return cleanKey;
           }
         }
       }
     } catch (e) {
       console.error(`getResendApiKey: Error reading ${path}:`, e);
     }
+  }
+
+  // 3. Environment variable fallback
+  const envKey = process.env.RESEND_API_KEY;
+  if (isValidRawResendKey(envKey)) {
+    return envKey.trim();
   }
 
   throw new HttpsError(
@@ -126,7 +187,12 @@ export async function sendEmailViaResend(options: SendEmailOptions) {
       ? {
           attachments: options.attachments.map((att) => ({
             filename: att.filename,
-            content: att.content,
+            content: Buffer.isBuffer(att.content)
+              ? att.content.toString("base64")
+              : att.content,
+            ...(att.filename.toLowerCase().endsWith(".pdf")
+              ? { contentType: "application/pdf" }
+              : {}),
           })),
         }
       : {}),

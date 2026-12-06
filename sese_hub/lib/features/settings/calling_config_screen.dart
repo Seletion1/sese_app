@@ -21,12 +21,12 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
 
   late final TextEditingController _turnUrlController;
   late final TextEditingController _turnUsernameController;
-  late final TextEditingController _turnCredentialController;
+  late final LockedApiKeyController _turnCredentialLock;
 
+  String _loadedTurnCredential = '';
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isCheckingTurn = false;
-  bool _obscureCredential = true;
   bool _hasSavedCredential = false;
   String? _loadError;
   String? _turnHealthMessage;
@@ -37,7 +37,7 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
     super.initState();
     _turnUrlController = TextEditingController();
     _turnUsernameController = TextEditingController();
-    _turnCredentialController = TextEditingController();
+    _turnCredentialLock = LockedApiKeyController();
     _loadConfig();
   }
 
@@ -91,14 +91,18 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
             config.turnServers.first['username']?.toString().trim() ?? '';
       }
       if (secretTurnCred != null && secretTurnCred.isNotEmpty) {
-        _turnCredentialController.text = secretTurnCred;
+        _loadedTurnCredential = secretTurnCred;
+        _turnCredentialLock.seedSaved(rawOrMasked: secretTurnCred);
         _hasSavedCredential = true;
       } else if (config.turnServers.isNotEmpty) {
         final fallbackCred =
             config.turnServers.first['credential']?.toString().trim() ?? '';
-        _turnCredentialController.text = fallbackCred;
+        _loadedTurnCredential = fallbackCred;
+        _turnCredentialLock.seedSaved(rawOrMasked: fallbackCred);
         _hasSavedCredential = fallbackCred.isNotEmpty;
       } else {
+        _loadedTurnCredential = '';
+        _turnCredentialLock.seedSaved(rawOrMasked: '');
         _hasSavedCredential = false;
       }
       _isLoading = false;
@@ -109,14 +113,16 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
   void dispose() {
     _turnUrlController.dispose();
     _turnUsernameController.dispose();
-    _turnCredentialController.dispose();
+    _turnCredentialLock.dispose();
     super.dispose();
   }
 
   Future<void> _saveConfig() async {
     final parsedTurnUrl = _turnUrlController.text.trim();
     final parsedTurnUser = _turnUsernameController.text.trim();
-    final parsedTurnCred = _turnCredentialController.text.trim();
+    final parsedTurnCred = _turnCredentialLock.resolveValue(
+      fallbackSaved: _loadedTurnCredential,
+    );
 
     if ((parsedTurnUser.isNotEmpty || parsedTurnCred.isNotEmpty) &&
         parsedTurnUrl.isEmpty) {
@@ -188,6 +194,8 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
       await _configRepo.saveConfig(newConfig, throwOnRemoteError: true);
 
       if (!mounted) return;
+      _loadedTurnCredential = parsedTurnUrl.isNotEmpty ? parsedTurnCred : '';
+      _turnCredentialLock.markSaved(_loadedTurnCredential);
       setState(() {
         _hasSavedCredential = parsedTurnUrl.isNotEmpty && parsedTurnCred.isNotEmpty;
       });
@@ -213,7 +221,9 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
   Future<void> _verifyTurnServers() async {
     final enteredUrl = _turnUrlController.text.trim();
     final enteredUser = _turnUsernameController.text.trim();
-    final enteredCred = _turnCredentialController.text.trim();
+    final enteredCred = _turnCredentialLock.resolveValue(
+      fallbackSaved: _loadedTurnCredential,
+    );
 
     setState(() {
       _isCheckingTurn = true;
@@ -521,28 +531,12 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: TextField(
+                        child: LockedApiKeyField(
                           key: const Key('turn_credential_input'),
-                          controller: _turnCredentialController,
-                          obscureText: _obscureCredential,
-                          decoration: InputDecoration(
-                            labelText: _hasSavedCredential
-                                ? 'TURN Credential (Saved)'
-                                : 'TURN Credential',
-                            border: const OutlineInputBorder(),
-                            suffixIcon: IconButton(
-                              tooltip: _obscureCredential ? 'Reveal' : 'Hide',
-                              icon: Icon(
-                                _obscureCredential
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                                size: 18,
-                              ),
-                              onPressed: () => setState(
-                                () => _obscureCredential = !_obscureCredential,
-                              ),
-                            ),
-                          ),
+                          lockController: _turnCredentialLock,
+                          labelText: _hasSavedCredential
+                              ? 'TURN Credential (Saved)'
+                              : 'TURN Credential',
                         ),
                       ),
                     ],

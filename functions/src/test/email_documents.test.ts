@@ -11,6 +11,8 @@ import {
   aggregateDriverWeeklyTrips,
   aggregateCustomerWeeklyTrips,
 } from "../emailDocuments";
+import { maskFirst4Last4 } from "../email";
+import { maskKeyPreview } from "../payments";
 
 /** Decodes PDFKit hex-encoded text runs (`<4a6f686e...>`) back into plain UTF-8/ASCII for assertion. */
 function extractPdfPlainText(buf: Buffer): string {
@@ -188,5 +190,26 @@ describe("Automated Branded 1-Page PDF Suite & Multi-Timezone Weekly Math", () =
     assert.equal(custAgg.totalSpent, 4500);
     assert.equal(custAgg.dailyBreakdown[1].completedTrips, 1); // Tuesday
     assert.equal(custAgg.dailyBreakdown[3].cancelledTrips, 1); // Thursday
+  });
+
+  it("enforces strict First-4 / Last-4 API key masking across email and payment vaults", () => {
+    assert.equal(
+      maskFirst4Last4("re_AbCdEfGhIjKlMnOpQrStUvWx1234"),
+      "re_A••••••••1234"
+    );
+    assert.equal(
+      maskKeyPreview("OPAYPUB1234567890ABCD"),
+      "OPAY••••••••ABCD"
+    );
+    assert.equal(
+      maskKeyPreview("sk_live_9876543210fedcba"),
+      "sk_l••••••••dcba"
+    );
+    // Normalizes legacy longer-prefix masks down to strict First-4 / Last-4
+    assert.equal(
+      maskFirst4Last4("sk_live_••••dcba"),
+      "sk_l••••••••dcba"
+    );
+    assert.equal(maskFirst4Last4(""), "");
   });
 });

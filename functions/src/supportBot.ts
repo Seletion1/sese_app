@@ -219,12 +219,12 @@ async function escalateChat(
       // High priority so the agent alert breaks through Doze.
       android: {
         priority: "high",
-        notification: { sound: "sese_alert_siren", channelId: "support_alerts" },
+        notification: { sound: "sese_alert_chime", channelId: "sese_chat" },
       },
       apns: {
         payload: { aps: { sound: "default", "interruption-level": "time-sensitive" } },
       },
-      data: { chatId, reason },
+      data: { type: "support_escalation", chatId, sessionId: chatId, reason },
     });
   } catch (e) {
     console.warn(`supportBot: FCM escalation push failed: ${e}`);
@@ -309,7 +309,52 @@ export const onSupportMessageCreated = onDocumentCreated(
       .get();
     if (!chatSnap.exists) return;
     const chatData = chatSnap.data()!;
-    if (chatData["status"] !== "ai_active") return;
+    if (chatData["status"] !== "ai_active") {
+      // Chat is already in human support queue / active agent session:
+      // push notify SeseHub staff so follow-up messages never go unnoticed.
+      const userName = String(chatData["userName"] ?? chatData["userEmail"] ?? "Customer").trim();
+      const rawMsg = String(msg["text"] ?? "").trim();
+      const msgType = String(msg["type"] ?? "text");
+      const preview = rawMsg.length > 90
+        ? `${rawMsg.slice(0, 90)}…`
+        : (rawMsg || (msgType === "image" ? "Sent an image." : msgType === "audio" ? "Sent a voice note." : "New support message."));
+      const payload = {
+        notification: {
+          title: `Support Message · ${userName}`,
+          body: preview,
+        },
+        android: {
+          priority: "high" as const,
+          notification: { sound: "sese_alert_chime", channelId: "sese_chat" },
+        },
+        apns: {
+          payload: { aps: { sound: "default", "interruption-level": "time-sensitive" } },
+        },
+        data: {
+          type: "support_message",
+          chatId,
+          sessionId: chatId,
+          targetTab: "support",
+        },
+      };
+
+      const assignedEmail = String(chatData["assignedAgentEmail"] ?? "").trim().toLowerCase();
+      try {
+        await admin.messaging().send({
+          topic: "admin_support_alerts",
+          ...payload,
+        });
+        if (assignedEmail) {
+          await admin.messaging().send({
+            topic: `staff_${assignedEmail}`,
+            ...payload,
+          });
+        }
+      } catch (e) {
+        console.warn(`onSupportMessageCreated: Hub FCM notify failed: ${e}`);
+      }
+      return;
+    }
 
     // Image-only or voice note messages carry no text to reason about, so
     // acknowledge and invite detail or let the user know an agent will listen.

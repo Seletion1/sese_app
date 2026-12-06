@@ -294,6 +294,19 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// Editable so the booker can name a third-party receiver.
   final _dropoffNameController = TextEditingController();
 
+  /// Resolved canonical contact credentials for the logged-in user (seeded from
+  /// [widget.user] / [FirebaseAuth] and refreshed from `users/{uid}` +
+  /// `drivers/{uid}` so profile edits and cross-role users always auto-fill).
+  String _bookerFullName = '';
+  String _bookerPhoneRaw = '';
+  String? _bookerPhoneCountryIso;
+  String? _pickupPhoneCountryIso;
+  String? _dropoffPhoneCountryIso;
+  bool _userEditedPickupName = false;
+  bool _userEditedPickupPhone = false;
+  bool _userEditedDropoffName = false;
+  bool _userEditedDropoffPhone = false;
+
   // ── Step 2: Delivery selection ────────────────────────────────────────────
   final Set<VehicleCategory> _selectedDeliveryCategories = {
     VehicleCategory.motorcycle, // pre-selected recommended
@@ -441,26 +454,13 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     } else if (_isReceiveMode) {
       _initDropoffLocation();
     }
-    // Pre-fill contact phones: explicit seams win. In Receive mode the user
-    // is the recipient, so their number belongs to drop-off (mirrors the
-    // manual toggle handler below); otherwise pickup carries it. Numbers
-    // are reduced to national digits — the phone field renders its own
-    // country prefix, so a raw E.164 value would double it (`+234 +234…`).
-    // Both fields are optional: empty means "no secondary contact".
-    if (_isReceiveMode) {
-      _pickupPhoneController.text = nationalDisplayDigits(
-        widget.initialPickupPhone,
-      );
-      _dropoffPhoneController.text = nationalDisplayDigits(
-        widget.initialDropoffPhone ?? widget.user?.phoneNumber,
-      );
-    } else {
-      _pickupPhoneController.text = nationalDisplayDigits(
-        widget.initialPickupPhone ?? widget.user?.phoneNumber,
-      );
-      _dropoffPhoneController.text = nationalDisplayDigits(
-        widget.initialDropoffPhone,
-      );
+    // Seed booker contact credentials synchronously from widget.user + FirebaseAuth
+    // (avoiding email strings masquerading as names), then asynchronously
+    // hydrate fresh canonical fields from `users/{uid}` / `drivers/{uid}`.
+    _seedInitialBookerContact();
+    _applyBookerContactForCurrentMode(isInitialSeed: true);
+    if (SeseUniversalMap.debugTileProviderOverride == null) {
+      unawaited(_hydrateBookerContactFromFirestore());
     }
     if (widget.initialStep > 0) {
       _currentStep = widget.initialStep;
@@ -481,23 +481,6 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         _selectedDeliveryCategories.add(cat);
       }
       _selectedRideTierIds.add(widget.initialCategory!.toLowerCase());
-    }
-    // Pre-fill contact names with the same mode split as phones above.
-    // In Send / Ride mode the booker is at pickup, so their name pre-fills
-    // the pickup name field. In Receive mode they ARE the recipient, so their
-    // name goes into the drop-off field. The OTHER endpoint starts blank —
-    // the booker must explicitly name a third-party sender / recipient rather
-    // than having their own name accidentally appear on the wrong endpoint.
-    if (_isReceiveMode) {
-      _pickupNameController.text =
-          widget.initialPickupName ?? ''; // remote sender — must be entered
-      _dropoffNameController.text =
-          widget.initialDropoffName ?? (widget.user?.fullName ?? '');
-    } else {
-      _pickupNameController.text =
-          widget.initialPickupName ?? (widget.user?.fullName ?? '');
-      _dropoffNameController.text =
-          widget.initialDropoffName ?? ''; // recipient — enter if third-party
     }
     // Rebuild on phone edits so the Confirm button enablement tracks
     // validity live (a malformed non-empty entry still blocks; empty never
@@ -580,6 +563,206 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// route (`isReceiving`) in [initState] and flipped by the toggle after.
   /// Send Item / Book Ride focus the drop-off destination instead.
   bool get _isReceiveMode => _isReceivePackageMode;
+
+  static String _sanitizeContactName(String? raw, {String? email}) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.contains('@')) return '';
+    if (email != null &&
+        email.trim().isNotEmpty &&
+        trimmed.toLowerCase() == email.trim().toLowerCase()) {
+      return '';
+    }
+    return trimmed;
+  }
+
+  static String? _extractPhoneIso(String? rawPhone) {
+    final trimmed = (rawPhone ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    final defaultIso = CountryDetectionService.instance.currentCountryCode;
+    final parsed = SesePhoneSanitizer.parse(trimmed, defaultIsoCode: defaultIso);
+    return parsed.hasExplicitCountryPrefix ? parsed.isoCode : null;
+  }
+
+  void _seedInitialBookerContact() {
+    String? authDisplayName;
+    String? authPhone;
+    String? authEmail = widget.user?.email;
+    if (SeseUniversalMap.debugTileProviderOverride == null) {
+      try {
+        final fbUser = FirebaseAuth.instance.currentUser;
+        authDisplayName = fbUser?.displayName;
+        authPhone = fbUser?.phoneNumber;
+        authEmail ??= fbUser?.email;
+      } catch (_) {}
+    }
+    final userFullName =
+        _sanitizeContactName(widget.user?.fullName, email: authEmail);
+    _bookerFullName = userFullName.isNotEmpty
+        ? userFullName
+        : _sanitizeContactName(authDisplayName, email: authEmail);
+
+    final userPhone = (widget.user?.phoneNumber ?? '').trim();
+    _bookerPhoneRaw =
+        userPhone.isNotEmpty ? userPhone : (authPhone ?? '').trim();
+    _bookerPhoneCountryIso = _extractPhoneIso(_bookerPhoneRaw);
+  }
+
+  void _applyBookerContactForCurrentMode({required bool isInitialSeed}) {
+    if (_isReceiveMode) {
+      // Receive Item: logged-in user is the recipient at Drop-off; Pickup stays empty for sender.
+      if (isInitialSeed) {
+        _pickupNameController.text = widget.initialPickupName ?? '';
+        _pickupPhoneCountryIso = _extractPhoneIso(widget.initialPickupPhone);
+        _pickupPhoneController.text =
+            nationalDisplayDigits(widget.initialPickupPhone);
+
+        final dropName = widget.initialDropoffName ?? _bookerFullName;
+        _dropoffNameController.text = dropName;
+        final dropPhoneRaw = widget.initialDropoffPhone ?? _bookerPhoneRaw;
+        _dropoffPhoneCountryIso =
+            _extractPhoneIso(dropPhoneRaw) ?? _bookerPhoneCountryIso;
+        _dropoffPhoneController.text = nationalDisplayDigits(dropPhoneRaw);
+      } else {
+        if (widget.initialDropoffName == null &&
+            !_userEditedDropoffName &&
+            _bookerFullName.isNotEmpty) {
+          _dropoffNameController.text = _bookerFullName;
+        }
+        if (widget.initialDropoffPhone == null &&
+            !_userEditedDropoffPhone &&
+            _bookerPhoneRaw.isNotEmpty) {
+          _dropoffPhoneCountryIso = _bookerPhoneCountryIso;
+          _dropoffPhoneController.text =
+              nationalDisplayDigits(_bookerPhoneRaw);
+        }
+      }
+    } else {
+      // Send Item / Book Ride: logged-in user is at Pickup; Drop-off stays empty for recipient.
+      if (isInitialSeed) {
+        final pickName = widget.initialPickupName ?? _bookerFullName;
+        _pickupNameController.text = pickName;
+        final pickPhoneRaw = widget.initialPickupPhone ?? _bookerPhoneRaw;
+        _pickupPhoneCountryIso =
+            _extractPhoneIso(pickPhoneRaw) ?? _bookerPhoneCountryIso;
+        _pickupPhoneController.text = nationalDisplayDigits(pickPhoneRaw);
+
+        _dropoffNameController.text = widget.initialDropoffName ?? '';
+        _dropoffPhoneCountryIso = _extractPhoneIso(widget.initialDropoffPhone);
+        _dropoffPhoneController.text =
+            nationalDisplayDigits(widget.initialDropoffPhone);
+      } else {
+        if (widget.initialPickupName == null &&
+            !_userEditedPickupName &&
+            _bookerFullName.isNotEmpty) {
+          _pickupNameController.text = _bookerFullName;
+        }
+        if (widget.initialPickupPhone == null &&
+            !_userEditedPickupPhone &&
+            _bookerPhoneRaw.isNotEmpty) {
+          _pickupPhoneCountryIso = _bookerPhoneCountryIso;
+          _pickupPhoneController.text =
+              nationalDisplayDigits(_bookerPhoneRaw);
+        }
+      }
+    }
+  }
+
+  Future<void> _hydrateBookerContactFromFirestore() async {
+    try {
+      final uid = (widget.user?.uid ??
+              FirebaseAuth.instance.currentUser?.uid ??
+              '')
+          .trim();
+      if (uid.isEmpty) return;
+
+      final fs = FirebaseFirestore.instance;
+      final userSnap = await fs.collection('users').doc(uid).get();
+      Map<String, dynamic>? driverData;
+      final userData = userSnap.data() ?? const <String, dynamic>{};
+
+      String extractName(Map<String, dynamic> m) {
+        final email = (m['email'] ?? widget.user?.email ?? '').toString();
+        final kyc = m['kycData'] is Map
+            ? Map<String, dynamic>.from(m['kycData'] as Map)
+            : const <String, dynamic>{};
+        String joinName(Map<String, dynamic> src) => [
+              src['firstName'],
+              src['middleName'],
+              src['lastName'],
+            ]
+                .map((e) => (e ?? '').toString().trim())
+                .where((e) => e.isNotEmpty)
+                .join(' ');
+
+        for (final candidate in [
+          m['fullName']?.toString(),
+          joinName(m),
+          m['displayName']?.toString(),
+          kyc['fullName']?.toString(),
+          joinName(kyc),
+        ]) {
+          final clean = _sanitizeContactName(candidate, email: email);
+          if (clean.isNotEmpty) return clean;
+        }
+        return '';
+      }
+
+      String extractPhone(Map<String, dynamic> m) {
+        final kyc = m['kycData'] is Map
+            ? Map<String, dynamic>.from(m['kycData'] as Map)
+            : const <String, dynamic>{};
+        for (final candidate in [
+          m['phoneNumber'],
+          m['phoneNumberE164'],
+          m['phone'],
+          kyc['phoneNumber'],
+          kyc['primaryPhone'],
+        ]) {
+          final p = (candidate ?? '').toString().trim();
+          if (p.isNotEmpty) return p;
+        }
+        return '';
+      }
+
+      var resolvedName = extractName(userData);
+      var resolvedPhone = extractPhone(userData);
+
+      if (resolvedName.isEmpty || resolvedPhone.isEmpty) {
+        final driverSnap = await fs.collection('drivers').doc(uid).get();
+        driverData = driverSnap.data();
+        if (driverData != null) {
+          if (resolvedName.isEmpty) resolvedName = extractName(driverData);
+          if (resolvedPhone.isEmpty) resolvedPhone = extractPhone(driverData);
+        }
+      }
+
+      if (!mounted) return;
+      var updated = false;
+      if (resolvedName.isNotEmpty && resolvedName != _bookerFullName) {
+        _bookerFullName = resolvedName;
+        updated = true;
+      }
+      if (resolvedPhone.isNotEmpty && resolvedPhone != _bookerPhoneRaw) {
+        _bookerPhoneRaw = resolvedPhone;
+        _bookerPhoneCountryIso = _extractPhoneIso(resolvedPhone);
+        updated = true;
+      }
+      if (updated ||
+          (_isReceiveMode &&
+              (_dropoffNameController.text.trim().isEmpty ||
+                  _dropoffPhoneController.text.trim().isEmpty)) ||
+          (!_isReceiveMode &&
+              (_pickupNameController.text.trim().isEmpty ||
+                  _pickupPhoneController.text.trim().isEmpty))) {
+        setState(() {
+          _applyBookerContactForCurrentMode(isInitialSeed: false);
+        });
+      }
+    } catch (_) {
+      // Safe fallback when Firestore is unavailable (e.g., offline / tests).
+    }
+  }
 
   /// Requests focus on the mode-appropriate location field.
   void _focusInitialField() {
@@ -3516,21 +3699,35 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
               _pickupController.clear();
               _pickupLatLng = null;
               _resolvedPickupQuery = null;
-              // Swap names: booker is now the recipient (drop-off).
+              // Swap names & phones: booker is now the recipient (drop-off).
+              _userEditedPickupName = false;
+              _userEditedPickupPhone = false;
+              _userEditedDropoffName = false;
+              _userEditedDropoffPhone = false;
               _pickupNameController.clear();
               _pickupPhoneController.clear();
-              _dropoffPhoneController.text = widget.user?.phoneNumber ?? '';
-              _dropoffNameController.text = widget.user?.fullName ?? '';
+              _pickupPhoneCountryIso = null;
+              _dropoffPhoneCountryIso = _bookerPhoneCountryIso;
+              _dropoffPhoneController.text =
+                  nationalDisplayDigits(_bookerPhoneRaw);
+              _dropoffNameController.text = _bookerFullName;
               if (!_restoreGpsSlot(isPickup: false)) _initDropoffLocation();
             } else {
               _dropoffController.clear();
               _dropoffLatLng = null;
               _resolvedDropoffQuery = null;
-              // Swap names: booker is now the sender (pickup).
+              // Swap names & phones: booker is now the sender (pickup).
+              _userEditedPickupName = false;
+              _userEditedPickupPhone = false;
+              _userEditedDropoffName = false;
+              _userEditedDropoffPhone = false;
               _dropoffNameController.clear();
               _dropoffPhoneController.clear();
-              _pickupPhoneController.text = widget.user?.phoneNumber ?? '';
-              _pickupNameController.text = widget.user?.fullName ?? '';
+              _dropoffPhoneCountryIso = null;
+              _pickupPhoneCountryIso = _bookerPhoneCountryIso;
+              _pickupPhoneController.text =
+                  nationalDisplayDigits(_bookerPhoneRaw);
+              _pickupNameController.text = _bookerFullName;
               if (!_restoreGpsSlot(isPickup: true)) _initPickupLocation();
             }
           });
@@ -4135,6 +4332,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
           dropoffNameController: _dropoffNameController,
           pickupPhoneController: _pickupPhoneController,
           dropoffPhoneController: _dropoffPhoneController,
+          pickupPhoneCountryIso: _pickupPhoneCountryIso,
+          dropoffPhoneCountryIso: _dropoffPhoneCountryIso,
+          onPickupNameUserEdited: () => _userEditedPickupName = true,
+          onPickupPhoneUserEdited: () => _userEditedPickupPhone = true,
+          onDropoffNameUserEdited: () => _userEditedDropoffName = true,
+          onDropoffPhoneUserEdited: () => _userEditedDropoffPhone = true,
           onPhoneChanged: _onPhoneChanged,
         ),
         const SizedBox(height: 12),
@@ -4183,6 +4386,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
           dropoffNameController: _dropoffNameController,
           pickupPhoneController: _pickupPhoneController,
           dropoffPhoneController: _dropoffPhoneController,
+          pickupPhoneCountryIso: _pickupPhoneCountryIso,
+          dropoffPhoneCountryIso: _dropoffPhoneCountryIso,
+          onPickupNameUserEdited: () => _userEditedPickupName = true,
+          onPickupPhoneUserEdited: () => _userEditedPickupPhone = true,
+          onDropoffNameUserEdited: () => _userEditedDropoffName = true,
+          onDropoffPhoneUserEdited: () => _userEditedDropoffPhone = true,
           onPhoneChanged: _onPhoneChanged,
         ),
         const SizedBox(height: 12),
@@ -4604,6 +4813,12 @@ class _RouteReviewCard extends StatelessWidget {
   final TextEditingController dropoffNameController;
   final TextEditingController pickupPhoneController;
   final TextEditingController dropoffPhoneController;
+  final String? pickupPhoneCountryIso;
+  final String? dropoffPhoneCountryIso;
+  final VoidCallback? onPickupNameUserEdited;
+  final VoidCallback? onPickupPhoneUserEdited;
+  final VoidCallback? onDropoffNameUserEdited;
+  final VoidCallback? onDropoffPhoneUserEdited;
   final VoidCallback? onPhoneChanged;
 
   const _RouteReviewCard({
@@ -4615,6 +4830,12 @@ class _RouteReviewCard extends StatelessWidget {
     required this.dropoffNameController,
     required this.pickupPhoneController,
     required this.dropoffPhoneController,
+    this.pickupPhoneCountryIso,
+    this.dropoffPhoneCountryIso,
+    this.onPickupNameUserEdited,
+    this.onPickupPhoneUserEdited,
+    this.onDropoffNameUserEdited,
+    this.onDropoffPhoneUserEdited,
     this.onPhoneChanged,
   });
 
@@ -4663,68 +4884,70 @@ class _RouteReviewCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.only(left: 8.0),
-              child: TextField(
-                controller: pickupNameController,
-                decoration: InputDecoration(
-                  labelText: 'Pickup Contact Name',
-                  hintText: 'e.g. Sender or pickup contact name',
-                  prefixIcon: const Icon(Icons.person_outline, size: 20),
-                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: pickupNameController,
-                    builder: (context, value, _) {
-                      if (value.text.isEmpty) return const SizedBox.shrink();
-                      return IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          pickupNameController.clear();
-                          onPhoneChanged?.call();
-                        },
-                      );
-                    },
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
-                ),
-                onChanged: (_) => onPhoneChanged?.call(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.only(left: 8.0),
-              child: SesePhoneInputField(
-                controller: pickupPhoneController,
-                labelText: 'Pickup Phone',
-                hintText: 'Leave empty to skip — e.g. call on arrival',
-                autoValidateMode: AutovalidateMode.onUserInteraction,
-                onPickContact: () async {
-                  final res = await ContactsService.pickContact(context);
-                  if (res != null && res.phoneNumber.isNotEmpty) {
-                    pickupPhoneController.text = nationalDisplayDigits(
-                      res.phoneNumber,
+            TextField(
+              controller: pickupNameController,
+              decoration: InputDecoration(
+                labelText: 'Pickup Contact Name',
+                hintText: 'Sender or pickup contact name',
+                hintMaxLines: 1,
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                prefixIcon: const Icon(Icons.person_outline, size: 20),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: pickupNameController,
+                  builder: (context, value, _) {
+                    if (value.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        onPickupNameUserEdited?.call();
+                        pickupNameController.clear();
+                        onPhoneChanged?.call();
+                      },
                     );
-                    if (res.displayName.isNotEmpty &&
-                        pickupNameController.text.trim().isEmpty) {
-                      pickupNameController.text = res.displayName;
-                    }
-                    onPhoneChanged?.call();
-                  }
-                },
-                onChanged: (e164) {
-                  // No echo-back write: the formatter owns the text field
-                  // (see onPhoneChanged guard below).
-                  onPhoneChanged?.call();
-                },
-                validator: (value) => isOptionalNigerianPhoneNumber(value)
-                    ? null
-                    : 'Enter a valid phone number',
+                  },
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
               ),
+              onChanged: (_) {
+                onPickupNameUserEdited?.call();
+                onPhoneChanged?.call();
+              },
+            ),
+            const SizedBox(height: 12),
+            SesePhoneInputField(
+              controller: pickupPhoneController,
+              initialCountryCode: pickupPhoneCountryIso,
+              labelText: 'Pickup Phone',
+              hintText: 'Optional — call on arrival',
+              autoValidateMode: AutovalidateMode.onUserInteraction,
+              onPickContact: () async {
+                final res = await ContactsService.pickContact(context);
+                if (res != null && res.phoneNumber.isNotEmpty) {
+                  onPickupPhoneUserEdited?.call();
+                  pickupPhoneController.text = res.phoneNumber.trim().startsWith('+')
+                      ? res.phoneNumber.trim()
+                      : nationalDisplayDigits(res.phoneNumber);
+                  if (res.displayName.isNotEmpty &&
+                      pickupNameController.text.trim().isEmpty) {
+                    onPickupNameUserEdited?.call();
+                    pickupNameController.text = res.displayName;
+                  }
+                  onPhoneChanged?.call();
+                }
+              },
+              onChanged: (e164) {
+                onPickupPhoneUserEdited?.call();
+                onPhoneChanged?.call();
+              },
+              validator: (value) => isOptionalNigerianPhoneNumber(value)
+                  ? null
+                  : 'Enter a valid phone number',
             ),
 
             const Padding(
@@ -4759,67 +4982,70 @@ class _RouteReviewCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.only(left: 8.0),
-              child: TextField(
-                controller: dropoffNameController,
-                decoration: InputDecoration(
-                  labelText: 'Drop-off Contact Name',
-                  hintText: 'e.g. Recipient name',
-                  prefixIcon: const Icon(Icons.person_outline, size: 20),
-                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: dropoffNameController,
-                    builder: (context, value, _) {
-                      if (value.text.isEmpty) return const SizedBox.shrink();
-                      return IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          dropoffNameController.clear();
-                          onPhoneChanged?.call();
-                        },
-                      );
-                    },
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
-                ),
-                onChanged: (_) => onPhoneChanged?.call(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.only(left: 8.0),
-              child: SesePhoneInputField(
-                controller: dropoffPhoneController,
-                labelText: 'Drop-off Phone',
-                hintText: 'Leave empty to skip — e.g. call on arrival',
-                autoValidateMode: AutovalidateMode.onUserInteraction,
-                onPickContact: () async {
-                  final res = await ContactsService.pickContact(context);
-                  if (res != null && res.phoneNumber.isNotEmpty) {
-                    dropoffPhoneController.text = nationalDisplayDigits(
-                      res.phoneNumber,
+            TextField(
+              controller: dropoffNameController,
+              decoration: InputDecoration(
+                labelText: 'Drop-off Contact Name',
+                hintText: 'Recipient contact name',
+                hintMaxLines: 1,
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                prefixIcon: const Icon(Icons.person_outline, size: 20),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: dropoffNameController,
+                  builder: (context, value, _) {
+                    if (value.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        onDropoffNameUserEdited?.call();
+                        dropoffNameController.clear();
+                        onPhoneChanged?.call();
+                      },
                     );
-                    if (res.displayName.isNotEmpty &&
-                        dropoffNameController.text.trim().isEmpty) {
-                      dropoffNameController.text = res.displayName;
-                    }
-                    onPhoneChanged?.call();
-                  }
-                },
-                onChanged: (e164) {
-                  // No echo-back (see pickup field + onPhoneChanged guard).
-                  onPhoneChanged?.call();
-                },
-                validator: (value) => isOptionalNigerianPhoneNumber(value)
-                    ? null
-                    : 'Enter a valid phone number',
+                  },
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
               ),
+              onChanged: (_) {
+                onDropoffNameUserEdited?.call();
+                onPhoneChanged?.call();
+              },
+            ),
+            const SizedBox(height: 12),
+            SesePhoneInputField(
+              controller: dropoffPhoneController,
+              initialCountryCode: dropoffPhoneCountryIso,
+              labelText: 'Drop-off Phone',
+              hintText: 'Optional — call on arrival',
+              autoValidateMode: AutovalidateMode.onUserInteraction,
+              onPickContact: () async {
+                final res = await ContactsService.pickContact(context);
+                if (res != null && res.phoneNumber.isNotEmpty) {
+                  onDropoffPhoneUserEdited?.call();
+                  dropoffPhoneController.text = res.phoneNumber.trim().startsWith('+')
+                      ? res.phoneNumber.trim()
+                      : nationalDisplayDigits(res.phoneNumber);
+                  if (res.displayName.isNotEmpty &&
+                      dropoffNameController.text.trim().isEmpty) {
+                    onDropoffNameUserEdited?.call();
+                    dropoffNameController.text = res.displayName;
+                  }
+                  onPhoneChanged?.call();
+                }
+              },
+              onChanged: (e164) {
+                onDropoffPhoneUserEdited?.call();
+                onPhoneChanged?.call();
+              },
+              validator: (value) => isOptionalNigerianPhoneNumber(value)
+                  ? null
+                  : 'Enter a valid phone number',
             ),
 
             const SizedBox(height: 16),

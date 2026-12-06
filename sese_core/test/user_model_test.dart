@@ -54,5 +54,37 @@ void main() {
     test('DriverVerification constants contain sequentialId', () {
       expect(DriverVerification.sequentialId, 'sequentialId');
     });
+
+    test('AppUser.fromMap synthesizes fullName and phoneNumber from firstName/lastName/kycData', () {
+      final map = {
+        'uid': 'u_synth',
+        'firstName': 'SeSe',
+        'lastName': 'Testing',
+        'kycData': {
+          'phoneNumber': '+2348161561593',
+          'email': 'sesetesting3@gmail.com',
+        },
+      };
+      final user = AppUser.fromMap(map);
+      expect(user.fullName, 'SeSe Testing');
+      expect(user.phoneNumber, '+2348161561593');
+      expect(user.email, 'sesetesting3@gmail.com');
+    });
+
+    test('RemoteKeysConfig.maskFirst4Last4 strictly masks middle characters', () {
+      expect(
+        RemoteKeysConfig.maskFirst4Last4('OPAYPUB1234567890WXYZ'),
+        'OPAY••••••••WXYZ',
+      );
+      expect(
+        RemoteKeysConfig.maskFirst4Last4('re_LiveKey9876543210'),
+        're_L••••••••3210',
+      );
+      expect(
+        RemoteKeysConfig.maskFirst4Last4('sk_live_••••1234'),
+        'sk_l••••••••1234',
+      );
+      expect(RemoteKeysConfig.maskFirst4Last4(''), isEmpty);
+    });
   });
 }

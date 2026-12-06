@@ -698,7 +698,6 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       tx.get(driverRef),
     ]);
     const current = userSnap.exists ? (userSnap.data() ?? {}) : {};
-    const driverData = driverSnap.exists ? (driverSnap.data() ?? {}) : {};
 
     const isVerifiedAccount =
       current.isVerifiedCustomer === true ||
@@ -863,11 +862,45 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     const existingUserPhoto = String(
       current.photoUrl ?? current.photoURL ?? ""
     ).trim();
-    if (
-      incomingPhotoUrl &&
-      (!isVerifiedAccount || existingUserPhoto.length === 0)
-    ) {
-      updates.photoUrl = incomingPhotoUrl;
+    if (incomingPhotoUrl) {
+      if (current.isPendingPhotoReview === true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Your profile photo update is currently pending Hub approval."
+        );
+      }
+
+      const photoCooldownMs = 180 * 24 * 60 * 60 * 1000;
+      const hasApprovedPhoto =
+        Boolean(current.lastPhotoApprovedAt) ||
+        (existingUserPhoto.length > 0 && isVerifiedAccount);
+      const rawLastPhotoTs =
+        current.lastPhotoApprovedAt ??
+        (hasApprovedPhoto
+          ? (current.verificationReviewedAt ??
+              current.profileApprovedAt ??
+              current.reviewedAt)
+          : null);
+      if (rawLastPhotoTs && typeof rawLastPhotoTs.toMillis === "function") {
+        const elapsedMs = Date.now() - rawLastPhotoTs.toMillis();
+        if (elapsedMs < photoCooldownMs) {
+          const daysLeft = Math.max(
+            1,
+            Math.ceil((photoCooldownMs - elapsedMs) / (24 * 60 * 60 * 1000))
+          );
+          throw new HttpsError(
+            "failed-precondition",
+            `Profile photo can only be changed once every 6 months. Next update available in ${daysLeft} day${daysLeft === 1 ? "" : "s"}.`
+          );
+        }
+      }
+
+      // Every photo addition or change requires Hub approval before going live.
+      updates.pendingPhotoUrl = incomingPhotoUrl;
+      updates.isPendingPhotoReview = true;
+      updates.photoVerificationStatus = "pending_review";
+      updates.photoRejectionReason = "";
+      updates.photoResubmittedAt = now;
     }
 
     const canResubmit =
@@ -928,28 +961,9 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       if (rawNin !== undefined && String(rawNin).trim()) {
         driverUpdates.nationalIdentificationNumber = normalizeIdentifier("nin", rawNin);
       }
-      const existingDriverPhoto = String(
-        driverData.photoUrl ?? driverData.photoURL ?? ""
-      ).trim();
-      const isDriverVerified =
-        driverData.isProfileVerified === true ||
-        driverData.verificationStatus === "approved";
-      if (
-        incomingPhotoUrl &&
-        (!isDriverVerified || existingDriverPhoto.length === 0)
-      ) {
-        driverUpdates.photoUrl = incomingPhotoUrl;
-      }
       tx.set(driverRef, driverUpdates, { merge: true });
     }
   });
-
-  if (data.photoUrl && String(data.photoUrl).trim()) {
-    await admin
-      .auth()
-      .updateUser(uid, { photoURL: String(data.photoUrl).trim() })
-      .catch(() => {});
-  }
 
   return {
     success: true,

@@ -17,6 +17,12 @@ class RemoteKeysConfig {
   final bool paystackSecretConfigured;
   final String paystackSecretMasked;
   final String opaySecretMasked;
+  final String paystackPublicKeyMasked;
+  final String opayPublicKeyMasked;
+  final bool resendApiKeyConfigured;
+  final String resendApiKeyMasked;
+  final bool exchangeRateApiKeyConfigured;
+  final String exchangeRateApiKeyMasked;
   final String googleMapsApiKey;
 
   /// Mapbox public access token (`pk.eyJ1…`). Empty when not configured.
@@ -81,6 +87,12 @@ class RemoteKeysConfig {
     this.paystackSecretConfigured = false,
     this.paystackSecretMasked = '',
     this.opaySecretMasked = '',
+    this.paystackPublicKeyMasked = '',
+    this.opayPublicKeyMasked = '',
+    this.resendApiKeyConfigured = false,
+    this.resendApiKeyMasked = '',
+    this.exchangeRateApiKeyConfigured = false,
+    this.exchangeRateApiKeyMasked = '',
     this.googleMapsApiKey = GlobalMapConfig.defaultGoogleMapsApiKey,
     this.mapboxToken = '',
     this.mapboxStyle = GlobalMapConfig.defaultMapboxStyle,
@@ -201,16 +213,57 @@ class RemoteKeysConfig {
       paystackSecretConfigured: map['paystackSecretConfigured'] == true ||
           map['paystack_secret_configured'] == true ||
           map['hasPaystackSecret'] == true,
-      paystackSecretMasked: (map['paystackSecretMasked'] ??
+      paystackSecretMasked: maskFirst4Last4((map['paystackSecretMasked'] ??
               map['paystack_secret_masked'] ??
               '')
           .toString()
-          .trim(),
-      opaySecretMasked: (map['opaySecretMasked'] ??
+          .trim()),
+      opaySecretMasked: maskFirst4Last4((map['opaySecretMasked'] ??
               map['opay_secret_masked'] ??
               '')
           .toString()
-          .trim(),
+          .trim()),
+      paystackPublicKeyMasked: maskFirst4Last4((map['paystackPublicKeyMasked'] ??
+              map['paystack_public_key_masked'] ??
+              pubKey)
+          .toString()
+          .trim()),
+      opayPublicKeyMasked: maskFirst4Last4((map['opayPublicKeyMasked'] ??
+              map['opay_public_key_masked'] ??
+              map['opayPublicKey'] ??
+              map['opay_public_key'] ??
+              '')
+          .toString()
+          .trim()),
+      resendApiKeyConfigured: map['resendApiKeyConfigured'] == true ||
+          map['resend_api_key_configured'] == true ||
+          (map['resendApiKeyMasked'] ?? '').toString().trim().isNotEmpty ||
+          (map['resendApiKey'] ?? map['resend_api_key'] ?? map['resendKey'] ?? '')
+              .toString()
+              .trim()
+              .isNotEmpty,
+      resendApiKeyMasked: maskFirst4Last4((map['resendApiKeyMasked'] ??
+              map['resend_api_key_masked'] ??
+              map['resendApiKey'] ??
+              map['resend_api_key'] ??
+              map['resendKey'] ??
+              '')
+          .toString()
+          .trim()),
+      exchangeRateApiKeyConfigured: map['exchangeRateApiKeyConfigured'] == true ||
+          map['exchange_rate_api_key_configured'] == true ||
+          (map['exchangeRateApiKeyMasked'] ?? '').toString().trim().isNotEmpty ||
+          (map['exchangeRateApiKey'] ?? map['exchange_rate_api_key'] ?? '')
+              .toString()
+              .trim()
+              .isNotEmpty,
+      exchangeRateApiKeyMasked: maskFirst4Last4((map['exchangeRateApiKeyMasked'] ??
+              map['exchange_rate_api_key_masked'] ??
+              map['exchangeRateApiKey'] ??
+              map['exchange_rate_api_key'] ??
+              '')
+          .toString()
+          .trim()),
       googleMapsApiKey: rawGoogleKey.isNotEmpty
           ? rawGoogleKey
           : GlobalMapConfig.defaultGoogleMapsApiKey,
@@ -288,48 +341,48 @@ class RemoteKeysConfig {
     );
   }
 
-  /// Generates a deterministic masked representation of a secret credential.
+  /// Generates a strict First-4 / Last-4 masked preview of an API key or secret.
   ///
-  /// Preserves key prefixes (e.g. `sk_live_`, `sk_test_`, `OPAYPRV`) and displays
-  /// the last 4 characters for active identification without leaking cleartext credentials.
-  static String maskSecretKey(String key) {
+  /// Example: `OPAYPUB1234567890ABCD` -> `OPAY••••••••ABCD`,
+  /// `re_LiveKey9876543210` -> `re_L••••••••3210`.
+  /// Never exposes full credentials, even for short inputs.
+  static String maskFirst4Last4(String key) {
     final trimmed = key.trim();
     if (trimmed.isEmpty) return '';
-    if (trimmed.contains('•')) return trimmed;
-
-    String prefix = '';
-    String rest = trimmed;
-
-    if (trimmed.startsWith('sk_live_')) {
-      prefix = 'sk_live_';
-      rest = trimmed.substring('sk_live_'.length);
-    } else if (trimmed.startsWith('sk_test_')) {
-      prefix = 'sk_test_';
-      rest = trimmed.substring('sk_test_'.length);
-    } else if (trimmed.startsWith('pk_live_')) {
-      prefix = 'pk_live_';
-      rest = trimmed.substring('pk_live_'.length);
-    } else if (trimmed.startsWith('pk_test_')) {
-      prefix = 'pk_test_';
-      rest = trimmed.substring('pk_test_'.length);
-    } else if (trimmed.toUpperCase().startsWith('OPAYPRV')) {
-      prefix = 'OPAYPRV';
-      rest = trimmed.substring('OPAYPRV'.length);
-    } else if (trimmed.toUpperCase().startsWith('OPAYPUB')) {
-      prefix = 'OPAYPUB';
-      rest = trimmed.substring('OPAYPUB'.length);
-    } else if (trimmed.startsWith('re_')) {
-      prefix = 're_';
-      rest = trimmed.substring('re_'.length);
-    } else if (trimmed.contains('_')) {
-      final idx = trimmed.lastIndexOf('_');
-      prefix = trimmed.substring(0, idx + 1);
-      rest = trimmed.substring(idx + 1);
+    if (trimmed.contains('•')) {
+      // Normalize any legacy longer-prefix masked string (e.g. sk_live_••••1234)
+      // down to strict First-4 / Last-4 so no more than 4 leading/trailing chars show.
+      final cleaned = trimmed.replaceAll('•', '');
+      if (trimmed == '••••••••••••' || cleaned.isEmpty) return '••••••••••••';
+      final bulletIdx = trimmed.indexOf('•');
+      final lastBulletIdx = trimmed.lastIndexOf('•');
+      final lead = trimmed.substring(0, bulletIdx);
+      final tail = trimmed.substring(lastBulletIdx + 1);
+      if (lead.length <= 4 && tail.length <= 4 && lead.isNotEmpty && tail.isNotEmpty) {
+        return '$lead••••••••$tail';
+      }
+      if (lead.length > 4 && tail.isNotEmpty) {
+        final safeTail = tail.length > 4 ? tail.substring(tail.length - 4) : tail;
+        return '${lead.substring(0, 4)}••••••••$safeTail';
+      }
+      return '••••••••••••';
     }
 
-    final suffix = rest.length > 4 ? rest.substring(rest.length - 4) : rest;
-    return '$prefix••••••••$suffix';
+    if (trimmed.length > 8) {
+      final first4 = trimmed.substring(0, 4);
+      final last4 = trimmed.substring(trimmed.length - 4);
+      return '$first4••••••••$last4';
+    }
+    if (trimmed.length > 4) {
+      final first2 = trimmed.substring(0, 2);
+      final last2 = trimmed.substring(trimmed.length - 2);
+      return '$first2••••••••$last2';
+    }
+    return '••••••••';
   }
+
+  /// Alias to [maskFirst4Last4] enforcing strict First-4 / Last-4 credential masking.
+  static String maskSecretKey(String key) => maskFirst4Last4(key);
 
   /// Converts this configuration to a [GlobalMapConfig] instance.
   GlobalMapConfig get globalMapConfig => GlobalMapConfig(
@@ -365,10 +418,40 @@ class RemoteKeysConfig {
       'opay_secret_configured': opaySecretConfigured,
       'paystackSecretConfigured': paystackSecretConfigured,
       'paystack_secret_configured': paystackSecretConfigured,
-      'paystackSecretMasked': paystackSecretMasked.trim(),
-      'paystack_secret_masked': paystackSecretMasked.trim(),
-      'opaySecretMasked': opaySecretMasked.trim(),
-      'opay_secret_masked': opaySecretMasked.trim(),
+      'paystackSecretMasked': maskFirst4Last4(paystackSecretMasked),
+      'paystack_secret_masked': maskFirst4Last4(paystackSecretMasked),
+      'opaySecretMasked': maskFirst4Last4(opaySecretMasked),
+      'opay_secret_masked': maskFirst4Last4(opaySecretMasked),
+      'paystackPublicKeyMasked': maskFirst4Last4(
+        paystackPublicKeyMasked.isNotEmpty
+            ? paystackPublicKeyMasked
+            : paystackPublicKey,
+      ),
+      'paystack_public_key_masked': maskFirst4Last4(
+        paystackPublicKeyMasked.isNotEmpty
+            ? paystackPublicKeyMasked
+            : paystackPublicKey,
+      ),
+      'opayPublicKeyMasked': maskFirst4Last4(
+        opayPublicKeyMasked.isNotEmpty ? opayPublicKeyMasked : opayPublicKey,
+      ),
+      'opay_public_key_masked': maskFirst4Last4(
+        opayPublicKeyMasked.isNotEmpty ? opayPublicKeyMasked : opayPublicKey,
+      ),
+      'resendApiKeyConfigured':
+          resendApiKeyConfigured || resendApiKeyMasked.isNotEmpty || resendApiKey.trim().isNotEmpty,
+      'resendApiKeyMasked': maskFirst4Last4(
+        resendApiKeyMasked.isNotEmpty ? resendApiKeyMasked : resendApiKey,
+      ),
+      'exchangeRateApiKeyConfigured':
+          exchangeRateApiKeyConfigured ||
+          exchangeRateApiKeyMasked.isNotEmpty ||
+          exchangeRateApiKey.trim().isNotEmpty,
+      'exchangeRateApiKeyMasked': maskFirst4Last4(
+        exchangeRateApiKeyMasked.isNotEmpty
+            ? exchangeRateApiKeyMasked
+            : exchangeRateApiKey,
+      ),
       'googleMapsApiKey': googleMapsApiKey.trim(),
       'mapApiKey': googleMapsApiKey.trim(),
       'apiKey': googleMapsApiKey.trim(),
@@ -507,14 +590,30 @@ class RemoteKeysService {
   Future<void> saveRemoteKeys(RemoteKeysConfig config) async {
     final db = _db;
     if (db == null) return;
-    final data = config.toMap();
+    final data = Map<String, dynamic>.from(config.toMap())
+      // Scrub cleartext API keys from /system_config/remote_keys; raw secrets
+      // live exclusively in write-only vaults (`secure_secrets/*`, `*_secrets`).
+      ..['paystackPublicKey'] = FieldValue.delete()
+      ..['paystack_public_key'] = FieldValue.delete()
+      ..['opayPublicKey'] = FieldValue.delete()
+      ..['opay_public_key'] = FieldValue.delete()
+      ..['resendApiKey'] = FieldValue.delete()
+      ..['resend_api_key'] = FieldValue.delete()
+      ..['resendKey'] = FieldValue.delete()
+      ..['exchangeRateApiKey'] = FieldValue.delete()
+      ..['exchange_rate_api_key'] = FieldValue.delete();
+
     await db
         .collection('system_config')
         .doc('remote_keys')
         .set(data, SetOptions(merge: true));
 
-    // Never mirror server-only API secrets (Resend, ExchangeRate) into public config docs.
-    final publicData = Map<String, dynamic>.from(data)
+    // Never mirror server-only API secrets into public config docs.
+    final publicData = Map<String, dynamic>.from(config.toMap())
+      ..remove('paystackPublicKey')
+      ..remove('paystack_public_key')
+      ..remove('opayPublicKey')
+      ..remove('opay_public_key')
       ..remove('resendApiKey')
       ..remove('resend_api_key')
       ..remove('resendKey')

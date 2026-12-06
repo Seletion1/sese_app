@@ -21,9 +21,8 @@ class EmailDocumentsConfigScreen extends StatefulWidget {
 
 class _EmailDocumentsConfigScreenState
     extends State<EmailDocumentsConfigScreen> {
-  // Secret Key Management (never reads raw key back)
-  final _resendKeyCtrl = TextEditingController();
-  bool _obscureKey = true;
+  // Secret Key Management (never reads raw key back; eye toggle shows First-4/Last-4 only)
+  final _resendKeyLock = LockedApiKeyController();
   bool _resendConfigured = false;
   bool _savingKey = false;
 
@@ -95,8 +94,8 @@ class _EmailDocumentsConfigScreenState
 
   @override
   void dispose() {
+    _resendKeyLock.dispose();
     for (final c in [
-      _resendKeyCtrl,
       _senderNameCtrl,
       _senderEmailCtrl,
       _replyToCtrl,
@@ -180,7 +179,14 @@ class _EmailDocumentsConfigScreenState
       }
 
       if (statusRes != null && mounted) {
-        _resendConfigured = statusRes.data['configured'] == true;
+        final cfg = statusRes.data['configured'] == true;
+        final preview =
+            (statusRes.data['maskedPreview']?.toString() ?? '').trim();
+        _resendConfigured = cfg;
+        _resendKeyLock.seedSaved(
+          rawOrMasked: preview,
+          configured: cfg,
+        );
       }
     } catch (e) {
       debugPrint('EmailDocumentsConfigScreen._loadAll error: $e');
@@ -190,11 +196,11 @@ class _EmailDocumentsConfigScreenState
   }
 
   Future<void> _saveResendKey() async {
-    final key = _resendKeyCtrl.text.trim();
+    final key = (_resendKeyLock.pendingNewKey ?? '').trim();
     if (key.length < 10) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Please enter a valid Resend API key (re_...).'),
+          content: Text('Please enter a valid new Resend API key (re_...).'),
           backgroundColor: Colors.red,
         ),
       );
@@ -206,7 +212,7 @@ class _EmailDocumentsConfigScreenState
           .httpsCallable('saveResendSecretConfig')
           .call<Map<String, dynamic>>({'apiKey': key});
       if (!mounted) return;
-      _resendKeyCtrl.clear();
+      _resendKeyLock.markSaved(key);
       setState(() => _resendConfigured = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -378,27 +384,18 @@ class _EmailDocumentsConfigScreenState
                     ),
                   ),
                   children: [
-                    TextField(
-                      controller: _resendKeyCtrl,
-                      obscureText: _obscureKey,
-                      decoration: InputDecoration(
-                        labelText: _resendConfigured
-                            ? 'Rotate Resend API Key (re_...)'
-                            : 'Enter Resend API Key (re_...)',
-                        hintText: '••••••••••••••••••••••••',
-                        filled: true,
-                        fillColor: scheme.surfaceContainerHighest,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide.none,
-                        ),
-                        suffixIcon: IconButton(
-                          icon: Icon(_obscureKey
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined),
-                          onPressed: () =>
-                              setState(() => _obscureKey = !_obscureKey),
-                        ),
+                    LockedApiKeyField(
+                      key: const Key('email_docs_resend_key_field'),
+                      lockController: _resendKeyLock,
+                      labelText: _resendConfigured
+                          ? 'Resend API Key (Locked — First-4 / Last-4 Preview)'
+                          : 'Enter Resend API Key (re_...)',
+                      hintText: 're_...',
+                      filled: true,
+                      fillColor: scheme.surfaceContainerHighest,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
                       ),
                     ),
                     const SizedBox(height: 10),

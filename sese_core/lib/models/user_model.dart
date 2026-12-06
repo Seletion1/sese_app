@@ -111,11 +111,50 @@ class AppUser {
         ? rawPct
         : (count > 0 || avg > 0 ? ((avg / 5.0) * 100.0).clamp(0.0, 100.0) : 0.0);
 
+    final kycMap = map['kycData'] is Map
+        ? Map<String, dynamic>.from(map['kycData'] as Map)
+        : const <String, dynamic>{};
+
+    String joinParts(Iterable<dynamic> parts) => parts
+        .map((p) => (p ?? '').toString().trim())
+        .where((p) => p.isNotEmpty)
+        .join(' ');
+
+    final rawFull = (map['fullName'] ?? '').toString().trim();
+    final splitFull = joinParts([map['firstName'], map['middleName'], map['lastName']]);
+    final dispFull = (map['displayName'] ?? '').toString().trim();
+    final kycFull = (kycMap['fullName'] ?? '').toString().trim();
+    final kycSplitFull = joinParts([kycMap['firstName'], kycMap['middleName'], kycMap['lastName']]);
+
+    final resolvedFullName = rawFull.isNotEmpty
+        ? rawFull
+        : splitFull.isNotEmpty
+            ? splitFull
+            : dispFull.isNotEmpty
+                ? dispFull
+                : kycFull.isNotEmpty
+                    ? kycFull
+                    : kycSplitFull;
+
+    final resolvedEmail =
+        (map['email'] ?? map['normalizedEmail'] ?? kycMap['email'] ?? '')
+            .toString()
+            .trim();
+
+    final resolvedPhone = (map['phoneNumber'] ??
+            map['phoneNumberE164'] ??
+            map['phone'] ??
+            kycMap['phoneNumber'] ??
+            kycMap['primaryPhone'] ??
+            '')
+        .toString()
+        .trim();
+
     return AppUser(
       uid: map['uid'] ?? '',
-      fullName: map['fullName'] ?? '',
-      email: map['email'] ?? '',
-      phoneNumber: (map['phoneNumber'] ?? map['phoneNumberE164'] ?? map['phone'] ?? '').toString(),
+      fullName: resolvedFullName,
+      email: resolvedEmail,
+      phoneNumber: resolvedPhone,
       role: UserRoleExtension.fromString(map['role'] ?? 'customer'),
       isActive: map['isActive'] ?? true,
       createdAt: _parseDateTime(map['createdAt']),

@@ -41,9 +41,11 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
   /// Stored in [SharedPreferences] under [_kAlertsPrefKey] so the toggle
   /// survives app restarts without a Firestore round-trip.
   bool _supportAlertsEnabled = true;
+  bool _reviewAlertsEnabled = true;
   bool _loadingAlerts = true;
 
   static const _kAlertsPrefKey = 'hub_setting_support_alerts_enabled';
+  static const _kReviewAlertsPrefKey = 'hub_setting_review_alerts_enabled';
 
   @override
   void initState() {
@@ -58,6 +60,8 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
       setState(() {
         _supportAlertsEnabled =
             prefs.getBool(_kAlertsPrefKey) ?? true; // default: subscribed
+        _reviewAlertsEnabled =
+            prefs.getBool(_kReviewAlertsPrefKey) ?? true;
         _loadingAlerts = false;
       });
     } catch (_) {
@@ -82,6 +86,23 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
     }
   }
 
+  Future<void> _toggleReviewAlerts(bool value) async {
+    setState(() => _reviewAlertsEnabled = value);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kReviewAlertsPrefKey, value);
+      if (value) {
+        // ignore: discarded_futures
+        PushNotificationService.subscribe('hub_review_alerts');
+      } else {
+        // ignore: discarded_futures
+        PushNotificationService.unsubscribe('hub_review_alerts');
+      }
+    } catch (e) {
+      debugPrint('HubSettingsScreen: failed to persist review alert pref: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -103,13 +124,26 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
                   tileKey: const Key('hub_settings_support_alerts_tile'),
                   switchKey: const Key('hub_settings_support_alerts_toggle'),
                   leading: const Icon(Icons.support_agent_outlined),
-                  title: 'Support Escalation Alerts',
+                  title: 'Support Messages & Escalations',
                   infoDescription:
-                      'Receive a push notification whenever a customer support ticket is escalated to staff.',
+                      'Receive push notifications for incoming customer support messages and escalations.',
                   value: _supportAlertsEnabled,
                   activeThumbColor: AppColors.seseGold,
                   onChanged:
                       _loadingAlerts ? null : _toggleSupportAlerts,
+                ),
+                const Divider(height: 1),
+                SettingsSwitchTile(
+                  tileKey: const Key('hub_settings_review_alerts_tile'),
+                  switchKey: const Key('hub_settings_review_alerts_toggle'),
+                  leading: const Icon(Icons.verified_user_outlined),
+                  title: 'Verifications & Operational Reviews',
+                  infoDescription:
+                      'Receive push notifications for KYC verifications, profile photo updates, vehicles, withdrawals, and low ratings.',
+                  value: _reviewAlertsEnabled,
+                  activeThumbColor: AppColors.seseGold,
+                  onChanged:
+                      _loadingAlerts ? null : _toggleReviewAlerts,
                 ),
               ],
             ),

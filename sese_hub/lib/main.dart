@@ -10,6 +10,7 @@ import 'features/auth/login_page.dart';
 import 'features/config/services/system_config_service.dart';
 import 'features/dashboard/presentation/adaptive_view_wrapper.dart';
 import 'features/dashboard/presentation/hub_dashboard_screen.dart';
+import 'features/dashboard/services/hub_push_router.dart';
 import 'features/dashboard/services/hub_route_persistence.dart';
 import 'features/dashboard/services/view_mode_controller.dart';
 import 'features/staff/services/hub_access_service.dart';
@@ -62,9 +63,10 @@ void main() async {
   runApp(MyApp(showSplash: true, securityResult: securityResult));
 }
 
-/// Routes hub notification taps (logged; shells resolve live streams).
+/// Routes hub notification taps directly to the corresponding dashboard tab.
 void _handlePushTap(Map<String, String> data) {
   debugPrint('sese_hub push tap: $data');
+  HubPushRouter.handleTap(data);
 }
 
 class MyApp extends StatefulWidget {

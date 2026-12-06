@@ -3,7 +3,8 @@ import { onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { HttpsError } from "firebase-functions/v2/https";
 import { hubAdminOnCall } from "./accountGuard";
-import { sendEmailViaResend } from "./email";
+import { maskFirst4Last4, sendEmailViaResend } from "./email";
+import { assertHubStaffOrAdmin } from "./verification";
 import {
   DEFAULT_EMAIL_DOCUMENT_CONFIG,
   EmailDocumentTemplateConfig,
@@ -415,6 +416,167 @@ export function aggregateCustomerWeeklyTrips(
   };
 }
 
+interface ResolvedAccountIdentity {
+  email: string;
+  fullName: string;
+  firstName: string;
+  middleName: string;
+  lastName: string;
+  phoneNumber: string;
+}
+
+/**
+ * Resolves canonical email, name, and phone for a user across Firestore
+ * (`users/{uid}`, `drivers/{uid}`, nested `kycData`) AND Firebase Auth
+ * (`admin.auth().getUser(uid)`).
+ *
+ * Fixes skipped receipts/weekly statements when an account authenticated via
+ * Google/Email has its email on Firebase Auth (`admin.auth()`) rather than a
+ * top-level `email` field in `users/{uid}` or `drivers/{uid}`.
+ */
+async function resolveAccountIdentityForEmail(
+  uid: string,
+  primaryDoc: FirebaseFirestore.DocumentData,
+  secondaryDoc: FirebaseFirestore.DocumentData = {},
+  explicitEmail?: unknown,
+  explicitName?: unknown,
+  explicitPhone?: unknown,
+  primaryCollectionToBackfill?: "users" | "drivers"
+): Promise<ResolvedAccountIdentity> {
+  const kyc1 =
+    primaryDoc.kycData && typeof primaryDoc.kycData === "object"
+      ? (primaryDoc.kycData as Record<string, unknown>)
+      : {};
+  const kyc2 =
+    secondaryDoc.kycData && typeof secondaryDoc.kycData === "object"
+      ? (secondaryDoc.kycData as Record<string, unknown>)
+      : {};
+
+  const pickEmail = (...vals: unknown[]): string => {
+    for (const v of vals) {
+      const s = String(v ?? "").trim();
+      if (s && s.includes("@") && !s.includes(" ")) return s;
+    }
+    return "";
+  };
+
+  let email = pickEmail(
+    explicitEmail,
+    primaryDoc.email,
+    primaryDoc.normalizedEmail,
+    kyc1.email,
+    secondaryDoc.email,
+    secondaryDoc.normalizedEmail,
+    kyc2.email
+  );
+
+  let authDisplayName = "";
+  let authPhone = "";
+
+  if (uid) {
+    const needsAuthLookup =
+      !email ||
+      (!primaryDoc.fullName &&
+        !primaryDoc.firstName &&
+        !primaryDoc.displayName &&
+        !kyc1.fullName &&
+        !secondaryDoc.fullName &&
+        !secondaryDoc.firstName);
+
+    if (needsAuthLookup) {
+      try {
+        const authUser = await admin.auth().getUser(uid);
+        if (!email && authUser.email && authUser.email.includes("@")) {
+          email = authUser.email.trim();
+          // Heal missing email on Firestore doc so future reads resolve immediately
+          if (primaryCollectionToBackfill) {
+            await db()
+              .collection(primaryCollectionToBackfill)
+              .doc(uid)
+              .set(
+                {
+                  email,
+                  normalizedEmail: email.toLowerCase(),
+                },
+                { merge: true }
+              )
+              .catch(() => undefined);
+          }
+        }
+        authDisplayName = String(authUser.displayName ?? "").trim();
+        authPhone = String(authUser.phoneNumber ?? "").trim();
+      } catch {
+        // User may not exist in Auth (e.g. synthetic test UID)
+      }
+    }
+  }
+
+  const cleanName = (v: unknown): string => {
+    const s = String(v ?? "").trim();
+    return s && !s.includes("@") ? s : "";
+  };
+
+  const joinParts = (src: Record<string, unknown>): string =>
+    [src.firstName, src.middleName, src.lastName]
+      .map((p) => cleanName(p))
+      .filter(Boolean)
+      .join(" ");
+
+  const fullName =
+    cleanName(primaryDoc.fullName) ||
+    joinParts(primaryDoc) ||
+    cleanName(primaryDoc.displayName) ||
+    cleanName(kyc1.fullName) ||
+    joinParts(kyc1) ||
+    cleanName(explicitName) ||
+    cleanName(secondaryDoc.fullName) ||
+    joinParts(secondaryDoc) ||
+    cleanName(secondaryDoc.displayName) ||
+    cleanName(kyc2.fullName) ||
+    joinParts(kyc2) ||
+    cleanName(authDisplayName);
+
+  const tokens = fullName ? fullName.split(/\s+/).filter(Boolean) : [];
+  const firstName =
+    cleanName(primaryDoc.firstName) ||
+    cleanName(kyc1.firstName) ||
+    cleanName(secondaryDoc.firstName) ||
+    tokens[0] ||
+    "";
+  const middleName =
+    cleanName(primaryDoc.middleName) ||
+    cleanName(kyc1.middleName) ||
+    cleanName(secondaryDoc.middleName) ||
+    (tokens.length >= 3 ? tokens.slice(1, -1).join(" ") : "");
+  const lastName =
+    cleanName(primaryDoc.lastName) ||
+    cleanName(kyc1.lastName) ||
+    cleanName(secondaryDoc.lastName) ||
+    (tokens.length >= 2 ? tokens[tokens.length - 1] : "");
+
+  const phoneNumber =
+    String(
+      primaryDoc.phoneNumber ??
+        primaryDoc.phoneNumberE164 ??
+        primaryDoc.phone ??
+        kyc1.phoneNumber ??
+        explicitPhone ??
+        secondaryDoc.phoneNumber ??
+        secondaryDoc.phoneNumberE164 ??
+        authPhone ??
+        ""
+    ).trim() || "—";
+
+  return {
+    email,
+    fullName,
+    firstName,
+    middleName,
+    lastName,
+    phoneNumber,
+  };
+}
+
 // ── 1. Instant Customer Completed-Trip Receipt Trigger ───────────────────────
 
 export const onTripCompletedSendReceipt = onDocumentUpdated(
@@ -464,17 +626,27 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         after.driverId ?? after.driver?.driverId ?? ""
       ).trim();
 
-      const [customerSnap, driverSnap] = await Promise.all([
+      const [customerSnap, customerDriverSnap, driverSnap] = await Promise.all([
         customerUid ? db().collection("users").doc(customerUid).get() : null,
+        customerUid ? db().collection("drivers").doc(customerUid).get() : null,
         driverUid ? db().collection("drivers").doc(driverUid).get() : null,
       ]);
 
       const customerData = customerSnap?.data() ?? {};
+      const customerDriverData = customerDriverSnap?.data() ?? {};
       const driverData = driverSnap?.data() ?? {};
 
-      const customerEmail = String(
-        after.customerEmail ?? customerData.email ?? ""
-      ).trim();
+      const resolvedCustomer = await resolveAccountIdentityForEmail(
+        customerUid,
+        customerData,
+        customerDriverData,
+        after.customerEmail,
+        after.customerName,
+        after.customerPhone,
+        customerSnap?.exists ? "users" : undefined
+      );
+
+      const customerEmail = resolvedCustomer.email;
       if (!customerEmail || !customerEmail.includes("@")) {
         await tripRef.update({
           receiptEmailProcessing: false,
@@ -484,7 +656,9 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
       }
 
       const customerTz = normalizeTimezone(
-        after.customerTimezone ?? customerData.timezone
+        after.customerTimezone ??
+          customerData.timezone ??
+          customerDriverData.timezone
       );
       const currencyCode = String(after.currencyCode ?? "NGN").toUpperCase();
       const currencySymbol = String(after.currencySymbol ?? "₦");
@@ -497,21 +671,9 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         new Date();
       const shortRef = `SESE-${tripId.slice(0, 8).toUpperCase()}`;
 
-      // Customer full name
-      const cFirst = String(
-        customerData.firstName ??
-          String(after.customerName ?? customerData.fullName ?? "Customer")
-            .split(/\s+/)[0] ??
-          "Customer"
-      ).trim();
-      const cMiddle = String(customerData.middleName ?? "").trim();
-      const cLast = String(
-        customerData.lastName ??
-          String(after.customerName ?? customerData.fullName ?? "")
-            .split(/\s+/)
-            .slice(1)
-            .join(" ")
-      ).trim();
+      const cFirst = resolvedCustomer.firstName || "Customer";
+      const cMiddle = resolvedCustomer.middleName;
+      const cLast = resolvedCustomer.lastName;
 
       // STRICT DRIVER PRIVACY: First Name + Driver ID ONLY
       const driverFirstName = String(
@@ -542,11 +704,12 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
           customerMiddleName: cMiddle,
           customerLastName: cLast,
           customerId: String(
-            customerData.sequentialId ?? customerUid.slice(0, 8).toUpperCase()
+            customerData.sequentialId ??
+              after.customerSequentialId ??
+              customerDriverData.sequentialId ??
+              customerUid.slice(0, 8).toUpperCase()
           ),
-          customerPhoneNumber: String(
-            customerData.phoneNumber ?? after.customerPhone ?? "—"
-          ),
+          customerPhoneNumber: resolvedCustomer.phoneNumber,
           customerEmail,
           driverFirstName,
           driverId: driverDisplayId,
@@ -606,6 +769,7 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         receiptEmailSent: true,
         receiptEmailSentAt: admin.firestore.FieldValue.serverTimestamp(),
         receiptEmailProcessing: false,
+        receiptEmailSkippedReason: admin.firestore.FieldValue.delete(),
       });
     } catch (err) {
       console.error(`onTripCompletedSendReceipt failed for trip ${tripId}:`, err);
@@ -674,11 +838,21 @@ export const sendWeeklyActivityStatements = onSchedule(
           const userSnap = await db().collection("users").doc(driverUid).get();
           const dData = driverSnap.data() ?? {};
           const uData = userSnap.data() ?? {};
-          const email = String(dData.email ?? uData.email ?? "").trim();
-          if (!email || !email.includes("@")) continue;
 
           const tz = normalizeTimezone(dData.timezone ?? uData.timezone);
           if (!isWeeklyDispatchWindow(nowUtc, tz)) continue;
+
+          const resolvedDriver = await resolveAccountIdentityForEmail(
+            driverUid,
+            dData,
+            uData,
+            undefined,
+            undefined,
+            undefined,
+            driverSnap.exists ? "drivers" : undefined
+          );
+          const email = resolvedDriver.email;
+          if (!email || !email.includes("@")) continue;
 
           const window = getCompletedWeekWindowUtc(nowUtc, tz);
           const logId = `${window.weekKey}_driver_${driverUid}`;
@@ -733,7 +907,7 @@ export const sendWeeklyActivityStatements = onSchedule(
               timezoneLabel: tz,
               currencyCode,
               currencySymbol,
-              driverFullName: String(dData.fullName ?? uData.fullName ?? "SeSe Driver"),
+              driverFullName: resolvedDriver.fullName || "SeSe Driver",
               driverId: String(dData.sequentialId ?? driverUid.slice(0, 8).toUpperCase()),
               vehicleType: String(dData.activeVehicleCategory ?? dData.vehicleType ?? "Vehicle"),
               plateNumber: String(dData.activeVehiclePlateNumber ?? dData.plateNumber ?? "—"),
@@ -793,12 +967,27 @@ export const sendWeeklyActivityStatements = onSchedule(
       for (const [customerUid, allDocs] of customerTripsMap.entries()) {
         try {
           const userSnap = await db().collection("users").doc(customerUid).get();
+          const driverFallbackSnap = await db()
+            .collection("drivers")
+            .doc(customerUid)
+            .get();
           const uData = userSnap.data() ?? {};
-          const email = String(uData.email ?? "").trim();
-          if (!email || !email.includes("@")) continue;
+          const dFallbackData = driverFallbackSnap.data() ?? {};
 
-          const tz = normalizeTimezone(uData.timezone);
+          const tz = normalizeTimezone(uData.timezone ?? dFallbackData.timezone);
           if (!isWeeklyDispatchWindow(nowUtc, tz)) continue;
+
+          const resolvedCustomer = await resolveAccountIdentityForEmail(
+            customerUid,
+            uData,
+            dFallbackData,
+            undefined,
+            undefined,
+            undefined,
+            userSnap.exists ? "users" : undefined
+          );
+          const email = resolvedCustomer.email;
+          if (!email || !email.includes("@")) continue;
 
           const window = getCompletedWeekWindowUtc(nowUtc, tz);
           const logId = `${window.weekKey}_customer_${customerUid}`;
@@ -837,8 +1026,12 @@ export const sendWeeklyActivityStatements = onSchedule(
               timezoneLabel: tz,
               currencyCode,
               currencySymbol,
-              customerFullName: String(uData.fullName ?? "SeSe Customer"),
-              customerId: String(uData.sequentialId ?? customerUid.slice(0, 8).toUpperCase()),
+              customerFullName: resolvedCustomer.fullName || "SeSe Customer",
+              customerId: String(
+                uData.sequentialId ??
+                  dFallbackData.sequentialId ??
+                  customerUid.slice(0, 8).toUpperCase()
+              ),
               customerEmail: email,
               ...agg,
             },
@@ -895,46 +1088,114 @@ export const sendWeeklyActivityStatements = onSchedule(
 
 export const saveResendSecretConfig = hubAdminOnCall<{ apiKey?: string }>(
   async (request) => {
+    await assertHubStaffOrAdmin(request.auth);
     const apiKey = String(request.data?.apiKey ?? "").trim();
-    if (!apiKey || apiKey.length < 10) {
+    if (!apiKey || apiKey.length < 10 || apiKey.includes("•")) {
       throw new HttpsError(
         "invalid-argument",
-        "Please enter a valid Resend API key (e.g. re_...)."
+        "Please enter a valid new Resend API key (e.g. re_...)."
       );
     }
 
-    // Store strictly in server/Super-Admin-only document; NEVER log to admin_audit_logs
-    await db()
-      .doc("secure_secrets/resend_config")
-      .set(
-        {
-          resendApiKey: apiKey,
-          configured: true,
-          updatedByUid: request.auth?.uid ?? "",
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+    const maskedPreview = maskFirst4Last4(apiKey);
+
+    // Store strictly in server-only document; NEVER log to admin_audit_logs
+    await Promise.all([
+      db()
+        .doc("secure_secrets/resend_config")
+        .set(
+          {
+            resendApiKey: apiKey,
+            resendApiKeyMasked: maskedPreview,
+            configured: true,
+            updatedByUid: request.auth?.uid ?? "",
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      db()
+        .doc("system_config/remote_keys")
+        .set(
+          {
+            resendApiKey: admin.firestore.FieldValue.delete(),
+            resend_api_key: admin.firestore.FieldValue.delete(),
+            resendKey: admin.firestore.FieldValue.delete(),
+            resendApiKeyConfigured: true,
+            resendApiKeyMasked: maskedPreview,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        ),
+    ]);
 
     return {
       success: true,
       configured: true,
+      maskedPreview,
     };
   }
 );
 
 export const getResendSecretStatus = hubAdminOnCall<Record<string, never>>(
-  async () => {
-    const snap = await db().doc("secure_secrets/resend_config").get();
+  async (request) => {
+    await assertHubStaffOrAdmin(request.auth);
+    const [snap, remoteSnap] = await Promise.all([
+      db().doc("secure_secrets/resend_config").get(),
+      db().doc("system_config/remote_keys").get(),
+    ]);
     const data = snap.data();
-    const hasSecretDoc =
+    const secretKey =
       snap.exists &&
       typeof data?.resendApiKey === "string" &&
-      data.resendApiKey.trim().length > 0;
-    const hasEnv = Boolean(process.env.RESEND_API_KEY?.trim());
+      !data.resendApiKey.includes("•")
+        ? data.resendApiKey.trim()
+        : "";
+
+    const rData = remoteSnap.data() ?? {};
+    const rawRemote = String(
+      rData.resendApiKey ?? rData.resend_api_key ?? rData.resendKey ?? ""
+    ).trim();
+    const remoteKey = !rawRemote.includes("•") ? rawRemote : "";
+
+    // Auto-migrate legacy remote_keys Resend credential into secure_secrets/resend_config
+    if (!secretKey && remoteKey.length >= 10) {
+      const migratedMask = maskFirst4Last4(remoteKey);
+      await Promise.allSettled([
+        db().doc("secure_secrets/resend_config").set(
+          {
+            resendApiKey: remoteKey,
+            resendApiKeyMasked: migratedMask,
+            configured: true,
+            migratedFrom: "system_config/remote_keys",
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        db().doc("system_config/remote_keys").set(
+          {
+            resendApiKey: admin.firestore.FieldValue.delete(),
+            resend_api_key: admin.firestore.FieldValue.delete(),
+            resendKey: admin.firestore.FieldValue.delete(),
+            resendApiKeyConfigured: true,
+            resendApiKeyMasked: migratedMask,
+          },
+          { merge: true }
+        ),
+      ]);
+    }
+
+    const envKey = String(process.env.RESEND_API_KEY ?? "").trim();
+    const effectiveKey = secretKey || remoteKey || envKey;
+    const source = secretKey || remoteKey
+      ? "secure_secrets"
+      : envKey
+        ? "environment"
+        : "none";
+
     return {
-      configured: hasSecretDoc || hasEnv,
-      source: hasSecretDoc ? "secure_secrets" : hasEnv ? "environment" : "none",
+      configured: effectiveKey.length > 0,
+      source,
+      maskedPreview: maskFirst4Last4(effectiveKey),
     };
   }
 );
@@ -944,6 +1205,7 @@ export const sendTestEmailDocument = hubAdminOnCall<{
   recipientEmail?: string;
   timezone?: string;
 }>(async (request) => {
+  await assertHubStaffOrAdmin(request.auth);
   const type = request.data?.type ?? "trip_receipt";
   const recipientEmail = String(
     request.data?.recipientEmail ?? request.auth?.token.email ?? ""

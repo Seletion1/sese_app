@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../config/presentation/global_config_screen.dart';
 import '../../config/services/system_config_service.dart';
 import '../../notifications/presentation/broadcast_screen.dart';
@@ -15,6 +16,7 @@ import '../../trips/presentation/active_rides_console_screen.dart';
 import '../../onboarding/presentation/admin_user_onboarding_screen.dart';
 import '../../ratings/presentation/low_rating_reviews_screen.dart';
 import '../services/hub_pending_counts_service.dart';
+import '../services/hub_push_router.dart';
 import '../services/hub_route_persistence.dart';
 import '../services/view_mode_controller.dart';
 import '../../../widgets/hub_badge.dart';
@@ -98,15 +100,10 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Staff push topics (support escalations + announcements). Mounted
-    // only after hub_staff qualification, so subscribers are staff.
+    // Staff push topics (support escalations/messages + verification/review queues).
     // ignore: discarded_futures
-    PushNotificationService.subscribe('admin_support_alerts');
-    if ((widget.user?.email ?? '').isNotEmpty) {
-      // ignore: discarded_futures
-      PushNotificationService.subscribe(
-          'staff_${widget.user!.email.trim().toLowerCase()}');
-    }
+    _syncPushSubscriptions();
+    HubPushRouter.pendingTab.addListener(_handlePendingPushTab);
     _initRecentTabs();
     _restorePersistedState();
     _networkReconnectSub =
@@ -118,6 +115,7 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _handlePendingPushTab();
       if (mounted && (widget.user?.uid ?? '').isNotEmpty) {
         MandatoryLegalAcceptanceDialog.checkAndShow(
           context,
@@ -128,8 +126,42 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
     });
   }
 
+  Future<void> _syncPushSubscriptions() async {
+    bool supportEnabled = true;
+    bool reviewEnabled = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      supportEnabled = prefs.getBool(HubPushRouter.prefSupportAlerts) ?? true;
+      reviewEnabled = prefs.getBool(HubPushRouter.prefReviewAlerts) ?? true;
+    } catch (_) {}
+
+    if (supportEnabled) {
+      // ignore: discarded_futures
+      PushNotificationService.subscribe(HubPushRouter.topicSupportAlerts);
+    }
+    if (reviewEnabled) {
+      // ignore: discarded_futures
+      PushNotificationService.subscribe(HubPushRouter.topicReviewAlerts);
+    }
+    if ((widget.user?.email ?? '').isNotEmpty) {
+      // ignore: discarded_futures
+      PushNotificationService.subscribe(
+          'staff_${widget.user!.email.trim().toLowerCase()}');
+    }
+  }
+
+  void _handlePendingPushTab() {
+    final target = HubPushRouter.pendingTab.value;
+    if (target == null || !mounted) return;
+    HubPushRouter.pendingTab.value = null;
+    if (_allTabs.contains(target)) {
+      _onTabSelected(target);
+    }
+  }
+
   @override
   void dispose() {
+    HubPushRouter.pendingTab.removeListener(_handlePendingPushTab);
     for (final notifier in _moduleNotifiers.values) {
       notifier.dispose();
     }

@@ -65,6 +65,7 @@ export 'widgets/sese_app_bar.dart';
 export 'widgets/sese_country_dropdown.dart';
 export 'widgets/sese_logo.dart';
 export 'widgets/sese_phone_input_field.dart';
+export 'widgets/locked_api_key_field.dart';
 export 'widgets/sese_splash_screen.dart';
 export 'widgets/sese_state_dropdown.dart';
 export 'widgets/settings_info_dialog.dart';

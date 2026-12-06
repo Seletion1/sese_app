@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:sese_core/sese_core.dart';
 
 /// Super-Admin ONLY screen for:
 /// 1. Reviewing, approving (automated Paystack payout), or rejecting (atomic refund)
@@ -32,8 +33,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
   );
 
   // Locked Payment Secret Vault
-  final _secretKeyCtrl = TextEditingController();
-  bool _obscureSecret = true;
+  final _secretKeyLock = LockedApiKeyController();
   bool _secretConfigured = false;
   bool _savingSecret = false;
   bool _savingSettings = false;
@@ -52,7 +52,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
     _maxAmountCtrl.dispose();
     _cooldownHoursCtrl.dispose();
     _noticeCtrl.dispose();
-    _secretKeyCtrl.dispose();
+    _secretKeyLock.dispose();
     super.dispose();
   }
 
@@ -86,7 +86,14 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
           .httpsCallable('getPaymentSecretStatus')
           .call<Map<String, dynamic>>({});
       if (mounted) {
-        setState(() => _secretConfigured = status.data['configured'] == true);
+        final cfg = status.data['configured'] == true;
+        final preview =
+            (status.data['maskedPreview']?.toString() ?? '').trim();
+        _secretKeyLock.seedSaved(
+          rawOrMasked: preview,
+          configured: cfg,
+        );
+        setState(() => _secretConfigured = cfg);
       }
     } catch (e) {
       debugPrint('ReferralPayoutsScreen._loadSettings error: $e');
@@ -144,11 +151,11 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
   }
 
   Future<void> _saveSecretKey() async {
-    final key = _secretKeyCtrl.text.trim();
+    final key = (_secretKeyLock.pendingNewKey ?? '').trim();
     if (key.length < 12) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Enter a valid Paystack/OPay transfer secret key.'),
+          content: Text('Enter a valid new Paystack/OPay transfer secret key.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -163,7 +170,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
         'provider': 'paystack',
       });
       if (!mounted) return;
-      _secretKeyCtrl.clear();
+      _secretKeyLock.markSaved(key);
       setState(() => _secretConfigured = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -533,25 +540,16 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
                       fontSize: 11.5, color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: _secretKeyCtrl,
-                  obscureText: _obscureSecret,
-                  decoration: InputDecoration(
-                    labelText: 'Paystack / OPay Transfer Secret Key',
-                    hintText: 'sk_live_••••••••••••••••',
-                    filled: true,
-                    fillColor: scheme.surfaceContainerHighest,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscureSecret
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined),
-                      onPressed: () =>
-                          setState(() => _obscureSecret = !_obscureSecret),
-                    ),
+                LockedApiKeyField(
+                  key: const Key('referral_payout_secret_key_field'),
+                  lockController: _secretKeyLock,
+                  labelText: 'Paystack / OPay Transfer Secret Key',
+                  hintText: 'sk_live_...',
+                  filled: true,
+                  fillColor: scheme.surfaceContainerHighest,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 const SizedBox(height: 10),

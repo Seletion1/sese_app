@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
@@ -53,8 +52,15 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   late final TextEditingController _sequentialId;
 
   // ── State ────────────────────────────────────────────────────────────────
+  static const int _photoCooldownDays = 180;
+
   String _kycStatus = '';
   String _photoUrl = '';
+  String _pendingPhotoUrl = '';
+  bool _isPendingPhotoReview = false;
+  String _photoVerificationStatus = '';
+  String _photoRejectionReason = '';
+  DateTime? _lastPhotoApprovedAt;
   String _rejectionReason = '';
   String _complianceNote = '';
   bool _uploadingPhoto = false;
@@ -72,7 +78,29 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   bool get _isVerified => CustomerVerification.isVerified(_kycStatus);
   bool get _isRejected => _kycStatus.trim().toLowerCase() == 'rejected';
   bool get _locksActive => _isVerified;
-  bool get _canEditPhoto => !_isVerified || _photoUrl.trim().isEmpty;
+  bool get _isPhotoCooldownActive {
+    final approvedAt = _lastPhotoApprovedAt;
+    if (approvedAt == null) return false;
+    return DateTime.now().difference(approvedAt).inDays < _photoCooldownDays;
+  }
+
+  int get _photoCooldownDaysRemaining {
+    final approvedAt = _lastPhotoApprovedAt;
+    if (approvedAt == null) return 0;
+    final nextDate = approvedAt.add(const Duration(days: _photoCooldownDays));
+    final rem = nextDate.difference(DateTime.now()).inDays;
+    return rem > 0 ? rem : 0;
+  }
+
+  DateTime? get _nextPhotoUpdateAvailableDate =>
+      _lastPhotoApprovedAt?.add(const Duration(days: _photoCooldownDays));
+
+  static DateTime? _parseTimestampSafe(dynamic v) {
+    if (v is Timestamp) return v.toDate();
+    if (v is DateTime) return v;
+    if (v is String) return DateTime.tryParse(v);
+    return null;
+  }
   bool get _isFirstLocked => _locksActive && _initialSavedFirstName.isNotEmpty;
   bool get _isMiddleLocked => _locksActive && _initialSavedMiddleName.isNotEmpty;
   bool get _isLastLocked => _locksActive && _initialSavedLastName.isNotEmpty;
@@ -263,6 +291,23 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       _photoUrl = resolvedPhoto;
     }
 
+    _pendingPhotoUrl = (data['pendingPhotoUrl'] ?? '').toString().trim();
+    _photoVerificationStatus =
+        (data['photoVerificationStatus'] ?? '').toString().trim().toLowerCase();
+    _isPendingPhotoReview = data['isPendingPhotoReview'] == true ||
+        _photoVerificationStatus == 'pending_review' ||
+        _pendingPhotoUrl.isNotEmpty;
+    _photoRejectionReason =
+        (data['photoRejectionReason'] ?? '').toString().trim();
+    _lastPhotoApprovedAt = _parseTimestampSafe(data['lastPhotoApprovedAt']) ??
+        (_photoUrl.isNotEmpty && _isVerified
+            ? _parseTimestampSafe(
+                data['verificationReviewedAt'] ??
+                    data['profileApprovedAt'] ??
+                    data['reviewedAt'],
+              )
+            : null);
+
     if (!_hasInitialDataLoaded || !_isDirty) {
       _suppressDirty = true;
       try {
@@ -364,7 +409,83 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   }
 
   Future<void> _uploadCustomerPhoto() async {
-    if (_uploadingPhoto || !_canEditPhoto) return;
+    if (_uploadingPhoto) return;
+
+    if (_isPendingPhotoReview) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your profile photo update is currently pending Hub approval.',
+          ),
+          backgroundColor: Colors.amber,
+        ),
+      );
+      return;
+    }
+
+    if (_isPhotoCooldownActive) {
+      final remainingDays = _photoCooldownDaysRemaining;
+      final nextDate = _nextPhotoUpdateAvailableDate;
+      final dateStr = nextDate != null
+          ? '${nextDate.year}-${nextDate.month.toString().padLeft(2, '0')}-${nextDate.day.toString().padLeft(2, '0')}'
+          : '';
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.lock_clock, color: Colors.amber),
+              SizedBox(width: 8),
+              Text('6-Month Photo Limit'),
+            ],
+          ),
+          content: Text(
+            'Profile photos can only be changed once every 6 months after Hub approval.\n\n'
+            'Next photo update available${dateStr.isNotEmpty ? ' on $dateStr' : ''} '
+            '(in $remainingDays day${remainingDays == 1 ? '' : 's'}).',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.camera_alt_outlined,
+                color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(_photoUrl.isEmpty
+                ? 'Add Profile Photo'
+                : 'Change Profile Photo'),
+          ],
+        ),
+        content: const Text(
+          'Your new profile photo must be approved by SeseHub before it goes live.\n\n'
+          'Once approved, you will not be able to change your profile picture again for 6 months (180 days).\n\n'
+          'Do you want to proceed?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
 
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
@@ -424,25 +545,34 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           )
           .call<Map<String, dynamic>>({
         'photoUrl': url,
-        'kycData': {'selfieUrl': url},
       });
 
-      try {
-        await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
-      } catch (_) {}
-      try {
-        await PublicProfileAvatarService.instance.syncOwnPublicProfile(
-          uid: widget.user.uid,
-          photoUrl: url,
-        );
-      } catch (_) {}
-
       if (!mounted) return;
-      setState(() => _photoUrl = url);
+      setState(() {
+        _pendingPhotoUrl = url;
+        _isPendingPhotoReview = true;
+        _photoVerificationStatus = 'pending_review';
+        _photoRejectionReason = '';
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Profile photo updated!'),
+          content: Text(
+            'Profile photo submitted for SeseHub approval! It will go live once reviewed.',
+          ),
           backgroundColor: Colors.green,
+        ),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      debugPrint('ProfileDetailsScreen._uploadCustomerPhoto callable error: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.message?.isNotEmpty == true
+                ? e.message!
+                : 'Could not submit profile photo (${e.code}).',
+          ),
+          backgroundColor: Colors.red,
         ),
       );
     } catch (e) {
@@ -533,7 +663,6 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         if (address.isNotEmpty || !_locksActive) 'residentialAddress': address,
         if (orgName.isNotEmpty || !_locksActive) 'orgName': orgName,
         if (sendNin) 'nationalIdentificationNumber': ninDigits,
-        if (_photoUrl.isNotEmpty) 'selfieUrl': _photoUrl,
       };
 
       final payload = <String, dynamic>{
@@ -548,7 +677,6 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         if (standardizedDob.isNotEmpty) 'dateOfBirth': standardizedDob,
         'orgName': orgName,
         if (sendNin) 'nationalIdentificationNumber': ninDigits,
-        if (_photoUrl.isNotEmpty && _canEditPhoto) 'photoUrl': _photoUrl,
         if (resubmit) 'resubmit': true,
         'kycData': kycUpdates,
       };
@@ -904,9 +1032,68 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    if (_canEditPhoto)
+                    if (_isPendingPhotoReview)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.hourglass_top_rounded,
+                                size: 15, color: Colors.amber.shade900),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Photo Pending Hub Approval',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.amber.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_isPhotoCooldownActive)
+                      InkWell(
+                        onTap: _uploadCustomerPhoto,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.lock_clock,
+                                  size: 15, color: cs.onSurfaceVariant),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Photo locked ($_photoCooldownDaysRemaining d left of 6-mo limit)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
                       OutlinedButton.icon(
-                        onPressed: _uploadingPhoto ? null : _uploadCustomerPhoto,
+                        onPressed:
+                            _uploadingPhoto ? null : _uploadCustomerPhoto,
                         icon: const Icon(Icons.camera_alt_outlined, size: 16),
                         label: Text(
                           _photoUrl.isEmpty
@@ -916,15 +1103,19 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
                         style: OutlinedButton.styleFrom(
                           visualDensity: VisualDensity.compact,
                         ),
-                      )
-                    else
+                      ),
+                    if (_photoVerificationStatus == 'rejected' &&
+                        _photoRejectionReason.isNotEmpty) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        'Verified profile photo synced',
+                        'Photo rejected: $_photoRejectionReason',
                         style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
+                          fontSize: 11,
+                          color: cs.error,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),

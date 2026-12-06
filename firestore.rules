@@ -646,11 +646,18 @@ service cloud.firestore {
                request.time >= resource.data.profileApprovedAt + duration.value(180, 'd'));
 
         let isPhotoUpdateAllowed =
-          !isVerifiedDriver ||
-          (!affected.hasAny(['photoUrl', 'photoURL', 'lastPhotoApprovedAt']) &&
-           (!affected.hasAny(['pendingPhotoUrl', 'isPendingPhotoReview', 'photoVerificationStatus', 'photoResubmittedAt']) ||
-            (resource.data.get('isPendingPhotoReview', false) == false &&
-             isPhotoCooldownSatisfied)));
+          !affected.hasAny(['lastPhotoApprovedAt']) &&
+          ((!isVerifiedDriver && !hasLastPhotoTs) ||
+           (!affected.hasAny(['photoUrl', 'photoURL']) &&
+            (!affected.hasAny([
+              'pendingPhotoUrl',
+              'isPendingPhotoReview',
+              'photoVerificationStatus',
+              'photoResubmittedAt',
+              'photoRejectionReason'
+            ]) ||
+             (resource.data.get('isPendingPhotoReview', false) == false &&
+              isPhotoCooldownSatisfied))));
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
@@ -865,7 +872,7 @@ service cloud.firestore {
           !affected.hasAny([
               'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',
               'approved', 'canGoOnline', 'isVerified', 'isVerifiedCustomer', 'isProfileVerified',
-              'reviewedAt', 'reviewedBy',
+              'reviewedAt', 'reviewedBy', 'lastPhotoApprovedAt',
               'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail',
               'ninNumber', 'bvn', 'passportNumber', 'idNumber', 'idType',
               'completedTrips', 'completedTripCount',
@@ -1815,10 +1822,15 @@ service cloud.firestore {
       allow write: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
     }
     // `exchange_rate_secrets`: server-only exchange-rate API credentials.
-    // Never readable by standard or hub users.
+    // Write-only from authorized Hub Super/Admin; never readable by any client.
     match /system_config/exchange_rate_secrets {
-      allow read: if isSuperAdmin() || isOperationsAdmin();
-      allow write: if isSuperAdmin() || isOperationsAdmin();
+      allow read: if false;
+      allow write: if isSuperAdmin() ||
+        isOperationsAdmin() ||
+        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
+        (isHubStaff() &&
+         exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
+         get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
     }
     // `paystack_secrets`: server-only Paystack API credentials.
     // Never readable by mobile client apps.
@@ -1847,12 +1859,12 @@ service cloud.firestore {
         (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings')));
     }
 
-    // ===== SECURE SECRETS (Email / SMTP / Statement Provider Credentials) =====
-    // Strictly restricted to verified Super Admins / Primary Hub Owners and
-    // admins carrying the `manageSystemSettings` custom-claim scope.
-    // Cloud Functions resolve secrets via Firebase Admin SDK (bypasses rules).
-    // Regular customers, drivers, unauthenticated clients, and unprivileged
-    // staff can NEVER read or write any document in this collection.
+    // ===== SECURE SECRETS (Email / SMTP / Statement / Payment Provider Credentials) =====
+    // Write-only from verified Super Admins / Primary Hub Owners and admins
+    // carrying the `manageSystemSettings` custom-claim scope.
+    // Zero client read access (`allow read: if false;`): Cloud Functions resolve
+    // secrets via Firebase Admin SDK (bypasses rules) and expose only masked
+    // first-4/last-4 previews via callables.
     function isAuthorizedSecretAdmin() {
       return isPrimaryHubOwner() ||
         isSuperAdmin() ||
@@ -1864,7 +1876,7 @@ service cloud.firestore {
     }
 
     match /secure_secrets/{secretId} {
-      allow read: if isAuthorizedSecretAdmin();
+      allow read: if false;
       allow create, update: if isAuthorizedSecretAdmin() &&
         secretId.size() > 0 && secretId.size() <= 128 &&
         isValidSecureSecretPayload(request.resource.data);

@@ -1507,13 +1507,31 @@ export async function chargePaystackCardAuthorization(
   }
 }
 
-function maskKeyPreview(value: string): string {
+export function maskKeyPreview(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
-  if (trimmed.length <= 10) {
-    return `${trimmed.slice(0, 3)}••••${trimmed.slice(-2)}`;
+  if (trimmed.includes("•")) {
+    if (trimmed === "••••••••••••") return trimmed;
+    const firstBullet = trimmed.indexOf("•");
+    const lastBullet = trimmed.lastIndexOf("•");
+    const head = trimmed.slice(0, firstBullet);
+    const tail = trimmed.slice(lastBullet + 1);
+    if (head && tail) {
+      return `${head.slice(0, 4)}••••••••${tail.slice(-4)}`;
+    }
+    return "••••••••••••";
   }
-  return `${trimmed.slice(0, 8)}••••${trimmed.slice(-4)}`;
+  if (trimmed.length > 8) {
+    return `${trimmed.slice(0, 4)}••••••••${trimmed.slice(-4)}`;
+  }
+  if (trimmed.length > 4) {
+    return `${trimmed.slice(0, 2)}••••••••${trimmed.slice(-2)}`;
+  }
+  return "••••••••";
+}
+
+function isUnmaskedCredential(v: unknown): v is string {
+  return typeof v === "string" && v.trim().length > 0 && !v.includes("•");
 }
 
 /**
@@ -1526,27 +1544,158 @@ function maskKeyPreview(value: string): string {
 export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
   await assertHubStaffOrAdmin(request.auth);
 
-  const [remoteSnap, paystackSnap, opaySnap, globalSnap] = await Promise.all([
+  const [
+    remoteSnap,
+    paystackSnap,
+    opaySnap,
+    globalSnap,
+    resendSnap,
+    exchangeSnap,
+  ] = await Promise.all([
     db().collection("system_config").doc("remote_keys").get(),
     db().collection("system_config").doc("paystack_secrets").get(),
     db().collection("system_config").doc("opay_secrets").get(),
     db().collection("system_configs").doc("global_default").get(),
+    db().doc("secure_secrets/resend_config").get(),
+    db().collection("system_config").doc("exchange_rate_secrets").get(),
   ]);
 
   const remote = remoteSnap.exists ? remoteSnap.data() ?? {} : {};
   const paystackSecrets = paystackSnap.exists ? paystackSnap.data() ?? {} : {};
   const opaySecrets = opaySnap.exists ? opaySnap.data() ?? {} : {};
   const globalCfg = globalSnap.exists ? globalSnap.data() ?? {} : {};
+  const resendSecrets = resendSnap.exists ? resendSnap.data() ?? {} : {};
+  const exchangeSecrets = exchangeSnap.exists ? exchangeSnap.data() ?? {} : {};
+
+  // Auto-migrate any legacy cleartext keys sitting in /system_config/remote_keys
+  // into their locked write-only vaults and scrub cleartext fields from remote_keys.
+  const remoteScrub: Record<string, unknown> = {};
+  const migrationWrites: Promise<unknown>[] = [];
+
+  const legacyPaystackPub = isUnmaskedCredential(remote.paystackPublicKey)
+    ? remote.paystackPublicKey.trim()
+    : isUnmaskedCredential(remote.paystack_public_key)
+      ? remote.paystack_public_key.trim()
+      : "";
+  if (legacyPaystackPub) {
+    if (!isUnmaskedCredential(paystackSecrets.publicKey)) {
+      migrationWrites.push(
+        db().collection("system_config").doc("paystack_secrets").set(
+          {
+            publicKey: legacyPaystackPub,
+            publicMasked: maskKeyPreview(legacyPaystackPub),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        )
+      );
+    }
+    remoteScrub.paystackPublicKey = admin.firestore.FieldValue.delete();
+    remoteScrub.paystack_public_key = admin.firestore.FieldValue.delete();
+    remoteScrub.paystackPublicKeyMasked = maskKeyPreview(legacyPaystackPub);
+  }
+
+  const legacyOpayPub = isUnmaskedCredential(remote.opayPublicKey)
+    ? remote.opayPublicKey.trim()
+    : isUnmaskedCredential(remote.opay_public_key)
+      ? remote.opay_public_key.trim()
+      : "";
+  if (legacyOpayPub) {
+    if (!isUnmaskedCredential(opaySecrets.publicKey)) {
+      migrationWrites.push(
+        db().collection("system_config").doc("opay_secrets").set(
+          {
+            publicKey: legacyOpayPub,
+            publicMasked: maskKeyPreview(legacyOpayPub),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        )
+      );
+    }
+    remoteScrub.opayPublicKey = admin.firestore.FieldValue.delete();
+    remoteScrub.opay_public_key = admin.firestore.FieldValue.delete();
+    remoteScrub.opayPublicKeyMasked = maskKeyPreview(legacyOpayPub);
+  }
+
+  const legacyResend = isUnmaskedCredential(remote.resendApiKey)
+    ? remote.resendApiKey.trim()
+    : isUnmaskedCredential(remote.resend_api_key)
+      ? remote.resend_api_key.trim()
+      : isUnmaskedCredential(remote.resendKey)
+        ? remote.resendKey.trim()
+        : "";
+  if (legacyResend) {
+    if (!isUnmaskedCredential(resendSecrets.resendApiKey)) {
+      migrationWrites.push(
+        db().doc("secure_secrets/resend_config").set(
+          {
+            resendApiKey: legacyResend,
+            resendApiKeyMasked: maskKeyPreview(legacyResend),
+            configured: true,
+            migratedFromRemoteKeysAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        )
+      );
+    }
+    remoteScrub.resendApiKey = admin.firestore.FieldValue.delete();
+    remoteScrub.resend_api_key = admin.firestore.FieldValue.delete();
+    remoteScrub.resendKey = admin.firestore.FieldValue.delete();
+    remoteScrub.resendApiKeyConfigured = true;
+    remoteScrub.resendApiKeyMasked = maskKeyPreview(legacyResend);
+  }
+
+  const legacyExchange = isUnmaskedCredential(remote.exchangeRateApiKey)
+    ? remote.exchangeRateApiKey.trim()
+    : isUnmaskedCredential(remote.exchange_rate_api_key)
+      ? remote.exchange_rate_api_key.trim()
+      : "";
+  if (legacyExchange) {
+    if (!isUnmaskedCredential(exchangeSecrets.apiKey)) {
+      migrationWrites.push(
+        db().collection("system_config").doc("exchange_rate_secrets").set(
+          {
+            apiKey: legacyExchange,
+            exchangeRateApiKey: legacyExchange,
+            apiKeyMasked: maskKeyPreview(legacyExchange),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        )
+      );
+    }
+    remoteScrub.exchangeRateApiKey = admin.firestore.FieldValue.delete();
+    remoteScrub.exchange_rate_api_key = admin.firestore.FieldValue.delete();
+    remoteScrub.exchangeRateApiKeyConfigured = true;
+    remoteScrub.exchangeRateApiKeyMasked = maskKeyPreview(legacyExchange);
+  }
+
+  if (Object.keys(remoteScrub).length > 0) {
+    migrationWrites.push(
+      db()
+        .collection("system_config")
+        .doc("remote_keys")
+        .set(remoteScrub, { merge: true })
+    );
+  }
+  if (migrationWrites.length > 0) {
+    await Promise.allSettled(migrationWrites);
+  }
 
   const paystackPublicKey = String(
-    remote.paystackPublicKey ??
-      paystackSecrets.publicKey ??
-      globalCfg.paystackPublicKey ??
-      process.env.PAYSTACK_PUBLIC_KEY ??
-      ""
+    (isUnmaskedCredential(paystackSecrets.publicKey)
+      ? paystackSecrets.publicKey
+      : legacyPaystackPub ||
+        (isUnmaskedCredential(globalCfg.paystackPublicKey)
+          ? globalCfg.paystackPublicKey
+          : process.env.PAYSTACK_PUBLIC_KEY)) ?? ""
   ).trim();
 
-  const firestorePaystackSecret = String(paystackSecrets.secretKey ?? "").trim();
+  const firestorePaystackSecret = isUnmaskedCredential(paystackSecrets.secretKey)
+    ? paystackSecrets.secretKey.trim()
+    : "";
   const envPaystackSecret = String(
     process.env.PAYSTACK_API_KEY ?? process.env.PAYSTACK_SECRET_KEY ?? ""
   ).trim();
@@ -1566,12 +1715,17 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
   }
 
   const firestoreOpaySecret = String(
-    opaySecrets.secretKey ??
-      opaySecrets.secret_key ??
-      opaySecrets.opaySecretKey ??
-      remote.opaySecretKey ??
-      globalCfg.opaySecretKey ??
-      ""
+    (isUnmaskedCredential(opaySecrets.secretKey)
+      ? opaySecrets.secretKey
+      : isUnmaskedCredential(opaySecrets.secret_key)
+        ? opaySecrets.secret_key
+        : isUnmaskedCredential(opaySecrets.opaySecretKey)
+          ? opaySecrets.opaySecretKey
+          : isUnmaskedCredential(remote.opaySecretKey)
+            ? remote.opaySecretKey
+            : isUnmaskedCredential(globalCfg.opaySecretKey)
+              ? globalCfg.opaySecretKey
+              : "")
   ).trim();
   const envOpaySecret = String(
     process.env.OPAY_SECRET_KEY ?? process.env.OPAY_PRV_KEY ?? ""
@@ -1579,14 +1733,16 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
   const effectiveOpaySecret = firestoreOpaySecret || envOpaySecret;
 
   const opayPublicKey = String(
-    opaySecrets.publicKey ??
-      opaySecrets.public_key ??
-      opaySecrets.opayPublicKey ??
-      remote.opayPublicKey ??
-      globalCfg.opayPublicKey ??
-      process.env.OPAY_PUBLIC_KEY ??
-      process.env.OPAY_PUB_KEY ??
-      ""
+    (isUnmaskedCredential(opaySecrets.publicKey)
+      ? opaySecrets.publicKey
+      : isUnmaskedCredential(opaySecrets.public_key)
+        ? opaySecrets.public_key
+        : isUnmaskedCredential(opaySecrets.opayPublicKey)
+          ? opaySecrets.opayPublicKey
+          : legacyOpayPub ||
+            (isUnmaskedCredential(globalCfg.opayPublicKey)
+              ? globalCfg.opayPublicKey
+              : process.env.OPAY_PUBLIC_KEY ?? process.env.OPAY_PUB_KEY)) ?? ""
   ).trim();
 
   const opayMerchantId = String(
@@ -1614,18 +1770,35 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
     opayExplicitBase ||
     (opaySandboxMode ? DEFAULT_OPAY_SANDBOX_BASE : DEFAULT_OPAY_LIVE_BASE);
 
+  const effectiveResendKey = String(
+    (isUnmaskedCredential(resendSecrets.resendApiKey)
+      ? resendSecrets.resendApiKey
+      : isUnmaskedCredential(resendSecrets.apiKey)
+        ? resendSecrets.apiKey
+        : legacyResend || process.env.RESEND_API_KEY) ?? ""
+  ).trim();
+
+  const effectiveExchangeKey = String(
+    (isUnmaskedCredential(exchangeSecrets.apiKey)
+      ? exchangeSecrets.apiKey
+      : isUnmaskedCredential(exchangeSecrets.exchangeRateApiKey)
+        ? exchangeSecrets.exchangeRateApiKey
+        : legacyExchange || process.env.EXCHANGE_RATE_API_KEY) ?? ""
+  ).trim();
+
+  // STRICT SECURITY: Never return raw public/secret API keys to any Hub client;
+  // expose strictly First-4 / Last-4 masked previews (`abcd••••••••wxyz`).
   return {
     enablePaystack: remote.enablePaystack !== false,
     enableOpay: remote.enableOpay !== false,
-    paystackPublicKey,
     paystackPublicKeyConfigured: paystackPublicKey.length > 0,
+    paystackPublicKeyPreview: maskKeyPreview(paystackPublicKey),
     paystackSecretConfigured: effectivePaystackSecret.length > 0,
     paystackSecretSource,
     paystackSecretPreview: maskKeyPreview(effectivePaystackSecret),
     paystackMode,
     opayMerchantId,
     opayMerchantIdConfigured: opayMerchantId.length > 0,
-    opayPublicKey,
     opayPublicKeyConfigured: opayPublicKey.length > 0,
     opayPublicKeyPreview: maskKeyPreview(opayPublicKey),
     opaySecretConfigured: effectiveOpaySecret.length > 0,
@@ -1638,5 +1811,9 @@ export const getPaymentGatewayConfigStatus = hubAdminOnCall(async (request) => {
     opaySandboxMode,
     opayMode: opaySandboxMode ? "sandbox" : "live",
     opayBaseUrl,
+    resendApiKeyConfigured: effectiveResendKey.length > 0,
+    resendApiKeyPreview: maskKeyPreview(effectiveResendKey),
+    exchangeRateApiKeyConfigured: effectiveExchangeKey.length > 0,
+    exchangeRateApiKeyPreview: maskKeyPreview(effectiveExchangeKey),
   };
 });

@@ -164,20 +164,59 @@ class HubPendingCountsService {
     }
   }
 
-  /// Stream of pending customer KYC approval counts.
+  /// Stream of pending customer KYC & profile-photo approval counts (deduplicated).
   Stream<int> get pendingCustomerKycCountStream {
     final db = _db;
     if (db == null) return Stream.value(0);
     try {
-      return db
+      final kycStream = db
           .collection('users')
           .where(CustomerVerification.fieldStatus, whereIn: [
             CustomerVerification.pendingReview,
             CustomerVerification.pending,
           ])
-          .snapshots()
-          .map((snap) => snap.docs.length)
-          .handleError((_) => 0);
+          .snapshots();
+      final photoStream = db
+          .collection('users')
+          .where('isPendingPhotoReview', isEqualTo: true)
+          .snapshots();
+
+      late StreamController<int> controller;
+      Set<String> kycIds = {};
+      Set<String> photoIds = {};
+      StreamSubscription? sub1;
+      StreamSubscription? sub2;
+
+      void emit() {
+        if (!controller.isClosed) {
+          controller.add({...kycIds, ...photoIds}.length);
+        }
+      }
+
+      controller = StreamController<int>.broadcast(
+        onListen: () {
+          sub1 = kycStream.listen(
+            (snap) {
+              kycIds = snap.docs.map((d) => d.id).toSet();
+              emit();
+            },
+            onError: (_) {},
+          );
+          sub2 = photoStream.listen(
+            (snap) {
+              photoIds = snap.docs.map((d) => d.id).toSet();
+              emit();
+            },
+            onError: (_) {},
+          );
+        },
+        onCancel: () {
+          sub1?.cancel();
+          sub2?.cancel();
+        },
+      );
+
+      return controller.stream;
     } catch (_) {
       return Stream.value(0);
     }
