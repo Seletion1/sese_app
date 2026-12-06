@@ -156,8 +156,13 @@ class DriverProfile {
       email: (map['email'] ?? '').toString(),
       phoneNumber:
           (map['phoneNumber'] ?? map['phone'] ?? '').toString(),
-      photoUrl:
-          (map['photoUrl'] ?? map['photoURL'] ?? '').toString(),
+      photoUrl: (map['photoUrl'] ??
+              map['photoURL'] ??
+              map['selfieUrl'] ??
+              map['profileImageUrl'] ??
+              map['avatarUrl'] ??
+              '')
+          .toString(),
       homeAddress:
           (map['residentialAddress'] ?? map['homeAddress'] ?? map['address'] ?? '')
               .toString(),

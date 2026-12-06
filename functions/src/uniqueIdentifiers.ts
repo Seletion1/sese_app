@@ -28,8 +28,9 @@
 import * as crypto from "crypto";
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
-import { requireAccountActive, guardedOnCall } from "./accountGuard";
+import { requireAccountActive, guardedOnCall, hubAdminOnCall } from "./accountGuard";
 import { assertHubStaffOrAdmin } from "./verification";
+import { writeOperationalAuditLog } from "./auditLogs";
 
 const db = () => admin.firestore();
 
@@ -670,6 +671,8 @@ export interface UpdateProfileData {
   gender?: string;
   occupation?: string;
   orgName?: string;
+  photoUrl?: string;
+  resubmit?: boolean;
   kycData?: Record<string, any>;
 }
 
@@ -695,6 +698,7 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       tx.get(driverRef),
     ]);
     const current = userSnap.exists ? (userSnap.data() ?? {}) : {};
+    const driverData = driverSnap.exists ? (driverSnap.data() ?? {}) : {};
 
     const isVerifiedAccount =
       current.isVerifiedCustomer === true ||
@@ -702,12 +706,22 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       current.customerVerificationStatus === "verified" ||
       current.verificationStatus === "approved";
 
+    const existingNinVal = String(
+      current.nationalIdentificationNumber ?? current.ninNumber ?? ""
+    ).trim();
+    const existingBvnVal = String(current.bvn ?? "").trim();
+    const existingPassportVal = String(current.passportNumber ?? "").trim();
+    const existingIdNumVal = String(
+      current.idNumber ?? current.kycData?.idNumber ?? ""
+    ).trim();
+
+    const incomingNinInput = data.nationalIdentificationNumber ?? data.ninNumber;
     const modifyingLockedIdentity =
-      data.ninNumber !== undefined ||
-      data.bvn !== undefined ||
-      data.passportNumber !== undefined ||
-      data.idNumber !== undefined ||
-      data.idType !== undefined;
+      (incomingNinInput !== undefined && existingNinVal.length > 0) ||
+      (data.bvn !== undefined && existingBvnVal.length > 0) ||
+      (data.passportNumber !== undefined && existingPassportVal.length > 0) ||
+      ((data.idNumber !== undefined || data.idType !== undefined) &&
+        existingIdNumVal.length > 0);
 
     if (isVerifiedAccount && modifyingLockedIdentity) {
       throw new HttpsError(
@@ -742,7 +756,10 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       );
     }
 
-    const targetNin = data.ninNumber !== undefined ? normalizeIdentifier("nin", data.ninNumber) : (current.ninNumber ?? "");
+    const targetNin =
+      incomingNinInput !== undefined
+        ? normalizeIdentifier("nin", incomingNinInput)
+        : existingNinVal;
     const targetBvn = data.bvn !== undefined ? normalizeIdentifier("bvn", data.bvn) : (current.bvn ?? "");
     const targetPassport = data.passportNumber !== undefined ? normalizeIdentifier("passport", data.passportNumber) : (current.passportNumber ?? "");
 
@@ -757,7 +774,7 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     if (current.email) oldIdentifiers.push({ type: "email", value: current.email });
 
     if (targetNin) newIdentifiers.push({ type: "nin", value: targetNin });
-    if (current.ninNumber) oldIdentifiers.push({ type: "nin", value: current.ninNumber });
+    if (existingNinVal) oldIdentifiers.push({ type: "nin", value: existingNinVal });
 
     if (targetBvn) newIdentifiers.push({ type: "bvn", value: targetBvn });
     if (current.bvn) oldIdentifiers.push({ type: "bvn", value: current.bvn });
@@ -841,6 +858,34 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
     if (data.gender !== undefined) updates.gender = data.gender;
     if (data.occupation !== undefined) updates.occupation = data.occupation;
     if (data.orgName !== undefined) updates.orgName = data.orgName;
+    const incomingPhotoUrl =
+      data.photoUrl !== undefined ? String(data.photoUrl).trim() : undefined;
+    const existingUserPhoto = String(
+      current.photoUrl ?? current.photoURL ?? ""
+    ).trim();
+    if (
+      incomingPhotoUrl &&
+      (!isVerifiedAccount || existingUserPhoto.length === 0)
+    ) {
+      updates.photoUrl = incomingPhotoUrl;
+    }
+
+    const canResubmit =
+      data.resubmit === true &&
+      (current.verificationStatus === "rejected" ||
+        current.customerVerificationStatus === "rejected" ||
+        !isVerifiedAccount);
+    if (canResubmit) {
+      updates.verificationStatus = "pending_review";
+      updates.customerVerificationStatus = "pending_review";
+      updates.isPendingReview = true;
+      updates.isProfileVerified = false;
+      updates.isVerifiedCustomer = false;
+      updates.rejectionReason = "";
+      updates.kycRejectionReason = "";
+      updates.kycSubmittedAt = now;
+      updates.submittedAt = now;
+    }
     if (data.kycData && typeof data.kycData === "object") {
       // Merge with existing kycData so updating DOB/address/orgName never
       // clobbers verified KYC document URLs or ID metadata.
@@ -880,9 +925,31 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       if (data.dateOfBirth !== undefined && String(data.dateOfBirth).trim()) {
         driverUpdates.dateOfBirth = String(data.dateOfBirth).trim();
       }
+      if (rawNin !== undefined && String(rawNin).trim()) {
+        driverUpdates.nationalIdentificationNumber = normalizeIdentifier("nin", rawNin);
+      }
+      const existingDriverPhoto = String(
+        driverData.photoUrl ?? driverData.photoURL ?? ""
+      ).trim();
+      const isDriverVerified =
+        driverData.isProfileVerified === true ||
+        driverData.verificationStatus === "approved";
+      if (
+        incomingPhotoUrl &&
+        (!isDriverVerified || existingDriverPhoto.length === 0)
+      ) {
+        driverUpdates.photoUrl = incomingPhotoUrl;
+      }
       tx.set(driverRef, driverUpdates, { merge: true });
     }
   });
+
+  if (data.photoUrl && String(data.photoUrl).trim()) {
+    await admin
+      .auth()
+      .updateUser(uid, { photoURL: String(data.photoUrl).trim() })
+      .catch(() => {});
+  }
 
   return {
     success: true,
@@ -1434,9 +1501,13 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
     ];
 
     const driverRef = db().collection("drivers").doc(driverId);
+    const userRef = db().collection("users").doc(driverId);
 
     await db().runTransaction(async (tx) => {
-      const driverSnap = await tx.get(driverRef);
+      const [driverSnap, userSnap] = await Promise.all([
+        tx.get(driverRef),
+        tx.get(userRef),
+      ]);
       const old = driverSnap.exists ? driverSnap.data() ?? {} : {};
       const oldIdentifiers: IdentifierEntry[] = [];
       const oldPhone = String(old.phoneNumber ?? old.phone ?? "").trim();
@@ -1524,6 +1595,27 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
         },
         { merge: true }
       );
+
+      if (data.selfieUrl && String(data.selfieUrl).trim() && userSnap.exists) {
+        const userData = userSnap.data() ?? {};
+        const userIsVerified =
+          userData.isVerifiedCustomer === true ||
+          userData.isProfileVerified === true ||
+          userData.customerVerificationStatus === "verified";
+        const existingUserPhoto = String(
+          userData.photoUrl ?? userData.photoURL ?? ""
+        ).trim();
+        if (!userIsVerified || existingUserPhoto.length === 0) {
+          tx.set(
+            userRef,
+            {
+              photoUrl: String(data.selfieUrl).trim(),
+              updatedAt: nowServerTs,
+            },
+            { merge: true }
+          );
+        }
+      }
     });
 
     return { success: true };
@@ -1574,9 +1666,13 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
     }
 
     const userRef = db().collection("users").doc(userId);
+    const driverRef = db().collection("drivers").doc(userId);
 
     await db().runTransaction(async (tx) => {
-      const userSnap = await tx.get(userRef);
+      const [userSnap, driverSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(driverRef),
+      ]);
       const old = userSnap.exists ? userSnap.data() ?? {} : {};
       const oldKyc = (old.kycData && typeof old.kycData === "object"
         ? old.kycData
@@ -1666,6 +1762,26 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
       }
 
       tx.set(userRef, updates, { merge: true });
+
+      if (data.selfieUrl && String(data.selfieUrl).trim() && driverSnap.exists) {
+        const driverData = driverSnap.data() ?? {};
+        const driverIsVerified =
+          driverData.isProfileVerified === true ||
+          driverData.verificationStatus === "approved";
+        const existingDriverPhoto = String(
+          driverData.photoUrl ?? driverData.photoURL ?? ""
+        ).trim();
+        if (!driverIsVerified || existingDriverPhoto.length === 0) {
+          tx.set(
+            driverRef,
+            {
+              photoUrl: String(data.selfieUrl).trim(),
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      }
     });
 
     return { success: true };
@@ -1845,5 +1961,174 @@ export const resolveUnifiedAccount = guardedOnCall<{
       uid: canonicalUid,
       role: canonicalData.role ?? (foundCol === "drivers" ? "driver" : "customer"),
     }),
+  };
+});
+
+// ── 9. Callable: hubFlagOrRevokeVerification ────────────────────────────────
+
+export interface HubFlagOrRevokeVerificationData {
+  targetCollection: "users" | "drivers";
+  targetUid: string;
+  action: "note" | "revoke_rejected" | "revoke_pending";
+  reason?: string;
+  note?: string;
+  notifyUser?: boolean;
+}
+
+/**
+ * Callable: hubFlagOrRevokeVerification
+ * Allows authorized SeseHub admins/staff to inspect/log a compliance note or
+ * revert/revoke verification status on a customer (`users`) or driver (`drivers`)
+ * account so the user is notified and prompted to fix & resubmit.
+ */
+export const hubFlagOrRevokeVerification = hubAdminOnCall<
+  HubFlagOrRevokeVerificationData
+>(async (request) => {
+  await assertHubStaffOrAdmin(request.auth);
+
+  const actorUid = request.auth?.uid ?? "";
+  const actorEmail = String(request.auth?.token.email ?? "").trim();
+  const data = request.data ?? ({} as HubFlagOrRevokeVerificationData);
+
+  const targetCollection = String(data.targetCollection ?? "").trim();
+  if (targetCollection !== "users" && targetCollection !== "drivers") {
+    throw new HttpsError(
+      "invalid-argument",
+      "targetCollection must be 'users' or 'drivers'."
+    );
+  }
+
+  const targetUid = String(data.targetUid ?? "").trim();
+  if (!targetUid) {
+    throw new HttpsError("invalid-argument", "targetUid is required.");
+  }
+
+  const action = String(data.action ?? "").trim() as
+    | "note"
+    | "revoke_rejected"
+    | "revoke_pending";
+  if (
+    action !== "note" &&
+    action !== "revoke_rejected" &&
+    action !== "revoke_pending"
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "action must be 'note', 'revoke_rejected', or 'revoke_pending'."
+    );
+  }
+
+  const cleanedReason = String(data.reason ?? "").trim();
+  const cleanedNote = String(data.note ?? cleanedReason).trim();
+
+  if (action !== "note" && !cleanedReason) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A clear reason is required when revoking or reverting verification."
+    );
+  }
+  if (action === "note" && !cleanedNote) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A compliance or complaint note cannot be empty."
+    );
+  }
+
+  const targetRef = db().collection(targetCollection).doc(targetUid);
+  const now = admin.firestore.FieldValue.serverTimestamp();
+
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(targetRef);
+    if (!snap.exists) {
+      throw new HttpsError(
+        "not-found",
+        `Account ${targetCollection}/${targetUid} was not found.`
+      );
+    }
+
+    const updates: Record<string, any> = {
+      complianceNote: cleanedNote,
+      complianceUpdatedAt: now,
+      complianceUpdatedBy: actorEmail || actorUid,
+      updatedAt: now,
+    };
+
+    if (action === "revoke_rejected") {
+      updates.verificationStatus = "rejected";
+      updates.isProfileVerified = false;
+      updates.isPendingReview = false;
+      updates.rejectionReason = cleanedReason;
+      updates.revokedAt = now;
+      updates.revokedBy = actorEmail || actorUid;
+
+      if (targetCollection === "users") {
+        updates.customerVerificationStatus = "rejected";
+        updates.isVerifiedCustomer = false;
+        updates.kycRejectionReason = cleanedReason;
+      } else {
+        updates.canGoOnline = false;
+        updates.isActive = false;
+        updates.isOnline = false;
+      }
+    } else if (action === "revoke_pending") {
+      updates.verificationStatus = "pending_review";
+      updates.isProfileVerified = false;
+      updates.isPendingReview = true;
+      updates.rejectionReason = cleanedReason;
+      updates.revokedAt = now;
+      updates.revokedBy = actorEmail || actorUid;
+
+      if (targetCollection === "users") {
+        updates.customerVerificationStatus = "pending_review";
+        updates.isVerifiedCustomer = false;
+        updates.kycRejectionReason = cleanedReason;
+      } else {
+        updates.canGoOnline = false;
+        updates.isActive = false;
+        updates.isOnline = false;
+      }
+    }
+
+    tx.set(targetRef, updates, { merge: true });
+  });
+
+  if (data.notifyUser !== false) {
+    const isRejected = action === "revoke_rejected";
+    const isPending = action === "revoke_pending";
+    const title = isRejected
+      ? "Verification Requires Attention"
+      : isPending
+        ? "Account Under Re-Review"
+        : "Account Compliance Notice";
+    const body = isRejected
+      ? `Your verification was revoked and needs updates: ${cleanedReason}`
+      : isPending
+        ? `Your verification was moved back to review: ${cleanedReason}`
+        : cleanedNote;
+
+    await targetRef.collection("notifications").add({
+      title,
+      body,
+      type: "verification_compliance",
+      action,
+      isRead: false,
+      createdAt: now,
+    });
+  }
+
+  await writeOperationalAuditLog({
+    actorUid,
+    actorEmail,
+    action: `verification_${action}`,
+    targetCollection,
+    targetDocId: targetUid,
+    reason: cleanedReason || cleanedNote,
+  });
+
+  return {
+    success: true,
+    targetCollection,
+    targetUid,
+    action,
   };
 });

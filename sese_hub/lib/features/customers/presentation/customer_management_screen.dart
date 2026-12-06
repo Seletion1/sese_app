@@ -5,6 +5,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_sequential_id_text.dart';
 
 /// Customer Directory & Emergency Lookup Console for Sese Hub.
@@ -124,12 +125,33 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
         .toString();
     final phone = (data['phoneNumber'] ?? data['phoneNumberE164'] ?? data['phone'] ?? 'N/A').toString();
     final email = (data['email'] ?? 'N/A').toString();
-    final photoUrl = (data['photoUrl'] ?? data['photoURL'] ?? '').toString();
+    final photoUrl = resolveCanonicalPhotoUrl(data);
     final isSuspended = data['isSuspended'] == true;
     final createdAt = _parseDate(data['createdAt']);
 
+    final kyc = data['kycData'];
+    final kycMap = kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
+    final complianceNote = (data['complianceNote'] ?? '').toString().trim();
+    final rejectionReason =
+        (data['kycRejectionReason'] ?? data['rejectionReason'] ?? '')
+            .toString()
+            .trim();
+    final dob = (kycMap['dateOfBirth'] ?? data['dateOfBirth'] ?? '').toString().trim();
+    final address =
+        (kycMap['residentialAddress'] ?? data['residentialAddress'] ?? data['address'] ?? '')
+            .toString()
+            .trim();
+    final idType = (kycMap['idType'] ?? data['idType'] ?? '').toString().trim();
+    final idNumber = (kycMap['idNumber'] ??
+            data['idNumber'] ??
+            data['nationalIdentificationNumber'] ??
+            '')
+        .toString()
+        .trim();
+
     // KYC Status
     final kycStatus = (data['customerVerificationStatus'] ??
+            data['verificationStatus'] ??
             (data['isVerifiedCustomer'] == true ? 'verified' : 'unverified'))
         .toString()
         .toLowerCase();
@@ -304,9 +326,37 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                       },
                     ),
                   ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: Icon(Icons.policy_outlined, color: Colors.amber.shade900),
+                      label: Text(
+                        'Flag / Revoke KYC',
+                        style: TextStyle(color: Colors.amber.shade900),
+                      ),
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await showFlagOrRevokeVerificationDialog(
+                          context,
+                          targetCollection: 'users',
+                          targetUid: customerId,
+                          displayName: fullName,
+                          existingNote: complianceNote.isNotEmpty
+                              ? complianceNote
+                              : rejectionReason,
+                        );
+                      },
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
+
+              buildComplianceNoticeCard(
+                context,
+                complianceNote: complianceNote,
+                rejectionReason: rejectionReason,
+              ),
 
               // 🚨 Emergency Contact Card (Prominent Callout)
               Card(
@@ -404,6 +454,16 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                         final uri = Uri(scheme: 'mailto', path: email);
                         if (await canLaunchUrl(uri)) await launchUrl(uri);
                       }),
+                      if (dob.isNotEmpty)
+                        _detailRow(Icons.cake_outlined, 'Date of Birth', dob),
+                      if (address.isNotEmpty)
+                        _detailRow(Icons.home_outlined, 'Residential Address', address),
+                      if (idNumber.isNotEmpty)
+                        _detailRow(
+                          Icons.badge_outlined,
+                          idType.isNotEmpty ? idType : 'Government ID / NIN',
+                          idNumber,
+                        ),
                       if (createdAt != null)
                         _detailRow(Icons.calendar_today, 'Registered On', _formatDate(createdAt)),
                     ],
@@ -758,7 +818,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                         .toString();
                     final phone = (data['phoneNumber'] ?? data['phoneNumberE164'] ?? 'N/A').toString();
                     final email = (data['email'] ?? 'N/A').toString();
-                    final photoUrl = (data['photoUrl'] ?? data['photoURL'] ?? '').toString();
+                    final photoUrl = resolveCanonicalPhotoUrl(data);
                     final isSuspended = data['isSuspended'] == true;
                     final isVerified = data['isVerifiedCustomer'] == true ||
                         data['customerVerificationStatus'] == 'verified';

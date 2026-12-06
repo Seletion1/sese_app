@@ -200,6 +200,7 @@ export {
   submitDriverOnboarding,
   submitCustomerKyc,
   resolveUnifiedAccount,
+  hubFlagOrRevokeVerification,
 } from "./uniqueIdentifiers";
 
 interface CalculateFareData {

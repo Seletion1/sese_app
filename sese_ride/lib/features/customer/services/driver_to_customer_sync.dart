@@ -147,6 +147,12 @@ class DriverToCustomerSync {
     fillTopLevel('lastName', driverStr('lastName'));
     fillTopLevel('fullName', driverFullName);
     fillTopLevel('displayName', driverFullName);
+    fillTopLevel(
+      'photoUrl',
+      driverStr('photoUrl').isNotEmpty
+          ? driverStr('photoUrl')
+          : driverStr('selfieUrl'),
+    );
     fillTopLevel('phoneNumber', driverStr('phoneNumber'));
     fillTopLevel(
         'phoneNumberE164',

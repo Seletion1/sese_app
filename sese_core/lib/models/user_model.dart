@@ -119,7 +119,14 @@ class AppUser {
       role: UserRoleExtension.fromString(map['role'] ?? 'customer'),
       isActive: map['isActive'] ?? true,
       createdAt: _parseDateTime(map['createdAt']),
-      photoUrl: (map['photoUrl'] ?? map['photoURL'] ?? '').toString(),
+      photoUrl: (map['photoUrl'] ??
+              map['photoURL'] ??
+              map['selfieUrl'] ??
+              (map['kycData'] is Map ? map['kycData']['selfieUrl'] : null) ??
+              map['profileImageUrl'] ??
+              map['avatarUrl'] ??
+              '')
+          .toString(),
       verificationStatus: (map['verificationStatus'] ??
               map['customerVerificationStatus'] ??
               (map['isVerifiedCustomer'] == true || map['isProfileVerified'] == true

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1456,6 +1457,7 @@ class DriverOnboardingService {
       'idFrontUrl': idFrontUrl,
       'idBackUrl': idBackUrl,
       'selfieUrl': selfieUrl,
+      if (selfieUrl.isNotEmpty) 'photoUrl': selfieUrl,
       'emergencyContact': {
         'name': kinName,
         'relationship': kinRelationship,
@@ -1508,6 +1510,7 @@ class DriverOnboardingService {
           'kinPhone': kinPhone,
           'kinAddress': kinAddress,
         });
+        await _syncSelfiePhoto(driverId, selfieUrl);
         return;
       } on FirebaseFunctionsException catch (e) {
         if (e.code == 'already-exists') {
@@ -1545,6 +1548,20 @@ class DriverOnboardingService {
     } catch (_) {
       // Fallback if users collection is inaccessible or unused
     }
+    await _syncSelfiePhoto(driverId, selfieUrl);
+  }
+
+  Future<void> _syncSelfiePhoto(String uid, String selfieUrl) async {
+    if (selfieUrl.trim().isEmpty) return;
+    try {
+      await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(selfieUrl);
+    } catch (_) {}
+    try {
+      await PublicProfileAvatarService.instance.syncOwnPublicProfile(
+        uid: uid,
+        photoUrl: selfieUrl,
+      );
+    } catch (_) {}
   }
 }
 

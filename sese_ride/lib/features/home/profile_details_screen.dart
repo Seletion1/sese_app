@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
@@ -47,19 +49,34 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   late final TextEditingController _dob;
   late final TextEditingController _address;
   late final TextEditingController _orgName;
+  late final TextEditingController _nin;
   late final TextEditingController _sequentialId;
 
   // ── State ────────────────────────────────────────────────────────────────
   String _kycStatus = '';
+  String _photoUrl = '';
+  String _rejectionReason = '';
+  String _complianceNote = '';
+  bool _uploadingPhoto = false;
   bool _saving = false;
   bool _isDirty = false;
   bool _suppressDirty = false;
   bool _hasInitialDataLoaded = false;
   DateTime? _selectedDob;
   String _initialSavedPhoneNormalized = '';
+  String _initialSavedFirstName = '';
+  String _initialSavedMiddleName = '';
+  String _initialSavedLastName = '';
+  String _initialSavedNin = '';
 
   bool get _isVerified => CustomerVerification.isVerified(_kycStatus);
+  bool get _isRejected => _kycStatus.trim().toLowerCase() == 'rejected';
   bool get _locksActive => _isVerified;
+  bool get _canEditPhoto => !_isVerified || _photoUrl.trim().isEmpty;
+  bool get _isFirstLocked => _locksActive && _initialSavedFirstName.isNotEmpty;
+  bool get _isMiddleLocked => _locksActive && _initialSavedMiddleName.isNotEmpty;
+  bool get _isLastLocked => _locksActive && _initialSavedLastName.isNotEmpty;
+  bool get _isNinLocked => _locksActive && _initialSavedNin.isNotEmpty;
 
   static DateTime? _parseDobSafe(String raw) {
     final trimmed = raw.trim();
@@ -169,6 +186,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _dob = TextEditingController();
     _address = TextEditingController();
     _orgName = TextEditingController();
+    _nin = TextEditingController();
+    _photoUrl = widget.user.photoUrl.trim();
     _sequentialId = TextEditingController(
         text: widget.user.sequentialId.isNotEmpty
             ? widget.user.sequentialId
@@ -183,6 +202,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _dob.addListener(_markDirty);
     _address.addListener(_markDirty);
     _orgName.addListener(_markDirty);
+    _nin.addListener(_markDirty);
   }
 
   void _markDirty() {
@@ -203,43 +223,88 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     _dob.dispose();
     _address.dispose();
     _orgName.dispose();
+    _nin.dispose();
     _sequentialId.dispose();
     super.dispose();
   }
 
   void _applyFirestoreData(Map<String, dynamic> data) {
     _kycStatus =
-        (data[CustomerVerification.fieldStatus] ?? '').toString();
+        (data[CustomerVerification.fieldStatus] ??
+                data['verificationStatus'] ??
+                '')
+            .toString();
+    _rejectionReason =
+        (data['kycRejectionReason'] ?? data['rejectionReason'] ?? '')
+            .toString()
+            .trim();
+    _complianceNote = (data['complianceNote'] ?? '').toString().trim();
 
     final seq = (data['sequentialId'] ?? '').toString().trim();
     if (seq.isNotEmpty) {
       _sequentialId.text = seq;
     }
 
+    final kyc = data[CustomerVerification.fieldKycData];
+    final kycMap =
+        kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
+
+    final resolvedPhoto = (data['photoUrl'] ??
+            data['photoURL'] ??
+            data['selfieUrl'] ??
+            kycMap['selfieUrl'] ??
+            data['profileImageUrl'] ??
+            data['avatarUrl'] ??
+            widget.user.photoUrl ??
+            '')
+        .toString()
+        .trim();
+    if (resolvedPhoto.isNotEmpty || _photoUrl.isEmpty) {
+      _photoUrl = resolvedPhoto;
+    }
+
     if (!_hasInitialDataLoaded || !_isDirty) {
       _suppressDirty = true;
       try {
-        final kyc = data[CustomerVerification.fieldKycData];
-        final kycMap =
-            kyc is Map ? Map<String, dynamic>.from(kyc) : <String, dynamic>{};
-
-        if (!_locksActive || _firstName.text.isEmpty) {
+        final savedFirst =
+            (data['firstName'] ?? kycMap['firstName'] ?? '').toString().trim();
+        _initialSavedFirstName = savedFirst;
+        if (!_isFirstLocked || _firstName.text.isEmpty) {
           final incomingFirst =
-              (data['firstName'] ?? kycMap['firstName'] ?? _firstName.text)
-                  .toString();
+              savedFirst.isNotEmpty ? savedFirst : _firstName.text;
           if (incomingFirst.isNotEmpty) _firstName.text = incomingFirst;
         }
-        if (!_locksActive || _middleName.text.isEmpty) {
+        final savedMiddle = (data['middleName'] ?? kycMap['middleName'] ?? '')
+            .toString()
+            .trim();
+        _initialSavedMiddleName = savedMiddle;
+        if (!_isMiddleLocked || _middleName.text.isEmpty) {
           final incomingMiddle =
-              (data['middleName'] ?? kycMap['middleName'] ?? _middleName.text)
-                  .toString();
+              savedMiddle.isNotEmpty ? savedMiddle : _middleName.text;
           _middleName.text = incomingMiddle;
         }
-        if (!_locksActive || _lastName.text.isEmpty) {
+        final savedLast =
+            (data['lastName'] ?? kycMap['lastName'] ?? '').toString().trim();
+        _initialSavedLastName = savedLast;
+        if (!_isLastLocked || _lastName.text.isEmpty) {
           final incomingLast =
-              (data['lastName'] ?? kycMap['lastName'] ?? _lastName.text)
-                  .toString();
+              savedLast.isNotEmpty ? savedLast : _lastName.text;
           if (incomingLast.isNotEmpty) _lastName.text = incomingLast;
+        }
+
+        final kycIdType = (kycMap['idType'] ?? '').toString().toLowerCase();
+        final kycNinFallback = kycIdType.contains('nin')
+            ? (kycMap['idNumber'] ?? '').toString()
+            : '';
+        final savedNin = (data['nationalIdentificationNumber'] ??
+                data['ninNumber'] ??
+                kycMap['nationalIdentificationNumber'] ??
+                kycNinFallback)
+            .toString()
+            .trim();
+        _initialSavedNin = savedNin;
+        if (savedNin.isNotEmpty || _nin.text.isEmpty) {
+          _nin.text = savedNin;
         }
 
         final rawDob = (kycMap['dateOfBirth'] ??
@@ -298,10 +363,108 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     }
   }
 
-  Future<void> _saveChanges() async {
+  Future<void> _uploadCustomerPhoto() async {
+    if (_uploadingPhoto || !_canEditPhoto) return;
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take Selfie Photo'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from Gallery'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    final perm = await MediaPermissionService.ensureFor(source);
+    if (perm != MediaPermissionOutcome.granted) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Camera/photo permission is required to upload your photo.'),
+        ),
+      );
+      return;
+    }
+
+    final XFile? file = await ImageCompressionService.pickAndCompressImage(
+      source: source,
+      preferredCameraDevice: CameraDevice.front,
+      targetScreen: 'profile_details',
+      targetField: 'photoUrl',
+      userId: widget.user.uid,
+    );
+    if (file == null || !mounted) return;
+
+    setState(() => _uploadingPhoto = true);
+    try {
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final ref = FirebaseStorage.instance
+          .ref('profile_photos/${widget.user.uid}/avatar_$stamp.jpg');
+      final rawBytes = await file.readAsBytes();
+      final bytes = await ImageCompressionService.compressBytes(rawBytes);
+      await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
+      final url = await ref.getDownloadURL();
+
+      await FirebaseFunctions.instance
+          .httpsCallable(
+            'updateProfile',
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
+          )
+          .call<Map<String, dynamic>>({
+        'photoUrl': url,
+        'kycData': {'selfieUrl': url},
+      });
+
+      try {
+        await fb.FirebaseAuth.instance.currentUser?.updatePhotoURL(url);
+      } catch (_) {}
+      try {
+        await PublicProfileAvatarService.instance.syncOwnPublicProfile(
+          uid: widget.user.uid,
+          photoUrl: url,
+        );
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() => _photoUrl = url);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile photo updated!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      debugPrint('ProfileDetailsScreen._uploadCustomerPhoto error: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not upload profile photo. Please try again.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
+    }
+  }
+
+  Future<void> _saveChanges({bool resubmit = false}) async {
     if (_saving) return;
     final rawPhone = _phone.text.trim();
     final secPhone = _secondaryPhone.text.trim();
+    final rawNin = _nin.text.trim();
+    final ninDigits = rawNin.replaceAll(RegExp(r'\D'), '');
 
     final phoneRegex = RegExp(r'^\+?[0-9\s\-]{7,16}$');
     if (rawPhone.isNotEmpty && !phoneRegex.hasMatch(rawPhone)) {
@@ -317,6 +480,15 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter a valid Secondary Phone number (e.g. +234...)'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (!_isNinLocked && rawNin.isNotEmpty && ninDigits.length != 11) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('National Identification Number (NIN) must be 11 digits.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -344,34 +516,40 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       final address = _address.text.trim();
       final orgName = _orgName.text.trim();
 
-      // Build the callable payload. Verified users omit locked legal identity
-      // fields (firstName, middleName, lastName, fullName) and unchanged Primary Phone so
-      // saving additional profile details (DOB, address, org, secondaryPhoneNumber)
-      // never trips identity locks or OTP/phone re-verification.
+      final sendFirst = !_isFirstLocked && firstName.isNotEmpty;
+      final sendMiddle = !_isMiddleLocked && (middleName.isNotEmpty || !_locksActive);
+      final sendLast = !_isLastLocked && lastName.isNotEmpty;
+      final sendNin = !_isNinLocked && ninDigits.isNotEmpty;
+
+      // Build the callable payload. Verified users only send unlocked/missing fields
+      // so saving additional profile details never trips identity locks.
       final kycUpdates = <String, dynamic>{
-        if (!_locksActive) ...{
-          'firstName': firstName,
-          'middleName': middleName,
-          'lastName': lastName,
-          if (fullName.isNotEmpty) 'fullName': fullName,
-        },
+        if (sendFirst) 'firstName': firstName,
+        if (sendMiddle) 'middleName': middleName,
+        if (sendLast) 'lastName': lastName,
+        if ((sendFirst || sendMiddle || sendLast) && fullName.isNotEmpty)
+          'fullName': fullName,
         if (standardizedDob.isNotEmpty) 'dateOfBirth': standardizedDob,
-        'residentialAddress': address,
-        'orgName': orgName,
+        if (address.isNotEmpty || !_locksActive) 'residentialAddress': address,
+        if (orgName.isNotEmpty || !_locksActive) 'orgName': orgName,
+        if (sendNin) 'nationalIdentificationNumber': ninDigits,
+        if (_photoUrl.isNotEmpty) 'selfieUrl': _photoUrl,
       };
 
       final payload = <String, dynamic>{
         if (phoneChanged) 'phoneNumber': normalizedPhone,
         'secondaryPhoneNumber': secPhone,
-        if (!_locksActive) ...{
-          'firstName': firstName,
-          'middleName': middleName,
-          'lastName': lastName,
-          if (fullName.isNotEmpty) 'fullName': fullName,
-        },
+        if (sendFirst) 'firstName': firstName,
+        if (sendMiddle) 'middleName': middleName,
+        if (sendLast) 'lastName': lastName,
+        if ((sendFirst || sendMiddle || sendLast) && fullName.isNotEmpty)
+          'fullName': fullName,
         'residentialAddress': address,
         if (standardizedDob.isNotEmpty) 'dateOfBirth': standardizedDob,
         'orgName': orgName,
+        if (sendNin) 'nationalIdentificationNumber': ninDigits,
+        if (_photoUrl.isNotEmpty && _canEditPhoto) 'photoUrl': _photoUrl,
+        if (resubmit) 'resubmit': true,
         'kycData': kycUpdates,
       };
 
@@ -393,9 +571,21 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
+      try {
+        await PublicProfileAvatarService.instance.syncOwnPublicProfile(
+          uid: widget.user.uid,
+          fullName: fullName.isNotEmpty ? fullName : null,
+          photoUrl: _photoUrl.isNotEmpty ? _photoUrl : null,
+        );
+      } catch (_) {}
+
       if (phoneChanged) {
         _initialSavedPhoneNormalized = normalizedPhone;
       }
+      if (sendFirst) _initialSavedFirstName = firstName;
+      if (sendMiddle) _initialSavedMiddleName = middleName;
+      if (sendLast) _initialSavedLastName = lastName;
+      if (sendNin) _initialSavedNin = ninDigits;
       if (parsedDob != null) {
         _selectedDob = parsedDob;
         _suppressDirty = true;
@@ -406,8 +596,12 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Profile details saved successfully.'),
+        SnackBar(
+          content: Text(
+            resubmit
+                ? 'Profile updated and resubmitted for verification review!'
+                : 'Profile details saved successfully.',
+          ),
           backgroundColor: Colors.green,
         ),
       );
@@ -620,9 +814,197 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       );
 
   Widget _buildBody() {
+    final cs = Theme.of(context).colorScheme;
+    final displayName = [
+      _firstName.text.trim(),
+      _middleName.text.trim(),
+      _lastName.text.trim(),
+    ].where((p) => p.isNotEmpty).join(' ');
+    final initialsSource = displayName.isNotEmpty
+        ? displayName
+        : (widget.user.email.isNotEmpty ? widget.user.email : 'U');
+    final initialChar = initialsSource.substring(0, 1).toUpperCase();
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // ── Profile Photo Header ─────────────────────────────────────────
+        Container(
+          padding: const EdgeInsets.all(16),
+          margin: const EdgeInsets.only(bottom: 16),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+          ),
+          child: Row(
+            children: [
+              Stack(
+                children: [
+                  CircleAvatar(
+                    radius: 34,
+                    backgroundColor: cs.primaryContainer,
+                    backgroundImage:
+                        _photoUrl.isNotEmpty ? NetworkImage(_photoUrl) : null,
+                    child: _photoUrl.isEmpty
+                        ? Text(
+                            initialChar,
+                            style: TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                              color: cs.onPrimaryContainer,
+                            ),
+                          )
+                        : null,
+                  ),
+                  if (_uploadingPhoto)
+                    Positioned.fill(
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          color: Colors.black45,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Center(
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            displayName.isNotEmpty
+                                ? displayName
+                                : widget.user.fullName,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (_isVerified) ...[
+                          const SizedBox(width: 6),
+                          const VerifiedBadge(variant: VerifiedBadgeVariant.icon),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (_canEditPhoto)
+                      OutlinedButton.icon(
+                        onPressed: _uploadingPhoto ? null : _uploadCustomerPhoto,
+                        icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                        label: Text(
+                          _photoUrl.isEmpty
+                              ? 'Add Profile Photo'
+                              : 'Change Profile Photo',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      )
+                    else
+                      Text(
+                        'Verified profile photo synced',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // ── Rejection / Compliance Banner ────────────────────────────────
+        if (_isRejected || _complianceNote.isNotEmpty || _rejectionReason.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: _isRejected
+                  ? cs.errorContainer.withValues(alpha: 0.7)
+                  : Colors.amber.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _isRejected
+                    ? cs.error.withValues(alpha: 0.5)
+                    : Colors.amber.shade700.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  _isRejected
+                      ? Icons.error_outline
+                      : Icons.warning_amber_rounded,
+                  size: 20,
+                  color: _isRejected ? cs.error : Colors.amber.shade800,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _isRejected
+                            ? 'Verification Needs Corrections'
+                            : 'Compliance Note',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: _isRejected
+                              ? cs.onErrorContainer
+                              : cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _rejectionReason.isNotEmpty
+                            ? _rejectionReason
+                            : _complianceNote,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _isRejected
+                              ? cs.onErrorContainer
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                      if (_isRejected) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Update the flagged or missing details below, then tap "Save & Resubmit for Review".',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onErrorContainer,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
         // ── Locked-field notice ──────────────────────────────────────────
         if (_locksActive)
           Container(
@@ -643,8 +1025,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Your profile details are verified and locked for security. '
-                    'To update locked information, please contact Customer Support.',
+                    'Your verified details are locked for security. '
+                    'Any empty missing fields remain editable below, or contact Support to request changes.',
                     style: TextStyle(
                       fontSize: 12,
                       color: Theme.of(context)
@@ -670,6 +1052,12 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           readOnly: true,
           enabled: false,
         ),
+        const SizedBox(height: 12),
+        _lockedField(
+          label: 'National Identification Number (NIN)',
+          controller: _nin,
+          locked: _isNinLocked,
+        ),
         const SizedBox(height: 16),
 
         // ── Personal Info ────────────────────────────────────────────────
@@ -677,19 +1065,19 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         _lockedField(
           label: 'First Name',
           controller: _firstName,
-          locked: _locksActive,
+          locked: _isFirstLocked,
         ),
         const SizedBox(height: 12),
         _lockedField(
           label: 'Middle Name (optional)',
           controller: _middleName,
-          locked: _locksActive,
+          locked: _isMiddleLocked,
         ),
         const SizedBox(height: 12),
         _lockedField(
           label: 'Last Name',
           controller: _lastName,
-          locked: _locksActive,
+          locked: _isLastLocked,
         ),
         const SizedBox(height: 12),
         // Date of Birth — always opens a Calendar Date Picker (never text keyboard)
@@ -868,9 +1256,16 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
                       color: Colors.white,
                     ),
                   )
-                : const Icon(Icons.save_outlined),
-            label: Text(_saving ? 'Saving...' : 'Save Profile Details'),
-            onPressed: _saving ? null : _saveChanges,
+                : Icon(_isRejected ? Icons.send_outlined : Icons.save_outlined),
+            label: Text(
+              _saving
+                  ? 'Saving...'
+                  : (_isRejected
+                      ? 'Save & Resubmit for Review'
+                      : 'Save Profile Details'),
+            ),
+            onPressed:
+                _saving ? null : () => _saveChanges(resubmit: _isRejected),
           ),
         ),
 

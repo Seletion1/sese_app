@@ -7,6 +7,7 @@ import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/hub_session_guard.dart';
+import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_sequential_id_text.dart';
 
 /// Driver Management Console & Real-Time Tracking for Sese Hub.
@@ -237,7 +238,9 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
             data['residentialAddress'] ??
             'N/A')
         .toString();
-    final photoUrl = (data['photoUrl'] ?? data['profileImageUrl'] ?? data['selfieUrl'] ?? '').toString();
+    final photoUrl = resolveCanonicalPhotoUrl(data);
+    final complianceNote = (data['complianceNote'] ?? '').toString().trim();
+    final rejectionReason = (data['rejectionReason'] ?? '').toString().trim();
     final verificationStatus = (data['verificationStatus'] ?? 'pending').toString().toUpperCase();
     final isOnline = data['isOnline'] == true;
     final activePlate = (data['activePlateNumber'] ?? data['licensePlate'] ?? 'None registered').toString();
@@ -397,8 +400,8 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                       },
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  if (lat != null && lng != null)
+                  if (lat != null && lng != null) ...[
+                    const SizedBox(width: 10),
                     Expanded(
                       child: FilledButton.tonalIcon(
                         icon: const Icon(Icons.location_on),
@@ -417,11 +420,39 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                         },
                       ),
                     ),
+                  ],
                 ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: Icon(Icons.policy_outlined, color: Colors.amber.shade900),
+                  label: Text(
+                    'Flag Compliance / Revoke Verification',
+                    style: TextStyle(color: Colors.amber.shade900),
+                  ),
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await showFlagOrRevokeVerificationDialog(
+                      context,
+                      targetCollection: 'drivers',
+                      targetUid: driverId,
+                      displayName: fullName,
+                      existingNote: complianceNote.isNotEmpty
+                          ? complianceNote
+                          : rejectionReason,
+                    );
+                  },
+                ),
               ),
               const SizedBox(height: 16),
 
-              // Personal Information Card
+              buildComplianceNoticeCard(
+                context,
+                complianceNote: complianceNote,
+                rejectionReason: rejectionReason,
+              ),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -783,7 +814,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                     : 'Driver (Pending ID)'))
             .toString();
         final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
-        final photoUrl = (data['photoUrl'] ?? data['profileImageUrl'] ?? '').toString();
+        final photoUrl = resolveCanonicalPhotoUrl(data);
         final isOnline = data['isOnline'] == true;
         final plate = (data['activePlateNumber'] ?? data['licensePlate'] ?? '').toString();
         final vehicleModel = (data['activeVehicleModel'] ?? data['vehicleModel'] ?? '').toString();

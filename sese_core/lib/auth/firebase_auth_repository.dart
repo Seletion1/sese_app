@@ -336,6 +336,18 @@ class FirebaseAuthRepository implements AuthRepository {
           // ignore: discarded_futures
           _recordAuthProvider(
               existingAppUser.uid, existingAppUser.role, 'google.com');
+          final fbPhoto = (firebaseUser.photoURL ?? '').trim();
+          if (existingAppUser.photoUrl.trim().isEmpty && fbPhoto.isNotEmpty) {
+            final col =
+                existingAppUser.role == UserRole.driver ? 'drivers' : 'users';
+            // ignore: discarded_futures
+            firestore
+                .collection(col)
+                .doc(existingAppUser.uid)
+                .set({'photoUrl': fbPhoto}, SetOptions(merge: true))
+                .catchError((_) {});
+            return existingAppUser.copyWith(photoUrl: fbPhoto);
+          }
           return existingAppUser;
         }
       }
@@ -1482,7 +1494,6 @@ class FirebaseAuthRepository implements AuthRepository {
               'lastName': data['lastName'] ?? '',
               'phoneNumber': phone,
               if (phone.isNotEmpty) 'phoneNumberE164': phone,
-              'photoURL': photo,
               'photoUrl': photo,
               'role': 'driver',
               'authProviders': data['authProviders'] ?? ['google.com', 'password'],
@@ -1608,16 +1619,15 @@ class FirebaseAuthRepository implements AuthRepository {
 
             final photoUrl = (data['photoUrl'] ??
                     data['photoURL'] ??
+                    data['selfieUrl'] ??
                     firebaseUser.photoURL ??
                     '')
                 .toString();
             data['photoUrl'] = photoUrl;
-            data['photoURL'] = photoUrl;
 
             await firestore.collection('drivers').doc(canonicalUid).set({
               'authProviders': FieldValue.arrayUnion(['google.com', 'password']),
               if (photoUrl.isNotEmpty) 'photoUrl': photoUrl,
-              if (photoUrl.isNotEmpty) 'photoURL': photoUrl,
             }, SetOptions(merge: true));
 
             if (firebaseUser.uid != canonicalUid) {
@@ -1661,16 +1671,15 @@ class FirebaseAuthRepository implements AuthRepository {
 
             final photoUrl = (data['photoUrl'] ??
                     data['photoURL'] ??
+                    data['selfieUrl'] ??
                     firebaseUser.photoURL ??
                     '')
                 .toString();
             data['photoUrl'] = photoUrl;
-            data['photoURL'] = photoUrl;
 
             await firestore.collection('users').doc(canonicalUid).set({
               'authProviders': FieldValue.arrayUnion(['google.com', 'password']),
               if (photoUrl.isNotEmpty) 'photoUrl': photoUrl,
-              if (photoUrl.isNotEmpty) 'photoURL': photoUrl,
             }, SetOptions(merge: true));
 
             if (firebaseUser.uid != canonicalUid) {

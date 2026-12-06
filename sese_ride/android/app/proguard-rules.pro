@@ -1,10 +1,14 @@
 # ProGuard / R8 Full-Mode rules for sese_ride
 #
-# R8 optimizations enabled:
-# - Full Mode (AGP 8+/9+ default)
-# - Resource Shrinking Optimized (android.r8.optimizedResourceShrinking=true)
-# - Class Repackaging (-repackageclasses '' + -allowaccessmodification)
-#   paired with getDefaultProguardFile("proguard-android-optimize.txt").
+# Strategy for high DEX Optimization / Obfuscation / Shrinking (>= 50%+):
+# 1. R8 Full Mode + Resource Shrinking Optimized + Class Repackaging are enabled.
+# 2. Never blanket-keep entire SDK packages (`com.google.firebase.**`,
+#    `com.google.android.gms.**`, `com.google.maps.**`, `io.flutter.**`,
+#    `androidx.work.**`, `j$.**`): every Firebase, Play Services, Maps, CameraX,
+#    WorkManager, Gson, Coroutines, WebRTC, and FlutterPlugin AAR already ships
+#    targeted `@Keep` / R8 Full-Mode consumer rules inside its library archive.
+# 3. Explicitly keep only JNI callbacks, Android Manifest components, and the
+#    few reflection-loaded entry points not already covered by AAR consumer rules.
 
 -repackageclasses ''
 -allowaccessmodification
@@ -16,42 +20,31 @@
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.content.ContentProvider
 
-# ── Flutter engine & plugin wrappers ──────────────────────────────────────────
-# Flutter communicates via JNI and reflection by class/method name.
--keep class io.flutter.app.** { *; }
--keep class io.flutter.plugin.** { *; }
--keep class io.flutter.util.** { *; }
--keep class io.flutter.view.** { *; }
--keep class io.flutter.embedding.** { *; }
--keep class io.flutter.plugins.** { *; }
--keep class io.flutter.** { *; }
+# ── Flutter Engine JNI callbacks & Generated Registrant ───────────────────────
+# `flutter_proguard_rules.pro` already keeps all `FlutterPlugin` implementations
+# with `allowshrinking,allowobfuscation`. Keep only native-to-Java JNI targets
+# on FlutterJNI/FlutterCallbackInformation rather than locking all of io.flutter.
+-keep class io.flutter.embedding.engine.FlutterJNI { *; }
+-keep class io.flutter.embedding.engine.FlutterJNI$* { *; }
+-keep class io.flutter.view.FlutterCallbackInformation { *; }
+-keep,allowobfuscation class * extends io.flutter.app.FlutterApplication
 -dontwarn io.flutter.**
 
-# ── Firebase (Auth, Firestore, Storage, Messaging, Functions, Crashlytics, AppCheck) ──
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.** { *; }
--keep class com.google.maps.** { *; }
+# ── Firebase & Google Play Services / Maps ────────────────────────────────────
+# Consumer rules inside Firebase/GMS/Maps AARs handle @Keep, ComponentRegistrar,
+# DynamiteApi, SafeParcelable, and Parcelable CREATOR automatically.
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers @androidx.annotation.Keep class * { *; }
+-keep @com.google.firebase.firestore.annotation.Keep class * { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 -dontwarn com.google.maps.**
 
--keep @androidx.annotation.Keep class * { *; }
--keepclassmembers @androidx.annotation.Keep class * { *; }
--keep @com.google.firebase.firestore.annotation.Keep class * { *; }
-
-# ── WebRTC & JNI Zero ─────────────────────────────────────────────────────────
--keep class com.cloudwebrtc.webrtc.** { *; }
--keep class org.webrtc.** { *; }
--keep class org.jni_zero.** { *; }
--dontwarn org.jni_zero.JniZeroJni
--keep class com.github.dart_lang.jni_flutter.** { *; }
-
-# ── WorkManager & Local Notifications ─────────────────────────────────────────
--keep class androidx.work.** { *; }
--keep class * extends androidx.work.ListenableWorker {
+# ── WorkManager & Local Notifications (Gson models) ───────────────────────────
+-keep,allowobfuscation class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.dexterous.flutterlocalnotifications.** { *; }
+-keep,allowobfuscation class com.dexterous.flutterlocalnotifications.models.** { *; }
 -dontwarn com.dexterous.flutterlocalnotifications.**
 
 # ── Kotlin Coroutines ─────────────────────────────────────────────────────────
@@ -61,35 +54,15 @@
     volatile <fields>;
 }
 
-# ── Serialisation / Reflection / Gson ─────────────────────────────────────────
+# ── Serialisation & Stack-trace attributes ────────────────────────────────────
 -keepattributes Signature
 -keepattributes *Annotation*
 -keepattributes SourceFile,LineNumberTable
 -keep public class * extends java.lang.Exception
--keep class * extends com.google.gson.TypeAdapter
--keep class * implements com.google.gson.TypeAdapterFactory
--keep class * implements com.google.gson.JsonSerializer
--keep class * implements com.google.gson.JsonDeserializer
--keepclassmembers,allowobfuscation class * {
-    @com.google.gson.annotations.SerializedName <fields>;
-}
--keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
--keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
--dontwarn sun.misc.**
 
-# ── Media, Contacts, Location, Permissions & File/Image Pickers ───────────────
--keep class androidx.camera.** { *; }
+# ── Third-party & Local Flutter Plugins ───────────────────────────────────────
+-keep,allowobfuscation class com.sesetech.sese_ride.app_launcher.** { *; }
 -dontwarn androidx.camera.**
--keep class com.baseflow.geolocator.** { *; }
--keep class com.baseflow.permissionhandler.** { *; }
--keep class xyz.luan.audioplayers.** { *; }
--keep class com.ryanheise.** { *; }
--keep class com.llfbandit.record.** { *; }
--keep class co.quis.flutter_contacts.** { *; }
--keep class com.sesetech.sese_ride.app_launcher.** { *; }
--keep class com.shorebird.** { *; }
+-dontwarn org.jni_zero.JniZeroJni
 -dontwarn com.shorebird.**
-
-# ── Desugar library ───────────────────────────────────────────────────────────
--keep class j$.** { *; }
 -dontwarn j$.**
