@@ -61,6 +61,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   String _photoVerificationStatus = '';
   String _photoRejectionReason = '';
   DateTime? _lastPhotoApprovedAt;
+  bool _isPendingProfileUpdate = false;
+  String _profileUpdateRejectionReason = '';
   String _rejectionReason = '';
   String _complianceNote = '';
   bool _uploadingPhoto = false;
@@ -299,6 +301,11 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         _pendingPhotoUrl.isNotEmpty;
     _photoRejectionReason =
         (data['photoRejectionReason'] ?? '').toString().trim();
+    final pendingMap = data['pendingProfileUpdates'];
+    _isPendingProfileUpdate = data['isPendingProfileUpdate'] == true ||
+        (pendingMap is Map && pendingMap.isNotEmpty);
+    _profileUpdateRejectionReason =
+        (data['profileUpdateRejectionReason'] ?? '').toString().trim();
     _lastPhotoApprovedAt = _parseTimestampSafe(data['lastPhotoApprovedAt']) ??
         (_photoUrl.isNotEmpty && _isVerified
             ? _parseTimestampSafe(
@@ -681,44 +688,52 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         'kycData': kycUpdates,
       };
 
-      await FirebaseFunctions.instance
+      final callableRes = await FirebaseFunctions.instance
           .httpsCallable(
             'updateProfile',
             options: HttpsCallableOptions(timeout: const Duration(seconds: 15)),
           )
           .call<Map<String, dynamic>>(payload);
+      final wasStaged = callableRes.data['staged'] == true;
 
-      // Persist secondaryPhoneNumber & safe metadata via merge without touching
-      // server-managed unique-identifier fields (phoneNumber, phoneNumberE164,
-      // phone, email) that Firestore Security Rules reserve for Admin SDK.
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(widget.user.uid)
-          .set({
-        'secondaryPhoneNumber': secPhone,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      if (!wasStaged) {
+        // Persist secondaryPhoneNumber & safe metadata via merge without touching
+        // server-managed unique-identifier fields (phoneNumber, phoneNumberE164,
+        // phone, email) that Firestore Security Rules reserve for Admin SDK.
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(widget.user.uid)
+            .set({
+          'secondaryPhoneNumber': secPhone,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
 
-      try {
-        await PublicProfileAvatarService.instance.syncOwnPublicProfile(
-          uid: widget.user.uid,
-          fullName: fullName.isNotEmpty ? fullName : null,
-          photoUrl: _photoUrl.isNotEmpty ? _photoUrl : null,
-        );
-      } catch (_) {}
+        try {
+          await PublicProfileAvatarService.instance.syncOwnPublicProfile(
+            uid: widget.user.uid,
+            fullName: fullName.isNotEmpty ? fullName : null,
+            photoUrl: _photoUrl.isNotEmpty ? _photoUrl : null,
+          );
+        } catch (_) {}
 
-      if (phoneChanged) {
-        _initialSavedPhoneNormalized = normalizedPhone;
-      }
-      if (sendFirst) _initialSavedFirstName = firstName;
-      if (sendMiddle) _initialSavedMiddleName = middleName;
-      if (sendLast) _initialSavedLastName = lastName;
-      if (sendNin) _initialSavedNin = ninDigits;
-      if (parsedDob != null) {
-        _selectedDob = parsedDob;
-        _suppressDirty = true;
-        _dob.text = _formatDobDisplay(parsedDob);
-        _suppressDirty = false;
+        if (phoneChanged) {
+          _initialSavedPhoneNormalized = normalizedPhone;
+        }
+        if (sendFirst) _initialSavedFirstName = firstName;
+        if (sendMiddle) _initialSavedMiddleName = middleName;
+        if (sendLast) _initialSavedLastName = lastName;
+        if (sendNin) _initialSavedNin = ninDigits;
+        if (parsedDob != null) {
+          _selectedDob = parsedDob;
+          _suppressDirty = true;
+          _dob.text = _formatDobDisplay(parsedDob);
+          _suppressDirty = false;
+        }
+      } else {
+        setState(() {
+          _isPendingProfileUpdate = true;
+          _profileUpdateRejectionReason = '';
+        });
       }
       _isDirty = false;
 
@@ -726,11 +741,13 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            resubmit
-                ? 'Profile updated and resubmitted for verification review!'
-                : 'Profile details saved successfully.',
+            wasStaged
+                ? 'Changes submitted for SeseHub approval. Your existing approved profile stays live until reviewed.'
+                : (resubmit
+                    ? 'Profile updated and resubmitted for verification review!'
+                    : 'Profile details saved successfully.'),
           ),
-          backgroundColor: Colors.green,
+          backgroundColor: wasStaged ? Colors.amber.shade800 : Colors.green,
         ),
       );
     } on FirebaseFunctionsException catch (e) {
@@ -1122,6 +1139,52 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
             ],
           ),
         ),
+
+        // ── Staged Profile Edit Banner ───────────────────────────────────
+        if (_isPendingProfileUpdate || _profileUpdateRejectionReason.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: _isPendingProfileUpdate
+                  ? Colors.amber.withValues(alpha: 0.16)
+                  : cs.errorContainer.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _isPendingProfileUpdate
+                    ? Colors.amber.shade700.withValues(alpha: 0.45)
+                    : cs.error.withValues(alpha: 0.5),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  _isPendingProfileUpdate
+                      ? Icons.hourglass_top_rounded
+                      : Icons.info_outline,
+                  size: 18,
+                  color: _isPendingProfileUpdate
+                      ? Colors.amber.shade900
+                      : cs.error,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _isPendingProfileUpdate
+                        ? 'Your recent profile edit is pending SeseHub approval. Your previously approved details remain live until reviewed.'
+                        : 'Recent profile edit was not approved: $_profileUpdateRejectionReason',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _isPendingProfileUpdate
+                          ? cs.onSurface
+                          : cs.onErrorContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
 
         // ── Rejection / Compliance Banner ────────────────────────────────
         if (_isRejected || _complianceNote.isNotEmpty || _rejectionReason.isNotEmpty)

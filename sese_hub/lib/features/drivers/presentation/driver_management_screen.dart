@@ -205,74 +205,157 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
     );
   }
 
+  static String _firstNonEmpty(Iterable<dynamic> values, [String fallback = '']) {
+    for (final v in values) {
+      final s = (v ?? '').toString().trim();
+      if (s.isNotEmpty && s.toLowerCase() != 'null' && s.toLowerCase() != 'n/a') {
+        return s;
+      }
+    }
+    return fallback;
+  }
+
+  static String _composeName(Map<String, dynamic> m) {
+    final parts = [m['firstName'], m['middleName'], m['lastName']]
+        .map((e) => (e ?? '').toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return parts.join(' ');
+  }
+
   void _showDriverInspectorModal(
     BuildContext context,
     String driverId,
-    Map<String, dynamic> data,
+    Map<String, dynamic> initialDriverData,
   ) {
-    final fullName = (data['fullName'] ??
-            data['name'] ??
-            ((data['sequentialId'] ?? '').toString().isNotEmpty
-                ? 'Driver ${data['sequentialId']}'
-                : 'Driver (Pending ID)'))
-        .toString();
-    final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
-    final email = (data['email'] ?? 'N/A').toString();
-    final idType = (data['idType'] ?? '').toString().trim();
-    final idNum = (data['idNumber'] ??
-            data['nin'] ??
-            data['nationalId'] ??
-            '')
-        .toString()
-        .trim();
-    final nin = idNum.isNotEmpty
-        ? (idType.isNotEmpty ? '$idType: $idNum' : idNum)
-        : 'N/A';
-    final licenseNo = (data['licenseNo'] ??
-            data['licenseNumber'] ??
-            (idType.toLowerCase().contains('license') ? idNum : ''))
-        .toString()
-        .trim();
-    final address = (data['homeAddress'] ??
-            data['address'] ??
-            data['residentialAddress'] ??
-            'N/A')
-        .toString();
-    final photoUrl = resolveCanonicalPhotoUrl(data);
-    final complianceNote = (data['complianceNote'] ?? '').toString().trim();
-    final rejectionReason = (data['rejectionReason'] ?? '').toString().trim();
-    final verificationStatus = (data['verificationStatus'] ?? 'pending').toString().toUpperCase();
-    final isOnline = data['isOnline'] == true;
-    final activePlate = (data['activePlateNumber'] ?? data['licensePlate'] ?? 'None registered').toString();
-    final activeVehicle = (data['activeVehicleModel'] ??
-            data['vehicleModel'] ??
-            data['activeVehicleCategory'] ??
-            data['initialVehicleType'] ??
-            'Vehicle')
-        .toString();
-
-    // Coordinates
-    final coords = _extractLatLng(data);
-    final lat = coords?.$1;
-    final lng = coords?.$2;
-
-    final createdAt = _parseDate(data['createdAt']);
-    final lastSeen = _parseDate(data['lastSeen']);
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (sheetContext, setModalState) => DraggableScrollableSheet(
-          initialChildSize: 0.88,
-          maxChildSize: 0.96,
-          expand: false,
-          builder: (_, scrollCtrl) => ListView(
-            controller: scrollCtrl,
-            padding: const EdgeInsets.all(20),
-            children: [
+      builder: (ctx) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: _db.collection('drivers').doc(driverId).snapshots(),
+        builder: (driverCtx, driverSnap) {
+          final data = driverSnap.data?.data() ?? initialDriverData;
+          return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: _db.collection('users').doc(driverId).snapshots(),
+            builder: (userCtx, userSnap) {
+              final userData = userSnap.data?.data() ?? const <String, dynamic>{};
+              final userKycRaw = userData['kycData'];
+              final userKyc = userKycRaw is Map
+                  ? Map<String, dynamic>.from(userKycRaw)
+                  : const <String, dynamic>{};
+
+              final seqId = _firstNonEmpty([data['sequentialId'], userData['sequentialId']]);
+              final fullName = _firstNonEmpty([
+                data['fullName'],
+                data['name'],
+                _composeName(data),
+                userData['fullName'],
+                userData['name'],
+                _composeName(userData),
+                userKyc['fullName'],
+                userData['displayName'],
+              ], seqId.isNotEmpty ? 'Driver $seqId' : 'Driver (Pending ID)');
+
+              final phone = _firstNonEmpty([
+                data['phoneNumber'],
+                data['phoneNumberE164'],
+                data['phone'],
+                userData['phoneNumber'],
+                userData['phoneNumberE164'],
+                userData['phone'],
+              ], 'N/A');
+
+              final email = _firstNonEmpty([
+                data['email'],
+                userData['email'],
+                userKyc['email'],
+              ], 'N/A');
+
+              final idType = _firstNonEmpty([
+                data['idType'],
+                userData['idType'],
+                userKyc['idType'],
+              ]);
+              final idNum = _firstNonEmpty([
+                data['nationalIdentificationNumber'],
+                data['ninNumber'],
+                data['idNumber'],
+                data['nin'],
+                data['nationalId'],
+                userData['nationalIdentificationNumber'],
+                userData['ninNumber'],
+                userData['idNumber'],
+                userKyc['nationalIdentificationNumber'],
+                userKyc['idNumber'],
+              ]);
+              final nin = idNum.isNotEmpty
+                  ? (idType.isNotEmpty ? '$idType: $idNum' : 'NIN: $idNum')
+                  : 'N/A';
+
+              final licenseNo = _firstNonEmpty([
+                data['driversLicenseNumber'],
+                data['licenseNo'],
+                data['licenseNumber'],
+                idType.toLowerCase().contains('license') ? idNum : '',
+              ]);
+
+              final address = _firstNonEmpty([
+                data['residentialAddress'],
+                data['homeAddress'],
+                data['address'],
+                userData['residentialAddress'],
+                userData['homeAddress'],
+                userData['address'],
+                userKyc['residentialAddress'],
+              ], 'N/A');
+
+              final photoUrl = _firstNonEmpty([
+                resolveCanonicalPhotoUrl(data),
+                resolveCanonicalPhotoUrl(userData),
+              ]);
+
+              final complianceNote = _firstNonEmpty([
+                data['complianceNote'],
+                userData['complianceNote'],
+              ]);
+              final rejectionReason = _firstNonEmpty([
+                data['rejectionReason'],
+                data['profileRejectionReason'],
+                userData['rejectionReason'],
+              ]);
+              final verificationStatus =
+                  (data['verificationStatus'] ?? 'pending').toString().toUpperCase();
+              final isOnline = data['isOnline'] == true;
+              final activePlate = _firstNonEmpty(
+                [data['activePlateNumber'], data['licensePlate']],
+                'None registered',
+              );
+              final activeVehicle = _firstNonEmpty([
+                data['activeVehicleModel'],
+                data['vehicleModel'],
+                data['activeVehicleCategory'],
+                data['initialVehicleType'],
+              ], 'Vehicle');
+
+              // Coordinates
+              final coords = _extractLatLng(data);
+              final lat = coords?.$1;
+              final lng = coords?.$2;
+
+              final createdAt = _parseDate(data['createdAt'] ?? userData['createdAt']);
+              final lastSeen = _parseDate(data['lastSeen']);
+
+              return StatefulBuilder(
+                builder: (sheetContext, setModalState) => DraggableScrollableSheet(
+                  initialChildSize: 0.88,
+                  maxChildSize: 0.96,
+                  expand: false,
+                  builder: (_, scrollCtrl) => ListView(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.all(20),
+                    children: [
               // Header Card
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -452,6 +535,15 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                 context,
                 complianceNote: complianceNote,
                 rejectionReason: rejectionReason,
+              ),
+              PendingProfileUpdatesCard(
+                targetCollection: 'drivers',
+                targetUid: driverId,
+                liveData: data,
+              ),
+              PendingDocumentRenewalsCard(
+                driverId: driverId,
+                driverData: data,
               ),
               Card(
                 child: Padding(
@@ -637,6 +729,10 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
             ],
           ),
         ),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -807,13 +903,17 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
         final doc = drivers[index];
         final data = doc.data();
         final driverId = doc.id;
-        final name = (data['fullName'] ??
-                data['name'] ??
-                ((data['sequentialId'] ?? '').toString().isNotEmpty
-                    ? 'Driver ${data['sequentialId']}'
-                    : 'Driver (Pending ID)'))
-            .toString();
-        final phone = (data['phoneNumber'] ?? data['phone'] ?? 'N/A').toString();
+        final seqId = _firstNonEmpty([data['sequentialId']]);
+        final name = _firstNonEmpty([
+          data['fullName'],
+          data['name'],
+          _composeName(data),
+        ], seqId.isNotEmpty ? 'Driver $seqId' : 'Driver (Pending ID)');
+        final phone = _firstNonEmpty([
+          data['phoneNumber'],
+          data['phoneNumberE164'],
+          data['phone'],
+        ], 'N/A');
         final photoUrl = resolveCanonicalPhotoUrl(data);
         final isOnline = data['isOnline'] == true;
         final plate = (data['activePlateNumber'] ?? data['licensePlate'] ?? '').toString();
@@ -1463,44 +1563,13 @@ class _LiveOnlineDriversMapViewState extends State<_LiveOnlineDriversMapView> {
           builder: (context, cfg, _) {
             final ctrl = MapConfigController.instance;
             final activeProvider = ctrl.effectiveProviderTypeOrNull;
-            final tileUrl = activeProvider == MapProviderType.mapbox
+            final mapboxTileUrl = activeProvider == MapProviderType.mapbox
                 ? cfg.resolveMapboxTileUrl()
                 : '';
-            if (activeProvider == null || tileUrl.isEmpty) {
-              return Container(
-                key: const Key('hub_fleet_map_unconfigured'),
-                color: Theme.of(context).colorScheme.surfaceContainerLow,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.map_outlined,
-                      size: 40,
-                      color: Theme.of(context).colorScheme.outline,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      activeProvider == null
-                          ? 'Map Service Not Configured'
-                          : 'Google Maps Active in Hub',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      activeProvider == null
-                          ? 'No active map API key is configured in Map & API Key Management.'
-                          : 'Mapbox raster tiles are disabled while Google Maps is active.',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              );
-            }
+            final useMapbox = mapboxTileUrl.isNotEmpty;
+            final tileUrl = useMapbox
+                ? mapboxTileUrl
+                : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
             return FlutterMap(
               mapController: _mapController,
               options: MapOptions(
@@ -1514,9 +1583,9 @@ class _LiveOnlineDriversMapViewState extends State<_LiveOnlineDriversMapView> {
               children: [
                 TileLayer(
                   urlTemplate: tileUrl,
-                  subdomains: const ['a', 'b', 'c', 'd'],
+                  subdomains: useMapbox ? const ['a', 'b', 'c', 'd'] : const [],
                   userAgentPackageName: 'com.sesetech.sese_hub',
-                  retinaMode: cfg.hasValidMapboxToken,
+                  retinaMode: useMapbox && cfg.hasValidMapboxToken,
                 ),
                 MarkerLayer(
                   markers: positioned.map((entry) {
@@ -1749,44 +1818,13 @@ class _LiveDriverMapDialogState extends State<_LiveDriverMapDialog> {
                         builder: (context, cfg, _) {
                           final ctrl = MapConfigController.instance;
                           final activeProvider = ctrl.effectiveProviderTypeOrNull;
-                          final tileUrl = activeProvider == MapProviderType.mapbox
+                          final mapboxTileUrl = activeProvider == MapProviderType.mapbox
                               ? cfg.resolveMapboxTileUrl()
                               : '';
-                          if (activeProvider == null || tileUrl.isEmpty) {
-                            return Container(
-                              key: const Key('hub_driver_map_unconfigured'),
-                              color: Theme.of(context).colorScheme.surfaceContainerLow,
-                              alignment: Alignment.center,
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.map_outlined,
-                                    size: 40,
-                                    color: Theme.of(context).colorScheme.outline,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    activeProvider == null
-                                        ? 'Map Service Not Configured'
-                                        : 'Google Maps Active in Hub',
-                                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    activeProvider == null
-                                        ? 'No active map API key is configured in Map & API Key Management.'
-                                        : 'Mapbox raster tiles are disabled while Google Maps is active.',
-                                    textAlign: TextAlign.center,
-                                    style: Theme.of(context).textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            );
-                          }
+                          final useMapbox = mapboxTileUrl.isNotEmpty;
+                          final tileUrl = useMapbox
+                              ? mapboxTileUrl
+                              : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
                           return FlutterMap(
                             mapController: _mapController,
                             options: MapOptions(
@@ -1814,9 +1852,9 @@ class _LiveDriverMapDialogState extends State<_LiveDriverMapDialog> {
                             children: [
                               TileLayer(
                                 urlTemplate: tileUrl,
-                                subdomains: const ['a', 'b', 'c', 'd'],
+                                subdomains: useMapbox ? const ['a', 'b', 'c', 'd'] : const [],
                                 userAgentPackageName: 'com.sesetech.sese_hub',
-                                retinaMode: cfg.hasValidMapboxToken,
+                                retinaMode: useMapbox && cfg.hasValidMapboxToken,
                               ),
                               MarkerLayer(
                                 markers: [

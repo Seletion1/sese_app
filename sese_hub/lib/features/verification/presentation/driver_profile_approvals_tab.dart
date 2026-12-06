@@ -221,6 +221,8 @@ class _DriverProfileApprovalsTabState
               DriverVerification.fieldProfileVerified: true,
               'isPendingReview': false,
               'isActive': true,
+              'complianceBlocked': false,
+              'complianceBlockedReason': '',
               'rejectionReason': '',
               'profileRejectionReason': '',
               'reviewedAt': FieldValue.serverTimestamp(),

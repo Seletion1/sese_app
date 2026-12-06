@@ -84,6 +84,17 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
   try {
     const driverDoc = await db().collection("drivers").doc(uid).get();
     const profile = driverDoc.data() ?? {};
+    if (profile.complianceBlocked === true) {
+      const reason = String(
+        profile.complianceBlockedReason ??
+          profile.rejectionReason ??
+          "Please resolve the flagged compliance issue in your profile."
+      ).trim();
+      throw new HttpsError(
+        "failed-precondition",
+        `Account access paused by SeseHub compliance: ${reason}`
+      );
+    }
     if (profile.isProfileVerified === false) {
       throw new HttpsError(
         "failed-precondition",

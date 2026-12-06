@@ -503,6 +503,24 @@ class DriverProfileService {
       final docRef = db.collection('drivers').doc(uid);
       final snap = await docRef.get();
       if (snap.exists) {
+        final existingData = snap.data() ?? const <String, dynamic>{};
+        final isVerified = existingData['isProfileVerified'] == true ||
+            (existingData['verificationStatus'] ?? '').toString().toLowerCase() ==
+                'approved';
+
+        if (isVerified) {
+          // Verified drivers never overwrite their live approved profile directly.
+          // Stage edits into pendingProfileUpdates for SeseHub approval.
+          await docRef.set({
+            'pendingProfileUpdates': {fieldId: newValue},
+            'isPendingProfileUpdate': true,
+            'profileUpdateSubmittedAt': FieldValue.serverTimestamp(),
+            'profileUpdateRejectionReason': '',
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+          return;
+        }
+
         await docRef.update({
           fieldId: newValue,
           // Remove just this field from the fieldReviewStatus map so the hub

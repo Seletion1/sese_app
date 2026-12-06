@@ -127,6 +127,9 @@ export const onHubDriverReviewAlert = onDocumentWritten(
       timestampKey(after.renewalSubmittedAt) !==
         timestampKey(before.renewalSubmittedAt);
 
+    const wasPendingEdit = before.isPendingProfileUpdate === true;
+    const isNowPendingEdit = after.isPendingProfileUpdate === true;
+
     if (!wasPendingKyc && isNowPendingKyc) {
       await sendHubReviewAlert({
         title: "Driver Verification Pending",
@@ -143,10 +146,18 @@ export const onHubDriverReviewAlert = onDocumentWritten(
         targetTab: "fleet",
         docId: driverId,
       });
+    } else if (!wasPendingEdit && isNowPendingEdit) {
+      await sendHubReviewAlert({
+        title: "Driver Profile Edit Pending",
+        body: `${name} requested profile changes awaiting Hub approval.`,
+        type: "driver_profile_edit",
+        targetTab: "fleet",
+        docId: driverId,
+      });
     } else if (renewalChanged) {
       await sendHubReviewAlert({
         title: "Driver Document Renewal",
-        body: `${name} uploaded a renewed compliance document.`,
+        body: `${name} uploaded a renewed compliance document for verification.`,
         type: "driver_doc_renewal",
         targetTab: "fleet",
         docId: driverId,
@@ -188,6 +199,9 @@ export const onHubCustomerReviewAlert = onDocumentWritten(
       afterPendingPhoto.length > 0 &&
       afterPendingPhoto !== String(before.pendingPhotoUrl ?? "").trim();
 
+    const wasPendingEdit = before.isPendingProfileUpdate === true;
+    const isNowPendingEdit = after.isPendingProfileUpdate === true;
+
     if (!wasPendingKyc && isNowPendingKyc) {
       await sendHubReviewAlert({
         title: "Customer KYC Pending",
@@ -201,6 +215,14 @@ export const onHubCustomerReviewAlert = onDocumentWritten(
         title: "Customer Photo Needs Approval",
         body: `${name} added or updated a profile photo awaiting approval.`,
         type: "customer_photo_review",
+        targetTab: "fleet",
+        docId: userId,
+      });
+    } else if (!wasPendingEdit && isNowPendingEdit) {
+      await sendHubReviewAlert({
+        title: "Customer Profile Edit Pending",
+        body: `${name} requested profile changes awaiting Hub approval.`,
+        type: "customer_profile_edit",
         targetTab: "fleet",
         docId: userId,
       });

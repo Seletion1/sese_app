@@ -912,6 +912,18 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   // Suspension gate: banned customers cannot create trips even when SDK-cached
   // Firestore rules have not yet propagated.
   await requireAccountActive(customerId, "customer");
+  const custSnap = await db().collection("users").doc(customerId).get();
+  if (custSnap.exists && custSnap.data()?.complianceBlocked === true) {
+    const reason = String(
+      custSnap.data()?.complianceBlockedReason ??
+        custSnap.data()?.rejectionReason ??
+        "Update your profile to resolve the compliance notice."
+    ).trim();
+    throw new HttpsError(
+      "failed-precondition",
+      `Account verification revoked — booking is paused until resolved: ${reason}`
+    );
+  }
   const d = request.data ?? {};
 
   const pickupPhone = normalizePhone(d.pickupPhone ?? d.pickup?.phone);
@@ -2499,6 +2511,22 @@ export const acceptTrip = guardedOnCall(async (request) => {
   // (verification status), but we also gate on the shared user record here
   // so a banned driver with a still-valid driver doc cannot slip through.
   await requireAccountActive(driverId, "driver");
+  const drvSnap = await db().collection("drivers").doc(driverId).get();
+  if (
+    drvSnap.exists &&
+    (drvSnap.data()?.complianceBlocked === true ||
+      drvSnap.data()?.isProfileVerified === false)
+  ) {
+    const reason = String(
+      drvSnap.data()?.complianceBlockedReason ??
+        drvSnap.data()?.rejectionReason ??
+        "Resolve your verification status in Profile before accepting trips."
+    ).trim();
+    throw new HttpsError(
+      "failed-precondition",
+      `Driver access paused until verification is resolved: ${reason}`
+    );
+  }
 
   const snapshot = await driverSnapshot(driverId);
   await db().runTransaction(async (tx) => {

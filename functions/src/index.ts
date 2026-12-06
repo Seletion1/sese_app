@@ -171,6 +171,7 @@ export {
   syncDriverDocumentCompliance,
   sweepDriverDocumentCompliance,
   submitDocumentRenewal,
+  hubReviewDocumentRenewal,
   setDriverDocumentOverride,
 } from "./documentCompliance";
 
@@ -211,6 +212,7 @@ export {
   submitCustomerKyc,
   resolveUnifiedAccount,
   hubFlagOrRevokeVerification,
+  hubReviewProfileUpdate,
 } from "./uniqueIdentifiers";
 
 interface CalculateFareData {

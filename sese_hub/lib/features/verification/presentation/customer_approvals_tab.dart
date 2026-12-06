@@ -176,6 +176,8 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
           'isPendingReview': false,
           'isProfileVerified': true,
           CustomerVerification.fieldIsVerified: true,
+          'complianceBlocked': false,
+          'complianceBlockedReason': '',
           'rejectionReason': '',
           CustomerVerification.fieldRejectionReason: '',
           'reviewedAt': FieldValue.serverTimestamp(),

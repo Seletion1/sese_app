@@ -357,6 +357,11 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                 complianceNote: complianceNote,
                 rejectionReason: rejectionReason,
               ),
+              PendingProfileUpdatesCard(
+                targetCollection: 'users',
+                targetUid: customerId,
+                liveData: data,
+              ),
 
               // 🚨 Emergency Contact Card (Prominent Callout)
               Card(

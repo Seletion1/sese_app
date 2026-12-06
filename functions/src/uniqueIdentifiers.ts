@@ -689,6 +689,7 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
   await requireAccountActive(uid);
 
   const data = request.data ?? {};
+  let stagedProfileEdit = false;
 
   await db().runTransaction(async (tx) => {
     const userRef = db().collection("users").doc(uid);
@@ -929,6 +930,98 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       updates.kycData = { ...existingKyc, ...data.kycData };
     }
 
+    if (isVerifiedAccount && data.resubmit !== true) {
+      // Verified accounts NEVER overwrite their live approved profile directly.
+      // Stage changed profile fields into `pendingProfileUpdates` for Hub review.
+      const candidateFields: Record<string, any> = {};
+      if (incomingFirst !== undefined) candidateFields.firstName = incomingFirst;
+      if (incomingMiddle !== undefined) candidateFields.middleName = incomingMiddle;
+      if (incomingLast !== undefined) candidateFields.lastName = incomingLast;
+      if (computedFullName) candidateFields.fullName = computedFullName;
+      if (data.phoneNumber) candidateFields.phoneNumber = targetPhone;
+      if (rawSecPhone !== undefined) {
+        candidateFields.secondaryPhoneNumber = String(rawSecPhone ?? "").trim();
+      }
+      if (data.email !== undefined) candidateFields.email = targetEmail;
+      if (rawAddress !== undefined) {
+        candidateFields.residentialAddress = String(rawAddress).trim();
+      }
+      if (rawNin !== undefined) {
+        candidateFields.nationalIdentificationNumber = normalizeIdentifier("nin", rawNin);
+      }
+      if (data.dateOfBirth !== undefined) candidateFields.dateOfBirth = data.dateOfBirth;
+      if (data.gender !== undefined) candidateFields.gender = data.gender;
+      if (data.occupation !== undefined) candidateFields.occupation = data.occupation;
+      if (data.orgName !== undefined) candidateFields.orgName = data.orgName;
+
+      const diffFields: Record<string, any> = {};
+      for (const [k, v] of Object.entries(candidateFields)) {
+        const prev = String(current[k] ?? "").trim();
+        const next = String(v ?? "").trim();
+        if (next !== prev) {
+          diffFields[k] = v;
+        }
+      }
+
+      const stagedUserUpdates: Record<string, any> = { updatedAt: now };
+      if (updates.pendingPhotoUrl) {
+        stagedUserUpdates.pendingPhotoUrl = updates.pendingPhotoUrl;
+        stagedUserUpdates.isPendingPhotoReview = true;
+        stagedUserUpdates.photoVerificationStatus = "pending_review";
+        stagedUserUpdates.photoRejectionReason = "";
+        stagedUserUpdates.photoResubmittedAt = now;
+      }
+      if (Object.keys(diffFields).length > 0) {
+        const existingPending =
+          current.pendingProfileUpdates &&
+          typeof current.pendingProfileUpdates === "object"
+            ? current.pendingProfileUpdates
+            : {};
+        stagedUserUpdates.pendingProfileUpdates = {
+          ...existingPending,
+          ...diffFields,
+        };
+        stagedUserUpdates.isPendingProfileUpdate = true;
+        stagedUserUpdates.profileUpdateSubmittedAt = now;
+        stagedUserUpdates.profileUpdateRejectionReason = "";
+        stagedProfileEdit = true;
+      }
+
+      if (userSnap.exists) {
+        tx.update(userRef, stagedUserUpdates);
+      } else {
+        tx.set(userRef, { ...stagedUserUpdates, createdAt: now }, { merge: true });
+      }
+
+      const role = String(current.role ?? "");
+      if (
+        (driverSnap.exists || role === "driver" || role === "both") &&
+        Object.keys(diffFields).length > 0
+      ) {
+        const existingDriverPending =
+          driverSnap.exists &&
+          driverSnap.data()?.pendingProfileUpdates &&
+          typeof driverSnap.data()?.pendingProfileUpdates === "object"
+            ? driverSnap.data()?.pendingProfileUpdates
+            : {};
+        tx.set(
+          driverRef,
+          {
+            pendingProfileUpdates: {
+              ...existingDriverPending,
+              ...diffFields,
+            },
+            isPendingProfileUpdate: true,
+            profileUpdateSubmittedAt: now,
+            profileUpdateRejectionReason: "",
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      return;
+    }
+
     if (userSnap.exists) {
       tx.update(userRef, updates);
     } else {
@@ -968,7 +1061,10 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
   return {
     success: true,
     uid,
-    message: "Profile updated successfully with verified credentials.",
+    staged: stagedProfileEdit,
+    message: stagedProfileEdit
+      ? "Your profile changes have been submitted for SeseHub approval. Your existing approved profile remains live until reviewed."
+      : "Profile updated successfully with verified credentials.",
   };
 });
 
@@ -1554,6 +1650,13 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
             ? normalizeIdentifier("nin", String((data as any).nationalIdentificationNumber))
             : "");
 
+      const effectiveDriverEmail = String(
+        request.auth?.token.email ??
+          (userSnap.exists ? userSnap.data()?.email : "") ??
+          old.email ??
+          ""
+      ).trim();
+
       tx.set(
         driverRef,
         {
@@ -1562,6 +1665,7 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           middleName,
           lastName,
           fullName,
+          ...(effectiveDriverEmail ? { email: effectiveDriverEmail } : {}),
           phoneNumber: normPhone,
           phoneNumberE164: normPhone,
           dateOfBirth: data.dateOfBirth,
@@ -2072,6 +2176,8 @@ export const hubFlagOrRevokeVerification = hubAdminOnCall<
       updates.isProfileVerified = false;
       updates.isPendingReview = false;
       updates.rejectionReason = cleanedReason;
+      updates.complianceBlocked = true;
+      updates.complianceBlockedReason = cleanedReason;
       updates.revokedAt = now;
       updates.revokedBy = actorEmail || actorUid;
 
@@ -2089,6 +2195,8 @@ export const hubFlagOrRevokeVerification = hubAdminOnCall<
       updates.isProfileVerified = false;
       updates.isPendingReview = true;
       updates.rejectionReason = cleanedReason;
+      updates.complianceBlocked = true;
+      updates.complianceBlockedReason = cleanedReason;
       updates.revokedAt = now;
       updates.revokedBy = actorEmail || actorUid;
 
@@ -2104,30 +2212,71 @@ export const hubFlagOrRevokeVerification = hubAdminOnCall<
     }
 
     tx.set(targetRef, updates, { merge: true });
+    if (targetCollection === "drivers" && action !== "note") {
+      tx.set(
+        db().collection("driver_status").doc(targetUid),
+        {
+          isOnline: false,
+          canGoOnline: false,
+          complianceBlocked: true,
+          complianceBlockedReason: cleanedReason,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
   });
 
   if (data.notifyUser !== false) {
     const isRejected = action === "revoke_rejected";
     const isPending = action === "revoke_pending";
     const title = isRejected
-      ? "Verification Requires Attention"
+      ? "Verification Revoked — Action Required ⚠️"
       : isPending
-        ? "Account Under Re-Review"
+        ? "Account Under Compliance Re-Review"
         : "Account Compliance Notice";
     const body = isRejected
-      ? `Your verification was revoked and needs updates: ${cleanedReason}`
+      ? `Your verification was revoked and access is paused until resolved: ${cleanedReason}`
       : isPending
-        ? `Your verification was moved back to review: ${cleanedReason}`
+        ? `Your account was moved back to review and access is paused: ${cleanedReason}`
         : cleanedNote;
 
-    await targetRef.collection("notifications").add({
-      title,
-      body,
-      type: "verification_compliance",
-      action,
-      isRead: false,
-      createdAt: now,
-    });
+    // Always write to users/{uid}/notifications because sese_ride's
+    // NotificationInboxScreen reads from users/{uid}/notifications for all roles.
+    await db()
+      .collection("users")
+      .doc(targetUid)
+      .collection("notifications")
+      .add({
+        title,
+        body,
+        type: "verification_compliance",
+        action,
+        isRead: false,
+        createdAt: now,
+      });
+
+    const fcmTopic =
+      targetCollection === "drivers"
+        ? `driver_${targetUid}`
+        : `user_${targetUid}`;
+    await admin
+      .messaging()
+      .send({
+        topic: fcmTopic,
+        notification: { title, body },
+        android: {
+          priority: "high",
+          notification: { sound: "sese_alert_chime", channelId: "sese_system" },
+        },
+        apns: { payload: { aps: { sound: "default" } } },
+        data: {
+          type: "verification_compliance",
+          action,
+          reason: cleanedReason || cleanedNote,
+        },
+      })
+      .catch(() => {});
   }
 
   await writeOperationalAuditLog({
@@ -2145,4 +2294,175 @@ export const hubFlagOrRevokeVerification = hubAdminOnCall<
     targetUid,
     action,
   };
+});
+
+// ── 10. Callable: hubReviewProfileUpdate ────────────────────────────────────
+
+export interface HubReviewProfileUpdateData {
+  targetCollection: "users" | "drivers";
+  targetUid: string;
+  approved: boolean;
+  rejectionReason?: string;
+}
+
+/**
+ * Callable: hubReviewProfileUpdate
+ * Approves or rejects staged `pendingProfileUpdates` submitted by an already
+ * verified user or driver. Live approved fields remain untouched until approved.
+ */
+export const hubReviewProfileUpdate = hubAdminOnCall<
+  HubReviewProfileUpdateData
+>(async (request) => {
+  await assertHubStaffOrAdmin(request.auth);
+
+  const actorUid = request.auth?.uid ?? "";
+  const actorEmail = String(request.auth?.token.email ?? "").trim();
+  const data = request.data ?? ({} as HubReviewProfileUpdateData);
+
+  const targetCollection = String(data.targetCollection ?? "").trim();
+  if (targetCollection !== "users" && targetCollection !== "drivers") {
+    throw new HttpsError(
+      "invalid-argument",
+      "targetCollection must be 'users' or 'drivers'."
+    );
+  }
+  const targetUid = String(data.targetUid ?? "").trim();
+  if (!targetUid) {
+    throw new HttpsError("invalid-argument", "targetUid is required.");
+  }
+
+  const approved = data.approved === true;
+  const reason = String(data.rejectionReason ?? "").trim();
+  const now = admin.firestore.FieldValue.serverTimestamp();
+
+  const userRef = db().collection("users").doc(targetUid);
+  const driverRef = db().collection("drivers").doc(targetUid);
+
+  let appliedFields: Record<string, any> = {};
+
+  await db().runTransaction(async (tx) => {
+    const [userSnap, driverSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(driverRef),
+    ]);
+    const primarySnap = targetCollection === "drivers" ? driverSnap : userSnap;
+    if (!primarySnap.exists) {
+      throw new HttpsError(
+        "not-found",
+        `Account ${targetCollection}/${targetUid} was not found.`
+      );
+    }
+
+    const primaryData = primarySnap.data() ?? {};
+    const pending =
+      primaryData.pendingProfileUpdates &&
+      typeof primaryData.pendingProfileUpdates === "object"
+        ? (primaryData.pendingProfileUpdates as Record<string, any>)
+        : {};
+
+    if (approved) {
+      if (Object.keys(pending).length === 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No staged profile updates found to approve."
+        );
+      }
+      appliedFields = { ...pending };
+      const clearMeta = {
+        pendingProfileUpdates: admin.firestore.FieldValue.delete(),
+        isPendingProfileUpdate: false,
+        profileUpdateRejectionReason: "",
+        reviewedAt: now,
+        reviewedBy: actorEmail || actorUid,
+        updatedAt: now,
+      };
+      const liveUpdate: Record<string, any> = {
+        ...appliedFields,
+        ...(appliedFields.phoneNumber
+          ? { phoneNumberE164: appliedFields.phoneNumber }
+          : {}),
+        ...clearMeta,
+      };
+
+      if (userSnap.exists) {
+        tx.set(userRef, liveUpdate, { merge: true });
+      }
+      if (driverSnap.exists) {
+        tx.set(driverRef, liveUpdate, { merge: true });
+      }
+    } else {
+      const rejectMeta = {
+        pendingProfileUpdates: admin.firestore.FieldValue.delete(),
+        isPendingProfileUpdate: false,
+        profileUpdateRejectionReason:
+          reason || "Your requested profile changes were not approved.",
+        updatedAt: now,
+      };
+      if (userSnap.exists) tx.set(userRef, rejectMeta, { merge: true });
+      if (driverSnap.exists) tx.set(driverRef, rejectMeta, { merge: true });
+    }
+  });
+
+  if (approved && appliedFields.fullName) {
+    await userRef
+      .collection("public")
+      .doc("profile")
+      .set(
+        {
+          fullName: String(appliedFields.fullName),
+          displayName: String(appliedFields.fullName),
+          updatedAt: now,
+        },
+        { merge: true }
+      )
+      .catch(() => {});
+  }
+
+  const title = approved
+    ? "Profile Changes Approved ✅"
+    : "Profile Changes Not Approved ⚠️";
+  const body = approved
+    ? "Your requested profile updates have been approved by SeseHub and are now live."
+    : `Your requested profile updates were not approved: ${reason || "Check your profile details and resubmit."}`;
+
+  await userRef.collection("notifications").add({
+    title,
+    body,
+    type: approved ? "profile_update_approved" : "profile_update_rejected",
+    isRead: false,
+    createdAt: now,
+  });
+
+  const fcmTopic =
+    targetCollection === "drivers"
+      ? `driver_${targetUid}`
+      : `user_${targetUid}`;
+  await admin
+    .messaging()
+    .send({
+      topic: fcmTopic,
+      notification: { title, body },
+      android: {
+        priority: "high",
+        notification: { sound: "sese_alert_chime", channelId: "sese_system" },
+      },
+      apns: { payload: { aps: { sound: "default" } } },
+      data: {
+        type: approved ? "profile_update_approved" : "profile_update_rejected",
+      },
+    })
+    .catch(() => {});
+
+  await writeOperationalAuditLog({
+    actorUid,
+    actorEmail,
+    action: approved ? "profile_update_approved" : "profile_update_rejected",
+    targetCollection,
+    targetDocId: targetUid,
+    reason: approved
+      ? `Approved fields: ${Object.keys(appliedFields).join(", ")}`
+      : reason || "Rejected staged profile edits",
+  });
+
+  return { success: true, approved };
 });

@@ -38,6 +38,8 @@ export interface DocumentComplianceEvaluation {
   expiring7dItems: TrackedDocExpiryItem[];
   expiring3dItems: TrackedDocExpiryItem[];
   adminOverrideActive: boolean;
+  graceActive: boolean;
+  graceExpiresAtMs: number | null;
   isOrderPaused: boolean;
   pausedReason: string;
 }
@@ -168,6 +170,9 @@ export function evaluateDriverDocumentCompliance(
     overrideRaw.enabled === true &&
     (!overrideExp || overrideExp.getTime() > nowMs);
 
+  const graceExp = parseComplianceDate(driverData.documentGraceExpiresAt);
+  const graceActive = graceExp !== null && graceExp.getTime() > nowMs;
+
   const expiredItems = items.filter((i) => i.expired);
   const expiring7dItems = items.filter(
     (i) => !i.expired && i.remainingMs <= SEVEN_DAYS_MS
@@ -176,9 +181,10 @@ export function evaluateDriverDocumentCompliance(
     (i) => !i.expired && i.remainingMs <= THREE_DAYS_MS
   );
 
-  const isOrderPaused = expiredItems.length > 0 && !adminOverrideActive;
+  const isOrderPaused =
+    expiredItems.length > 0 && !adminOverrideActive && !graceActive;
   const pausedReason = isOrderPaused
-    ? `${expiredItems.map((i) => i.label).join(", ")} expired. Upload replacement document with a valid expiry date to resume receiving orders.`
+    ? `${expiredItems.map((i) => i.label).join(", ")} expired. Upload replacement document for SeseHub verification to resume receiving orders.`
     : "";
 
   return {
@@ -187,6 +193,8 @@ export function evaluateDriverDocumentCompliance(
     expiring7dItems,
     expiring3dItems,
     adminOverrideActive,
+    graceActive,
+    graceExpiresAtMs: graceExp ? graceExp.getTime() : null,
     isOrderPaused,
     pausedReason,
   };
@@ -252,8 +260,67 @@ async function syncSingleDriverCompliance(
   }));
 
   const nowMs = Date.now();
-  const evaluation = evaluateDriverDocumentCompliance(driverData, vehicles, nowMs);
+  let effectiveDriverData = driverData;
+  let evaluation = evaluateDriverDocumentCompliance(effectiveDriverData, vehicles, nowMs);
   const todayKey = dateStampKey(nowMs);
+
+  // One-time 24-hour grace day: the very first time a driver has an expired
+  // document (and has not already used their one-time grace day), grant 24h
+  // to upload a replacement for Hub review before dispatch pauses.
+  if (
+    evaluation.expiredItems.length > 0 &&
+    !evaluation.adminOverrideActive &&
+    !evaluation.graceActive &&
+    effectiveDriverData.documentGraceUsed !== true
+  ) {
+    const graceExpiresIso = new Date(nowMs + DAY_MS).toISOString();
+    await db()
+      .collection("drivers")
+      .doc(driverId)
+      .set(
+        {
+          documentGraceUsed: true,
+          documentGraceStartedAt: admin.firestore.FieldValue.serverTimestamp(),
+          documentGraceExpiresAt: graceExpiresIso,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    effectiveDriverData = {
+      ...effectiveDriverData,
+      documentGraceUsed: true,
+      documentGraceExpiresAt: graceExpiresIso,
+    };
+    evaluation = evaluateDriverDocumentCompliance(effectiveDriverData, vehicles, nowMs);
+
+    const expiredLabels = evaluation.expiredItems.map((i) => i.label).join(", ");
+    await db()
+      .collection("users")
+      .doc(driverId)
+      .collection("notifications")
+      .add({
+        title: "24-Hour Grace Day Active ⏳",
+        body: `${expiredLabels} expired. You have a one-time 24-hour grace window to upload a replacement for SeseHub verification before dispatch pauses.`,
+        type: "document_grace_active",
+        isRead: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    await admin
+      .messaging()
+      .send({
+        topic: `driver_${driverId}`,
+        notification: {
+          title: "24-Hour Grace Day Active ⏳",
+          body: `${expiredLabels} expired. Upload replacement within 24 hours for SeseHub approval.`,
+        },
+        android: {
+          priority: "high",
+          notification: { sound: "sese_alert_chime", channelId: "sese_system" },
+        },
+        data: { type: "document_grace_active" },
+      })
+      .catch(() => {});
+  }
 
   // Persist compliance pause mirror on driver doc cleanly if changed
   const prevPaused = driverData.complianceOrderPaused === true;
@@ -461,66 +528,68 @@ export const submitDocumentRenewal = guardedOnCall<RenewalPayload>(
 
     const expIso = expDate.toISOString();
     const slotKey = String(data.documentSlotKey ?? data.docKey ?? "").trim();
+    const driverRef = db().collection("drivers").doc(uid);
+    const nowTs = admin.firestore.FieldValue.serverTimestamp();
+
+    let renewalKey = "";
+    let slotLabel = "";
+    let vehicleId = "";
 
     if (source === "vehicle") {
-      const vehicleId = String(data.vehicleId ?? "").trim();
+      vehicleId = String(data.vehicleId ?? "").trim();
       if (!vehicleId || !slotKey) {
         throw new HttpsError(
           "invalid-argument",
           "vehicleId and documentSlotKey are required for vehicle document renewals."
         );
       }
-      const vehRef = db()
-        .collection("drivers")
-        .doc(uid)
-        .collection("vehicles")
-        .doc(vehicleId);
+      const vehRef = driverRef.collection("vehicles").doc(vehicleId);
       const vehSnap = await vehRef.get();
       if (!vehSnap.exists) {
         throw new HttpsError("not-found", "Vehicle record not found.");
       }
-
-      const slotLabel = VEHICLE_SLOT_LABELS[slotKey] ?? slotKey;
-      await vehRef.set(
-        {
-          documents: { [slotLabel]: documentUrl },
-          documentExpiries: { [slotKey]: expIso },
-          renewalSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedAt: expIso.slice(0, 10) ? new Date().toISOString() : admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const plate = String(
+        vehSnap.data()?.licensePlate ?? vehSnap.data()?.plateNumber ?? ""
+      ).trim();
+      slotLabel = `${VEHICLE_SLOT_LABELS[slotKey] ?? slotKey}${plate ? ` (${plate})` : ""}`;
+      renewalKey = `vehicle_${vehicleId}_${slotKey}`.replace(/[^a-zA-Z0-9_]/g, "_");
     } else {
-      const docKey = String(data.docKey ?? "").trim();
-      const existingSnap = await db().collection("drivers").doc(uid).get();
-      const existingIdType = String(existingSnap.data()?.idType ?? "")
-        .trim()
-        .toLowerCase();
-      const driverUpdate: Record<string, unknown> = {
-        renewalSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: new Date().toISOString(),
-      };
-      if (docKey === "driver_inspection") {
-        driverUpdate.inspectionExpiry = expIso;
-        driverUpdate.inspectionRenewalUrl = documentUrl;
-      } else if (docKey === "driver_insurance") {
-        driverUpdate.insuranceExpiry = expIso;
-        driverUpdate.insuranceRenewalUrl = documentUrl;
-      } else if (docKey === "driver_license") {
-        driverUpdate.licenseExpiry = expIso;
-        driverUpdate.licenseRenewalUrl = documentUrl;
-        if (existingIdType.includes("license")) {
-          driverUpdate.idExpiryDate = expIso;
-          driverUpdate.idFrontUrl = documentUrl;
-        }
-      } else {
-        driverUpdate.idExpiryDate = expIso;
-        driverUpdate.idFrontUrl = documentUrl;
-      }
-      await db().collection("drivers").doc(uid).set(driverUpdate, { merge: true });
+      const docKey = String(data.docKey ?? slotKey ?? "driver_license").trim();
+      renewalKey = docKey.replace(/[^a-zA-Z0-9_]/g, "_");
+      slotLabel =
+        docKey === "driver_inspection"
+          ? "Vehicle Inspection"
+          : docKey === "driver_insurance"
+            ? "Vehicle Insurance"
+            : docKey === "driver_license"
+              ? "Driver's License"
+              : "Government ID";
     }
 
-    const updatedDriverSnap = await db().collection("drivers").doc(uid).get();
+    // Strict verification: stage renewal for SeseHub approval — never self-approve
+    // or overwrite live verified expiry dates until Hub reviews it.
+    await driverRef.set(
+      {
+        pendingDocumentRenewals: {
+          [renewalKey]: {
+            source,
+            vehicleId,
+            docKey: slotKey || renewalKey,
+            slotLabel,
+            documentUrl,
+            proposedExpiresAt: expIso,
+            status: "pending_review",
+            submittedAt: nowTs,
+          },
+        },
+        hasPendingDocumentRenewal: true,
+        renewalSubmittedAt: nowTs,
+        updatedAt: nowTs,
+      },
+      { merge: true }
+    );
+
+    const updatedDriverSnap = await driverRef.get();
     const evaluation = await syncSingleDriverCompliance(
       uid,
       (updatedDriverSnap.data() ?? {}) as Record<string, unknown>
@@ -528,6 +597,177 @@ export const submitDocumentRenewal = guardedOnCall<RenewalPayload>(
 
     return {
       success: true,
+      pendingReview: true,
+      renewalKey,
+      isOrderPaused: evaluation.isOrderPaused,
+      pausedReason: evaluation.pausedReason,
+      message:
+        "Document renewal uploaded and submitted to SeseHub for verification.",
+    };
+  }
+);
+
+interface ReviewDocRenewalPayload {
+  driverId?: string;
+  renewalKey?: string;
+  approved?: boolean;
+  rejectionReason?: string;
+}
+
+/**
+ * Hub Admin / Staff callable to verify & approve (or reject) a staged driver or
+ * vehicle document renewal. Only upon Hub approval does the new expiry date
+ * take effect and clear compliance pause.
+ */
+export const hubReviewDocumentRenewal = hubAdminOnCall<ReviewDocRenewalPayload>(
+  async (request) => {
+    await assertHubStaffOrAdmin(request.auth);
+
+    const actorUid = request.auth?.uid ?? "";
+    const actorEmail = String(request.auth?.token?.email ?? "").trim();
+    const driverId = String(request.data?.driverId ?? "").trim();
+    const renewalKey = String(request.data?.renewalKey ?? "").trim();
+    const approved = request.data?.approved === true;
+    const reason = String(request.data?.rejectionReason ?? "").trim();
+
+    if (!driverId || !renewalKey) {
+      throw new HttpsError(
+        "invalid-argument",
+        "driverId and renewalKey are required."
+      );
+    }
+
+    const driverRef = db().collection("drivers").doc(driverId);
+    const driverSnap = await driverRef.get();
+    if (!driverSnap.exists) {
+      throw new HttpsError("not-found", "Driver record not found.");
+    }
+
+    const driverData = (driverSnap.data() ?? {}) as Record<string, any>;
+    const pendingMap =
+      driverData.pendingDocumentRenewals &&
+      typeof driverData.pendingDocumentRenewals === "object"
+        ? { ...(driverData.pendingDocumentRenewals as Record<string, any>) }
+        : {};
+    const entry = pendingMap[renewalKey];
+    if (!entry || typeof entry !== "object") {
+      throw new HttpsError(
+        "not-found",
+        "Pending document renewal entry not found."
+      );
+    }
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    const slotLabel = String(entry.slotLabel ?? renewalKey);
+
+    if (approved) {
+      const source = String(entry.source ?? "driver");
+      const docKey = String(entry.docKey ?? renewalKey);
+      const documentUrl = String(entry.documentUrl ?? "");
+      const expIso = String(entry.proposedExpiresAt ?? "");
+
+      if (source === "vehicle") {
+        const vehicleId = String(entry.vehicleId ?? "").trim();
+        const vehRef = driverRef.collection("vehicles").doc(vehicleId);
+        const vehSlotLabel = VEHICLE_SLOT_LABELS[docKey] ?? docKey;
+        await vehRef.set(
+          {
+            documents: { [vehSlotLabel]: documentUrl },
+            documentExpiries: { [docKey]: expIso },
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } else {
+        const existingIdType = String(driverData.idType ?? "")
+          .trim()
+          .toLowerCase();
+        const driverUpdate: Record<string, unknown> = { updatedAt: now };
+        if (docKey === "driver_inspection") {
+          driverUpdate.inspectionExpiry = expIso;
+          driverUpdate.inspectionRenewalUrl = documentUrl;
+        } else if (docKey === "driver_insurance") {
+          driverUpdate.insuranceExpiry = expIso;
+          driverUpdate.insuranceRenewalUrl = documentUrl;
+        } else if (docKey === "driver_license") {
+          driverUpdate.licenseExpiry = expIso;
+          driverUpdate.licenseRenewalUrl = documentUrl;
+          if (existingIdType.includes("license")) {
+            driverUpdate.idExpiryDate = expIso;
+            driverUpdate.idFrontUrl = documentUrl;
+          }
+        } else {
+          driverUpdate.idExpiryDate = expIso;
+          driverUpdate.idFrontUrl = documentUrl;
+        }
+        await driverRef.set(driverUpdate, { merge: true });
+      }
+    }
+
+    delete pendingMap[renewalKey];
+    await driverRef.update({
+      [`pendingDocumentRenewals.${renewalKey}`]:
+        admin.firestore.FieldValue.delete(),
+      hasPendingDocumentRenewal: Object.keys(pendingMap).length > 0,
+      updatedAt: now,
+    });
+
+    const refreshedSnap = await driverRef.get();
+    const evaluation = await syncSingleDriverCompliance(
+      driverId,
+      (refreshedSnap.data() ?? {}) as Record<string, unknown>
+    );
+
+    const title = approved
+      ? `${slotLabel} Verified ✅`
+      : `${slotLabel} Renewal Not Approved ⚠️`;
+    const body = approved
+      ? `Your renewed ${slotLabel} was verified by SeseHub.`
+      : `Your ${slotLabel} renewal was rejected: ${reason || "Please upload a clearer valid document."}`;
+
+    await db()
+      .collection("users")
+      .doc(driverId)
+      .collection("notifications")
+      .add({
+        title,
+        body,
+        type: approved ? "document_renewal_approved" : "document_renewal_rejected",
+        isRead: false,
+        createdAt: now,
+      });
+
+    await admin
+      .messaging()
+      .send({
+        topic: `driver_${driverId}`,
+        notification: { title, body },
+        android: {
+          priority: "high",
+          notification: { sound: "sese_alert_chime", channelId: "sese_system" },
+        },
+        data: {
+          type: approved
+            ? "document_renewal_approved"
+            : "document_renewal_rejected",
+        },
+      })
+      .catch(() => {});
+
+    await writeOperationalAuditLog({
+      actorUid,
+      actorEmail,
+      action: approved
+        ? "document_renewal_approved"
+        : "document_renewal_rejected",
+      targetCollection: "drivers",
+      targetDocId: driverId,
+      reason: approved ? `Approved ${slotLabel}` : reason || `Rejected ${slotLabel}`,
+    });
+
+    return {
+      success: true,
+      approved,
       isOrderPaused: evaluation.isOrderPaused,
       pausedReason: evaluation.pausedReason,
     };

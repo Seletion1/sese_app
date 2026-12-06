@@ -1618,6 +1618,20 @@
       "callableTrigger": {},
       "entryPoint": "submitDocumentRenewal"
     },
+    "hubReviewDocumentRenewal": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "hubReviewDocumentRenewal"
+    },
     "setDriverDocumentOverride": {
       "platform": "gcfv2",
       "availableMemoryMb": null,
@@ -2023,6 +2037,20 @@
       "labels": {},
       "callableTrigger": {},
       "entryPoint": "hubFlagOrRevokeVerification"
+    },
+    "hubReviewProfileUpdate": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "hubReviewProfileUpdate"
     },
     "calculateFare": {
       "platform": "gcfv2",
