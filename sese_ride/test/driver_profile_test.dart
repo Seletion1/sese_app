@@ -331,12 +331,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Non-empty hub-verified fields are locked; empty licenseNo stays editable.
-      expect(find.byKey(const Key('edit_full_name')), findsNothing);
+      // Approved profiles keep inline Edit actions (edits stage into
+      // pendingProfileChanges for Hub approval rather than overwriting live fields).
+      expect(find.byKey(const Key('edit_full_name')), findsOneWidget);
       expect(find.byKey(const Key('edit_home_/_residential_address')),
-          findsNothing);
+          findsOneWidget);
       expect(find.byKey(const Key('edit_registered_vehicle_type')),
-          findsNothing);
+          findsOneWidget);
       expect(find.byKey(const Key("edit_driver's_license_no")), findsOneWidget);
     });
   });

@@ -65,6 +65,12 @@ class DriverProfile {
   final DateTime? photoResubmittedAt;
   final String photoRejectionReason;
 
+  /// Staged profile edit fields awaiting SeSe Hub approval (live fields stay
+  /// on the previously approved version until approved).
+  final bool hasPendingProfileUpdate;
+  final String pendingUpdateStatus;
+  final Map<String, dynamic> pendingProfileChanges;
+
   const DriverProfile({
     required this.uid,
     this.fullName = '',
@@ -97,11 +103,14 @@ class DriverProfile {
     this.lastPhotoApprovedAt,
     this.photoResubmittedAt,
     this.photoRejectionReason = '',
+    this.hasPendingProfileUpdate = false,
+    this.pendingUpdateStatus = '',
+    this.pendingProfileChanges = const {},
   });
 
   factory DriverProfile.fromMap(String uid, Map<String, dynamic> map) {
     DateTime? when;
-    final raw = map['createdAt'];
+    final raw = map['createdAt'] ?? map['joinedAt'] ?? map['submittedAt'];
     try {
       if (raw != null) when = (raw as dynamic).toDate() as DateTime?;
     } catch (_) {
@@ -225,6 +234,19 @@ class DriverProfile {
           parseDate(map['lastPhotoApprovedAt'] ?? map['profileApprovedAt']),
       photoResubmittedAt: parseDate(map['photoResubmittedAt']),
       photoRejectionReason: (map['photoRejectionReason'] ?? '').toString(),
+      pendingProfileChanges: () {
+        final rawChanges =
+            map['pendingProfileChanges'] ?? map['pendingProfileUpdates'];
+        if (rawChanges is Map) {
+          return Map<String, dynamic>.from(rawChanges);
+        }
+        return const <String, dynamic>{};
+      }(),
+      hasPendingProfileUpdate: map['hasPendingProfileUpdate'] == true ||
+          map['isPendingProfileUpdate'] == true ||
+          (map['pendingUpdateStatus'] ?? '').toString().toLowerCase() ==
+              'pending_review',
+      pendingUpdateStatus: (map['pendingUpdateStatus'] ?? '').toString(),
     );
   }
 
@@ -502,6 +524,21 @@ class DriverProfileService {
     try {
       final docRef = db.collection('drivers').doc(uid);
       final snap = await docRef.get();
+      final canonicalUpdates = <String, dynamic>{fieldId: newValue};
+      if (fieldId == 'licenseNo' || fieldId == 'driversLicenseNumber') {
+        final upper = newValue.toString().trim().toUpperCase();
+        canonicalUpdates['licenseNo'] = upper;
+        canonicalUpdates['driversLicenseNumber'] = upper;
+      } else if (fieldId == 'initialVehicleType' || fieldId == 'vehicleType') {
+        final clean = newValue.toString().trim();
+        canonicalUpdates['initialVehicleType'] = clean;
+        canonicalUpdates['vehicleType'] = clean;
+      } else if (fieldId == 'homeAddress' || fieldId == 'residentialAddress') {
+        final clean = newValue.toString().trim();
+        canonicalUpdates['homeAddress'] = clean;
+        canonicalUpdates['residentialAddress'] = clean;
+      }
+
       if (snap.exists) {
         final existingData = snap.data() ?? const <String, dynamic>{};
         final isVerified = existingData['isProfileVerified'] == true ||
@@ -510,10 +547,14 @@ class DriverProfileService {
 
         if (isVerified) {
           // Verified drivers never overwrite their live approved profile directly.
-          // Stage edits into pendingProfileUpdates for SeseHub approval.
+          // Stage edits into pendingProfileChanges & pendingProfileUpdates for SeseHub approval.
           await docRef.set({
-            'pendingProfileUpdates': {fieldId: newValue},
+            'pendingProfileChanges': canonicalUpdates,
+            'pendingProfileUpdates': canonicalUpdates,
+            'hasPendingProfileUpdate': true,
             'isPendingProfileUpdate': true,
+            'pendingUpdateStatus': 'pending_review',
+            'pendingUpdateSubmittedAt': FieldValue.serverTimestamp(),
             'profileUpdateSubmittedAt': FieldValue.serverTimestamp(),
             'profileUpdateRejectionReason': '',
             'updatedAt': FieldValue.serverTimestamp(),
@@ -522,7 +563,8 @@ class DriverProfileService {
         }
 
         await docRef.update({
-          fieldId: newValue,
+          ...canonicalUpdates,
+          DriverVerification.fieldStatus: 'pending_review',
           // Remove just this field from the fieldReviewStatus map so the hub
           // sees it as fresh when re-reviewing.
           '${DriverVerification.fieldReviewStatus}.$fieldId':
@@ -531,8 +573,8 @@ class DriverProfileService {
         });
       } else {
         await docRef.set({
-          fieldId: newValue,
-          DriverVerification.fieldStatus: DriverVerification.pendingOnboarding,
+          ...canonicalUpdates,
+          DriverVerification.fieldStatus: 'pending_review',
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       }

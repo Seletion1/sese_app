@@ -116,6 +116,16 @@ service cloud.firestore {
            request.resource.data.timezone.size() <= 80));
     }
 
+    // Allows a one-time backfill of `createdAt` ONLY when the document does not
+    // yet contain `createdAt`; once present, `createdAt` is immutable and
+    // tamper-proof against client writes.
+    function isCreatedAtSafeOnUpdate(affected) {
+      return !affected.hasAny(['createdAt']) ||
+        (!('createdAt' in resource.data) &&
+         request.resource.data.createdAt is timestamp &&
+         request.resource.data.createdAt <= request.time + duration.value(5, 'm'));
+    }
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
@@ -653,25 +663,105 @@ service cloud.firestore {
 
     // ===== DRIVERS — onboarding owner write + admin queue read + admin approve =====
     match /drivers/{userId} {
-      function isValidDriverProfileUpdate() {
-        let affected = request.resource.data.diff(resource.data).affectedKeys();
-        let isVerifiedDriver = resource.data.get('isProfileVerified', false) == true;
-        let prevVerificationStatus = resource.data.get('verificationStatus', '');
-        let nextVerificationStatus = request.resource.data.get('verificationStatus', '');
-        let canTransitionVerification =
-          !affected.hasAny(['verificationStatus']) ||
-          ((prevVerificationStatus in ['unverified', 'pending_onboarding', 'rejected', ''] || prevVerificationStatus == null) &&
-           nextVerificationStatus in ['pending_review', 'pending'] &&
-           request.resource.data.get('isProfileVerified', false) == false &&
-           request.resource.data.get('isVehicleVerified', false) == false &&
-           request.resource.data.get('canGoOnline', false) == false &&
-           request.resource.data.get('isActive', false) == false);
-        let isActiveProtected =
-          !affected.hasAny(['isActive']) ||
-          (affected.hasAny(['verificationStatus']) &&
-           resource.data.get('isActive', false) == false &&
-           request.resource.data.get('isActive', false) == false);
+      function isOptionalBoundedDriverString(mapData, field, maxLen) {
+        return !(field in mapData) ||
+          mapData[field] == null ||
+          (mapData[field] is string && mapData[field].size() <= maxLen);
+      }
 
+      function isOptionalBoundedDriverDate(mapData, field) {
+        return !(field in mapData) ||
+          mapData[field] == null ||
+          mapData[field] is timestamp ||
+          (mapData[field] is string && mapData[field].size() <= 64);
+      }
+
+      function areDriverRegistrationFieldsValid(data) {
+        return isOptionalBoundedDriverString(data, 'driversLicenseNumber', 64) &&
+          isOptionalBoundedDriverString(data, 'licenseNo', 64) &&
+          isOptionalBoundedDriverString(data, 'vehicleType', 64) &&
+          isOptionalBoundedDriverString(data, 'initialVehicleType', 64);
+      }
+
+      function isUnchangedStagedSensitiveKey(mapData, prevMap, key) {
+        return !(key in mapData) ||
+          (prevMap is map && (key in prevMap) && mapData[key] == prevMap[key]);
+      }
+
+      function isValidPendingDriverProfileMap(mapData, prevMap) {
+        return mapData is map &&
+          mapData.keys().size() <= 20 &&
+          mapData.keys().hasOnly([
+            'fullName', 'firstName', 'lastName', 'displayName',
+            'dateOfBirth', 'dob', 'gender',
+            'homeAddress', 'residentialAddress', 'address',
+            'country', 'stateOrRegion',
+            'driversLicenseNumber', 'licenseNo',
+            'vehicleType', 'initialVehicleType',
+            'licenseExpiry', 'inspectionExpiry', 'insuranceExpiry',
+            'emergencyContact',
+            'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail'
+          ]) &&
+          isOptionalBoundedDriverString(mapData, 'fullName', 150) &&
+          isOptionalBoundedDriverString(mapData, 'firstName', 80) &&
+          isOptionalBoundedDriverString(mapData, 'lastName', 80) &&
+          isOptionalBoundedDriverString(mapData, 'displayName', 150) &&
+          isOptionalBoundedDriverDate(mapData, 'dateOfBirth') &&
+          isOptionalBoundedDriverDate(mapData, 'dob') &&
+          isOptionalBoundedDriverString(mapData, 'gender', 32) &&
+          isOptionalBoundedDriverString(mapData, 'homeAddress', 300) &&
+          isOptionalBoundedDriverString(mapData, 'residentialAddress', 300) &&
+          isOptionalBoundedDriverString(mapData, 'address', 300) &&
+          isOptionalBoundedDriverString(mapData, 'country', 100) &&
+          isOptionalBoundedDriverString(mapData, 'stateOrRegion', 100) &&
+          isOptionalBoundedDriverString(mapData, 'driversLicenseNumber', 64) &&
+          isOptionalBoundedDriverString(mapData, 'licenseNo', 64) &&
+          isOptionalBoundedDriverString(mapData, 'vehicleType', 64) &&
+          isOptionalBoundedDriverString(mapData, 'initialVehicleType', 64) &&
+          isOptionalBoundedDriverDate(mapData, 'licenseExpiry') &&
+          isOptionalBoundedDriverDate(mapData, 'inspectionExpiry') &&
+          isOptionalBoundedDriverDate(mapData, 'insuranceExpiry') &&
+          (!('emergencyContact' in mapData) ||
+            mapData.emergencyContact == null ||
+            (mapData.emergencyContact is map &&
+             mapData.emergencyContact.keys().hasOnly(['name', 'relationship', 'phone', 'address']) &&
+             isOptionalBoundedDriverString(mapData.emergencyContact, 'name', 120) &&
+             isOptionalBoundedDriverString(mapData.emergencyContact, 'relationship', 64) &&
+             isOptionalBoundedDriverString(mapData.emergencyContact, 'phone', 32) &&
+             isOptionalBoundedDriverString(mapData.emergencyContact, 'address', 300))) &&
+          isUnchangedStagedSensitiveKey(mapData, prevMap, 'phoneNumber') &&
+          isUnchangedStagedSensitiveKey(mapData, prevMap, 'phoneNumberE164') &&
+          isUnchangedStagedSensitiveKey(mapData, prevMap, 'email') &&
+          isUnchangedStagedSensitiveKey(mapData, prevMap, 'normalizedEmail');
+      }
+
+      function areStagedDriverProfileUpdatesValid(affected) {
+        return (!affected.hasAny(['pendingProfileChanges']) ||
+            isValidPendingDriverProfileMap(
+              request.resource.data.pendingProfileChanges,
+              resource.data.get('pendingProfileChanges', {})
+            )) &&
+          (!affected.hasAny(['pendingProfileUpdates']) ||
+            isValidPendingDriverProfileMap(
+              request.resource.data.pendingProfileUpdates,
+              resource.data.get('pendingProfileUpdates', {})
+            )) &&
+          (!affected.hasAny(['hasPendingProfileUpdate']) ||
+            request.resource.data.hasPendingProfileUpdate == true) &&
+          (!affected.hasAny(['isPendingProfileUpdate']) ||
+            request.resource.data.isPendingProfileUpdate == true) &&
+          (!affected.hasAny(['pendingUpdateStatus']) ||
+            request.resource.data.get('pendingUpdateStatus', '') in ['pending_review', 'pending', '']) &&
+          (!affected.hasAny(['pendingUpdateSubmittedAt']) ||
+            request.resource.data.pendingUpdateSubmittedAt is timestamp) &&
+          (!affected.hasAny(['profileUpdateSubmittedAt']) ||
+            request.resource.data.profileUpdateSubmittedAt is timestamp) &&
+          (!affected.hasAny(['profileUpdateRejectionReason']) ||
+            (request.resource.data.profileUpdateRejectionReason is string &&
+             request.resource.data.profileUpdateRejectionReason == ''));
+      }
+
+      function isDriverPhotoUpdateAllowed(affected, isVerifiedDriver) {
         let hasLastPhotoTs =
           ('lastPhotoApprovedAt' in resource.data) && (resource.data.lastPhotoApprovedAt is timestamp);
         let hasProfileApprovedTs =
@@ -682,8 +772,7 @@ service cloud.firestore {
             : (!hasProfileApprovedTs ||
                request.time >= resource.data.profileApprovedAt + duration.value(180, 'd'));
 
-        let isPhotoUpdateAllowed =
-          !affected.hasAny(['lastPhotoApprovedAt']) &&
+        return !affected.hasAny(['lastPhotoApprovedAt']) &&
           ((!isVerifiedDriver && !hasLastPhotoTs) ||
            (!affected.hasAny(['photoUrl', 'photoURL']) &&
             (!affected.hasAny([
@@ -695,17 +784,47 @@ service cloud.firestore {
             ]) ||
              (resource.data.get('isPendingPhotoReview', false) == false &&
               isPhotoCooldownSatisfied))));
+      }
+
+      function isValidDriverProfileUpdate() {
+        let affected = request.resource.data.diff(resource.data).affectedKeys();
+        let isVerifiedDriver = resource.data.get('isProfileVerified', false) == true;
+        let prevVerificationStatus = resource.data.get('verificationStatus', '');
+        let nextVerificationStatus = request.resource.data.get('verificationStatus', '');
+        let isApprovedDriver =
+          isVerifiedDriver || prevVerificationStatus in ['approved', 'APPROVED'];
+        let canTransitionVerification =
+          !affected.hasAny(['verificationStatus']) ||
+          ((prevVerificationStatus in ['unverified', 'pending_onboarding', 'pending', 'PENDING', 'pending_review', 'rejected', ''] || prevVerificationStatus == null) &&
+           nextVerificationStatus in ['pending_review', 'pending'] &&
+           request.resource.data.get('isProfileVerified', false) == false &&
+           request.resource.data.get('isVehicleVerified', false) == false &&
+           request.resource.data.get('canGoOnline', false) == false &&
+           request.resource.data.get('isActive', false) == false);
+        let isActiveProtected =
+          !affected.hasAny(['isActive']) ||
+          (affected.hasAny(['verificationStatus']) &&
+           resource.data.get('isActive', false) == false &&
+           request.resource.data.get('isActive', false) == false);
+
+        // Direct writes to license/vehicle-type fields are allowed only before
+        // approval; once approved, drivers must stage changes inside
+        // `pendingProfileChanges` / `pendingProfileUpdates` for Hub review.
+        let areDirectRegFieldsAllowed =
+          !affected.hasAny(['driversLicenseNumber', 'licenseNo', 'vehicleType', 'initialVehicleType']) ||
+          (!isApprovedDriver && areDriverRegistrationFieldsValid(request.resource.data));
 
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerification &&
+          areDirectRegFieldsAllowed &&
+          areStagedDriverProfileUpdatesValid(affected) &&
+          isCreatedAtSafeOnUpdate(affected) &&
           (!affected.hasAny(['customerVerificationStatus']) ||
             request.resource.data.get('customerVerificationStatus', '') in ['unverified', 'pending', 'pending_review', 'pending_onboarding', '']) &&
-          (!affected.hasAny(['pendingUpdateStatus']) ||
-            request.resource.data.get('pendingUpdateStatus', '') in ['pending', 'pending_review', '']) &&
           (!affected.hasAny(['documentRenewalStatus']) ||
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isActiveProtected &&
-          isPhotoUpdateAllowed &&
+          isDriverPhotoUpdateAllowed(affected, isVerifiedDriver) &&
           areLocaleFieldsValidOnUpdate(affected) &&
           !affected.hasAny([
               'isVerified', 'isProfileVerified',
@@ -736,10 +855,14 @@ service cloud.firestore {
       );
       // On creation, driver cannot pre-seed approved verification, AI review authority fields, compliance overrides, balances, ratings, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
+        areDriverRegistrationFieldsValid(request.resource.data) &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['pendingUpdateStatus']) || request.resource.data.pendingUpdateStatus in ['pending', 'pending_review', '']) &&
+        (!request.resource.data.keys().hasAny(['hasPendingProfileUpdate']) || request.resource.data.hasPendingProfileUpdate == false) &&
+        (!request.resource.data.keys().hasAny(['isPendingProfileUpdate']) || request.resource.data.isPendingProfileUpdate == false) &&
+        (!request.resource.data.keys().hasAny(['pendingProfileChanges', 'pendingProfileUpdates', 'pendingUpdateSubmittedAt', 'profileUpdateSubmittedAt'])) &&
         (!request.resource.data.keys().hasAny(['documentRenewalStatus']) || request.resource.data.documentRenewalStatus in ['pending', 'pending_review', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified']) || request.resource.data.isVerified == false) &&
         (!request.resource.data.keys().hasAny(['isProfileVerified']) || request.resource.data.isProfileVerified == false) &&
@@ -923,6 +1046,7 @@ service cloud.firestore {
           (!affected.hasAny(['documentRenewalStatus']) ||
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isVerificationStateSafe &&
+          isCreatedAtSafeOnUpdate(affected) &&
           areLocaleFieldsValidOnUpdate(affected) &&
           !affected.hasAny([
               'isSuspended', 'role', 'roles', 'isAdmin', 'admin', 'customClaims',

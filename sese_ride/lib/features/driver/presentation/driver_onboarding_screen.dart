@@ -64,6 +64,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   late final TextEditingController _phone;
   late final TextEditingController _address;
   late final TextEditingController _idNumber;
+  late final TextEditingController _driversLicenseNumber;
   late final TextEditingController _kinName;
   late final TextEditingController _kinRelationship;
   late final TextEditingController _kinRelationshipOther;
@@ -85,6 +86,16 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   String _country = 'Nigeria';
   String? _stateOrRegion; // Dynamically dependent on _country
   String _idType = 'NIN';
+  String _vehicleType = 'Car / Sedan';
+
+  static const List<String> _vehicleTypeOptions = [
+    'Motorcycle',
+    'Tricycle (Keke)',
+    'Car / Sedan',
+    'Mini Van',
+    'Cargo Van / Truck',
+    'Bicycle',
+  ];
 
   static const _nigeriaIdTypes = [
     'NIN',
@@ -150,6 +161,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     _phone = TextEditingController(text: initialClean);
     _address = TextEditingController();
     _idNumber = TextEditingController();
+    _driversLicenseNumber = TextEditingController();
     _kinName = TextEditingController();
     _kinRelationship = TextEditingController();
     _kinRelationshipOther = TextEditingController();
@@ -313,6 +325,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     _phone.dispose();
     _address.dispose();
     _idNumber.dispose();
+    _driversLicenseNumber.dispose();
     _kinName.dispose();
     _kinRelationship.dispose();
     _kinRelationshipOther.dispose();
@@ -559,6 +572,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
         longitude: _pin.longitude,
         idType: _idType,
         idNumber: _idNumber.text.trim(),
+        driversLicenseNumber: _driversLicenseNumber.text.trim().toUpperCase(),
+        vehicleType: _vehicleType,
         idExpiryDate: _nonExpiringIdTypes.contains(_idType) ? null : _idExpiryDate,
         idFront: _idFront,
         idBack: _idBack,
@@ -1082,6 +1097,55 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                 validator: (v) =>
                     (v == null || v.trim().isEmpty) ? 'Required' : null,
               ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('onboarding_drivers_license_number'),
+                controller: _driversLicenseNumber,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: "Driver's License No *",
+                  hintText: 'e.g. ABC12345AA01',
+                  prefixIcon: Icon(Icons.badge_outlined),
+                ),
+                onChanged: (v) {
+                  final upper = v.toUpperCase();
+                  if (upper != v) {
+                    _driversLicenseNumber.value = _driversLicenseNumber.value
+                        .copyWith(
+                      text: upper,
+                      selection: TextSelection.collapsed(offset: upper.length),
+                    );
+                  }
+                },
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? "Driver's License Number is required"
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: const Key('onboarding_vehicle_type'),
+                initialValue: _vehicleType,
+                decoration: const InputDecoration(
+                  labelText: 'Registered Vehicle Type *',
+                  prefixIcon: Icon(Icons.directions_car_outlined),
+                ),
+                items: _vehicleTypeOptions
+                    .map(
+                      (t) => DropdownMenuItem<String>(
+                        value: t,
+                        child: Text(t),
+                      ),
+                    )
+                    .toList(),
+                onChanged: _submitting
+                    ? null
+                    : (v) {
+                        if (v != null) setState(() => _vehicleType = v);
+                      },
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Select your registered vehicle type'
+                    : null,
+              ),
               if (!_nonExpiringIdTypes.contains(_idType)) ...[
                 const SizedBox(height: 12),
                 TextFormField(
@@ -1386,6 +1450,8 @@ class DriverOnboardingService {
     required double longitude,
     required String idType,
     required String idNumber,
+    String driversLicenseNumber = '',
+    String vehicleType = '',
     DateTime? idExpiryDate,
     XFile? idFront,
     XFile? idBack,
@@ -1449,6 +1515,14 @@ class DriverOnboardingService {
       'longitude': longitude,
       'idType': idType,
       'idNumber': idNumber,
+      if (driversLicenseNumber.trim().isNotEmpty) ...{
+        'driversLicenseNumber': driversLicenseNumber.trim().toUpperCase(),
+        'licenseNo': driversLicenseNumber.trim().toUpperCase(),
+      },
+      if (vehicleType.trim().isNotEmpty) ...{
+        'vehicleType': vehicleType.trim(),
+        'initialVehicleType': vehicleType.trim(),
+      },
       if (idExpiryDate != null)
         'idExpiryDate': idExpiryDate.toIso8601String(),
       if (idExpiryDate != null &&
@@ -1500,6 +1574,9 @@ class DriverOnboardingService {
           'longitude': longitude,
           'idType': idType,
           'idNumber': idNumber,
+          if (driversLicenseNumber.trim().isNotEmpty)
+            'driversLicenseNumber': driversLicenseNumber.trim().toUpperCase(),
+          if (vehicleType.trim().isNotEmpty) 'vehicleType': vehicleType.trim(),
           if (idExpiryDate != null)
             'idExpiryDate': idExpiryDate.toIso8601String(),
           'idFrontUrl': idFrontUrl,

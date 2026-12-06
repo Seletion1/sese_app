@@ -1,3 +1,5 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
@@ -310,12 +312,18 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
-  /// Opens a dropdown sheet to add or update the vehicle type when unverified
-  /// or rejected.
+  /// Opens a dropdown sheet to add or update the vehicle type.
   Future<void> _editVehicleType({
     DriverProfile? profile,
   }) async {
-    final vehicleTypes = ['Motorcycle', 'Car', 'Van', 'Truck', 'Bicycle'];
+    final vehicleTypes = [
+      'Motorcycle',
+      'Tricycle (Keke)',
+      'Car / Sedan',
+      'Mini Van',
+      'Cargo Van / Truck',
+      'Bicycle',
+    ];
     final picked = await showModalBottomSheet<String>(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -352,8 +360,16 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
           picked,
         );
         if (mounted) {
+          final isVerified = profile?.isProfileVerified == true ||
+              profile?.verificationStatus.toLowerCase() == 'approved';
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Vehicle type updated.')),
+            SnackBar(
+              content: Text(
+                isVerified
+                    ? 'Vehicle type change submitted for SeSe Hub review.'
+                    : 'Vehicle type updated.',
+              ),
+            ),
           );
         }
       } on DriverProfileException catch (e) {
@@ -367,18 +383,46 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
 
   /// A field can only be locked if it has a non-empty value AND has been
   /// verified/approved by SeseHub. Empty or unverified fields stay editable.
-  static bool _isFieldLockedByHub({
-    required String rawValue,
-    required DriverProfile? profile,
-    FieldReviewStatus? fieldStatus,
-  }) {
-    if (rawValue.trim().isEmpty) return false;
-    if (fieldStatus?.isApproved == true) return true;
-    final statusLower =
-        (profile?.verificationStatus ?? '').trim().toLowerCase();
-    return profile?.isProfileVerified == true ||
-        statusLower == DriverVerification.approved ||
-        statusLower == 'verified';
+  bool _didBackfillCreatedAt = false;
+
+  /// Resolves the driver's join date (`drivers.createdAt` -> `users.createdAt` ->
+  /// `FirebaseAuth.currentUser?.metadata.creationTime`), formats as `DD/MM/YYYY`,
+  /// and backfills `createdAt` once onto `drivers/{uid}` & `users/{uid}` if missing.
+  String _formatMemberSince(DateTime? driverCreatedAt) {
+    DateTime? resolved = driverCreatedAt;
+    if (resolved == null && widget.user.createdAt.year > 1970) {
+      resolved = widget.user.createdAt;
+    }
+    if (resolved == null) {
+      try {
+        resolved = fb.FirebaseAuth.instance.currentUser?.metadata.creationTime;
+      } catch (_) {
+        // Unit tests without FirebaseAuth initialized
+      }
+    }
+    if (resolved == null) return '—';
+
+    if (driverCreatedAt == null && !_didBackfillCreatedAt) {
+      _didBackfillCreatedAt = true;
+      final backfillTs = Timestamp.fromDate(resolved.toUtc());
+      try {
+        final db = FirebaseFirestore.instance;
+        db.collection('drivers').doc(widget.user.uid).set(
+          {'createdAt': backfillTs},
+          SetOptions(merge: true),
+        ).catchError((_) {});
+        db.collection('users').doc(widget.user.uid).set(
+          {'createdAt': backfillTs},
+          SetOptions(merge: true),
+        ).catchError((_) {});
+      } catch (_) {}
+    }
+
+    final local = resolved.toLocal();
+    final dd = local.day.toString().padLeft(2, '0');
+    final mm = local.month.toString().padLeft(2, '0');
+    final yyyy = local.year.toString().padLeft(4, '0');
+    return '$dd/$mm/$yyyy';
   }
 
   /// Sets verificationStatus back to `pending` for hub re-review after the
@@ -584,17 +628,13 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                     label: 'Full Name',
                     value: name.isEmpty ? '—' : name,
                     fieldStatus: profile?.fieldReviewStatus['fullName'],
-                    onEdit: _isFieldLockedByHub(
-                      rawValue: name,
-                      profile: profile,
-                      fieldStatus: profile?.fieldReviewStatus['fullName'],
-                    )
-                        ? null
-                        : () => _editField(
-                              fieldId: 'fullName',
-                              label: 'Full Name',
-                              initialValue: name,
-                            ),
+                    pendingValue:
+                        profile?.pendingProfileChanges['fullName']?.toString(),
+                    onEdit: () => _editField(
+                      fieldId: 'fullName',
+                      label: 'Full Name',
+                      initialValue: name,
+                    ),
                   ),
                   _ReadOnlyField(
                     icon: Icons.email_outlined,
@@ -608,32 +648,23 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? '${profile!.dateOfBirth!.day.toString().padLeft(2, '0')}/${profile.dateOfBirth!.month.toString().padLeft(2, '0')}/${profile.dateOfBirth!.year.toString().padLeft(4, '0')}'
                         : 'Tap to select',
                     fieldStatus: profile?.fieldReviewStatus['dateOfBirth'],
-                    onEdit: _isFieldLockedByHub(
-                      rawValue: profile?.dateOfBirth != null
-                          ? profile!.dateOfBirth!.toIso8601String()
-                          : '',
-                      profile: profile,
-                      fieldStatus: profile?.fieldReviewStatus['dateOfBirth'],
-                    )
-                        ? null
-                        : () => _editDateOfBirth(profile?.dateOfBirth),
+                    pendingValue: profile?.pendingProfileChanges['dateOfBirth']
+                        ?.toString(),
+                    onEdit: () => _editDateOfBirth(profile?.dateOfBirth),
                   ),
                   _VerificationField(
                     icon: Icons.home_outlined,
                     label: 'Home / Residential Address',
                     value: address,
                     fieldStatus: profile?.fieldReviewStatus['homeAddress'],
-                    onEdit: _isFieldLockedByHub(
-                      rawValue: profile?.homeAddress ?? '',
-                      profile: profile,
-                      fieldStatus: profile?.fieldReviewStatus['homeAddress'],
-                    )
-                        ? null
-                        : () => _editField(
-                              fieldId: 'homeAddress',
-                              label: 'Home / Residential Address',
-                              initialValue: profile?.homeAddress ?? '',
-                            ),
+                    pendingValue: (profile?.pendingProfileChanges['homeAddress'] ??
+                            profile?.pendingProfileChanges['residentialAddress'])
+                        ?.toString(),
+                    onEdit: () => _editField(
+                      fieldId: 'homeAddress',
+                      label: 'Home / Residential Address',
+                      initialValue: profile?.homeAddress ?? '',
+                    ),
                   ),                  _PhoneField(
                     phone: phone.isEmpty ? '—' : phone,
                     tripBlocked: hasActiveTrip,
@@ -706,8 +737,11 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                     value: (profile?.verificationStatus.isNotEmpty == true)
                         ? profile!.verificationStatus
                         : 'PENDING',
+                    subtitleBadge: profile?.hasPendingProfileUpdate == true
+                        ? 'Pending Review (staged profile edit awaiting SeSe Hub)'
+                        : null,
                   ),
-                  // Driver's License No — editable until verified by hub (never locked when empty)
+                  // Driver's License No — editable (staged for Hub review once approved)
                   _VerificationField(
                     icon: Icons.badge_outlined,
                     label: "Driver's License No",
@@ -715,19 +749,17 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? profile!.licenseNo
                         : '—',
                     fieldStatus: profile?.fieldReviewStatus['licenseNo'],
-                    onEdit: _isFieldLockedByHub(
-                      rawValue: profile?.licenseNo ?? '',
-                      profile: profile,
-                      fieldStatus: profile?.fieldReviewStatus['licenseNo'],
-                    )
-                        ? null
-                        : () => _editField(
-                              fieldId: 'licenseNo',
-                              label: "Driver's License No",
-                              initialValue: profile?.licenseNo ?? '',
-                            ),
+                    pendingValue: (profile
+                                ?.pendingProfileChanges['driversLicenseNumber'] ??
+                            profile?.pendingProfileChanges['licenseNo'])
+                        ?.toString(),
+                    onEdit: () => _editField(
+                      fieldId: 'licenseNo',
+                      label: "Driver's License No",
+                      initialValue: profile?.licenseNo ?? '',
+                    ),
                   ),
-                  // Registered Vehicle Type — editable until verified by hub (never locked when empty)
+                  // Registered Vehicle Type — editable (staged for Hub review once approved)
                   _VerificationField(
                     icon: Icons.directions_car_outlined,
                     label: 'Registered Vehicle Type',
@@ -737,16 +769,12 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                             : '—',
                     fieldStatus:
                         profile?.fieldReviewStatus['initialVehicleType'],
-                    onEdit: _isFieldLockedByHub(
-                      rawValue: profile?.initialVehicleType ?? '',
+                    pendingValue: (profile?.pendingProfileChanges['vehicleType'] ??
+                            profile?.pendingProfileChanges['initialVehicleType'])
+                        ?.toString(),
+                    onEdit: () => _editVehicleType(
                       profile: profile,
-                      fieldStatus:
-                          profile?.fieldReviewStatus['initialVehicleType'],
-                    )
-                        ? null
-                        : () => _editVehicleType(
-                              profile: profile,
-                            ),
+                    ),
                   ),
                   // Resubmit button — only shown when status is rejected
                   if (profile?.verificationStatus ==
@@ -770,13 +798,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                   _ReadOnlyField(
                     icon: Icons.calendar_month_outlined,
                     label: 'Member Since',
-                    value: profile?.createdAt != null
-                        ? profile!.createdAt!
-                            .toLocal()
-                            .toString()
-                            .split(' ')
-                            .first
-                        : '—',
+                    value: _formatMemberSince(profile?.createdAt),
                   ),
                   _ReadOnlyField(
                     icon: Icons.tag,
@@ -969,11 +991,13 @@ class _ReadOnlyField extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
+  final String? subtitleBadge;
 
   const _ReadOnlyField({
     required this.icon,
     required this.label,
     required this.value,
+    this.subtitleBadge,
   });
 
   @override
@@ -986,12 +1010,37 @@ class _ReadOnlyField extends StatelessWidget {
         title: Text(label,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant)),
-        subtitle: Text(
-          value,
-          style: Theme.of(context)
-              .textTheme
-              .bodyLarge
-              ?.copyWith(color: scheme.onSurface),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              value,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodyLarge
+                  ?.copyWith(color: scheme.onSurface),
+            ),
+            if (subtitleBadge != null && subtitleBadge!.trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: const Color(0xFFF59E0B)),
+                ),
+                child: Text(
+                  subtitleBadge!,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFB45309),
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
         trailing: Icon(Icons.lock_outline,
             size: 18, color: scheme.onSurfaceVariant),
@@ -1020,12 +1069,16 @@ class _VerificationField extends StatelessWidget {
   /// If null the field is always locked regardless of status.
   final VoidCallback? onEdit;
 
+  /// Optional staged edit value awaiting SeSe Hub approval.
+  final String? pendingValue;
+
   const _VerificationField({
     required this.icon,
     required this.label,
     required this.value,
     this.fieldStatus,
     this.onEdit,
+    this.pendingValue,
   });
 
   @override
@@ -1033,17 +1086,24 @@ class _VerificationField extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final isRejected = fieldStatus?.isRejected == true;
     final isApproved = fieldStatus?.isApproved == true;
-    final isPending = fieldStatus?.isPending == true;
+    final isPending = fieldStatus?.isPending == true ||
+        (pendingValue != null && pendingValue!.trim().isNotEmpty);
     final canEdit = onEdit != null;
 
     Widget trailing;
     if (canEdit) {
-      // Empty or not yet verified by the hub — show edit button.
-      trailing = IconButton(
+      // Consistent pencil + "Edit" action matching the Phone Number row.
+      trailing = TextButton.icon(
         key: Key('edit_${label.replaceAll(' ', '_').toLowerCase()}'),
-        icon: const Icon(Icons.edit_outlined, size: 20),
-        color: isRejected ? Colors.orange.shade700 : scheme.primary,
-        tooltip: isRejected ? 'Tap to fix' : 'Edit $label',
+        icon: const Icon(Icons.edit, size: 16),
+        label: const Text('Edit'),
+        style: TextButton.styleFrom(
+          foregroundColor:
+              isRejected ? Colors.orange.shade700 : AppColors.seseGold,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         onPressed: onEdit,
       );
     } else if (isApproved) {
@@ -1139,6 +1199,18 @@ class _VerificationField extends StatelessWidget {
                             .bodyLarge
                             ?.copyWith(color: scheme.onSurface),
                       ),
+                      if (pendingValue != null &&
+                          pendingValue!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          'Pending Review: ${pendingValue!.trim()}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFB45309),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

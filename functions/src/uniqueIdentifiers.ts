@@ -1568,6 +1568,8 @@ export interface SubmitDriverOnboardingData {
   longitude: number;
   idType: string;
   idNumber: string;
+  driversLicenseNumber?: string;
+  vehicleType?: string;
   idExpiryDate?: string | null;
   idFrontUrl: string;
   idBackUrl: string;
@@ -1678,12 +1680,26 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           idType: idTypeStr,
           idNumber: rawIdNum,
           ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
-          ...(isLicense && rawIdNum
+          ...(() => {
+            const explicitLicense = String(data.driversLicenseNumber ?? "")
+              .trim()
+              .toUpperCase();
+            const resolvedLicense =
+              explicitLicense || (isLicense ? rawIdNum : "");
+            return resolvedLicense
+              ? {
+                  driversLicenseNumber: resolvedLicense,
+                  licenseNo: resolvedLicense,
+                }
+              : {};
+          })(),
+          ...(String(data.vehicleType ?? "").trim()
             ? {
-                driversLicenseNumber: rawIdNum,
-                licenseNo: rawIdNum,
+                vehicleType: String(data.vehicleType).trim(),
+                initialVehicleType: String(data.vehicleType).trim(),
               }
             : {}),
+          ...(!old.createdAt ? { createdAt: nowServerTs } : {}),
           ...(data.idExpiryDate
             ? {
                 idExpiryDate: data.idExpiryDate,
@@ -2354,11 +2370,16 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
     }
 
     const primaryData = primarySnap.data() ?? {};
-    const pending =
-      primaryData.pendingProfileUpdates &&
-      typeof primaryData.pendingProfileUpdates === "object"
-        ? (primaryData.pendingProfileUpdates as Record<string, any>)
-        : {};
+    const pendingRaw =
+      primaryData.pendingProfileChanges &&
+      typeof primaryData.pendingProfileChanges === "object" &&
+      Object.keys(primaryData.pendingProfileChanges as Record<string, any>).length > 0
+        ? (primaryData.pendingProfileChanges as Record<string, any>)
+        : primaryData.pendingProfileUpdates &&
+            typeof primaryData.pendingProfileUpdates === "object"
+          ? (primaryData.pendingProfileUpdates as Record<string, any>)
+          : {};
+    const pending = pendingRaw;
 
     if (approved) {
       if (Object.keys(pending).length === 0) {
@@ -2370,7 +2391,10 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
       appliedFields = { ...pending };
       const clearMeta = {
         pendingProfileUpdates: admin.firestore.FieldValue.delete(),
+        pendingProfileChanges: admin.firestore.FieldValue.delete(),
         isPendingProfileUpdate: false,
+        hasPendingProfileUpdate: false,
+        pendingUpdateStatus: "approved",
         profileUpdateRejectionReason: "",
         reviewedAt: now,
         reviewedBy: actorEmail || actorUid,
@@ -2393,7 +2417,10 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
     } else {
       const rejectMeta = {
         pendingProfileUpdates: admin.firestore.FieldValue.delete(),
+        pendingProfileChanges: admin.firestore.FieldValue.delete(),
         isPendingProfileUpdate: false,
+        hasPendingProfileUpdate: false,
+        pendingUpdateStatus: "rejected",
         profileUpdateRejectionReason:
           reason || "Your requested profile changes were not approved.",
         updatedAt: now,

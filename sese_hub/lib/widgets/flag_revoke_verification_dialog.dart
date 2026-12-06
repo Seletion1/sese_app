@@ -322,9 +322,32 @@ class _PendingProfileUpdatesCardState extends State<PendingProfileUpdatesCard> {
     }
   }
 
+  static String _prettyFieldLabel(String key) {
+    switch (key) {
+      case 'driversLicenseNumber':
+      case 'licenseNo':
+        return "Driver's License No";
+      case 'vehicleType':
+      case 'initialVehicleType':
+        return 'Registered Vehicle Type';
+      case 'fullName':
+        return 'Full Name';
+      case 'dateOfBirth':
+        return 'Date of Birth';
+      case 'homeAddress':
+      case 'residentialAddress':
+        return 'Residential Address';
+      case 'phoneNumber':
+        return 'Phone Number';
+      default:
+        return key;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final raw = widget.liveData['pendingProfileUpdates'];
+    final raw = widget.liveData['pendingProfileChanges'] ??
+        widget.liveData['pendingProfileUpdates'];
     if (raw is! Map || raw.isEmpty) return const SizedBox.shrink();
     final pending = Map<String, dynamic>.from(raw);
 
@@ -360,7 +383,7 @@ class _PendingProfileUpdatesCardState extends State<PendingProfileUpdatesCard> {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  '${e.key}: "$oldVal" → "$newVal"',
+                  '${_prettyFieldLabel(e.key)}: "$oldVal" → "$newVal"',
                   style: const TextStyle(fontSize: 12),
                 ),
               );

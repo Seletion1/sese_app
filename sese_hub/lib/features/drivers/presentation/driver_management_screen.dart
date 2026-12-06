@@ -569,12 +569,31 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                         if (await canLaunchUrl(uri)) await launchUrl(uri);
                       }),
                       _detailRow(Icons.badge, 'Gov ID / NIN', nin),
-                      if (licenseNo.isNotEmpty)
-                        _detailRow(Icons.credit_card, "Driver's License No", licenseNo),
+                      _detailRow(
+                        Icons.credit_card,
+                        "Driver's License No",
+                        licenseNo.isNotEmpty ? licenseNo : 'N/A',
+                      ),
+                      _detailRow(
+                        Icons.directions_car_outlined,
+                        'Registered Vehicle Type',
+                        (data['vehicleType'] ??
+                                    data['initialVehicleType'] ??
+                                    activeVehicle)
+                                .toString()
+                                .trim()
+                                .isNotEmpty
+                            ? (data['vehicleType'] ??
+                                    data['initialVehicleType'] ??
+                                    activeVehicle)
+                                .toString()
+                                .trim()
+                            : 'N/A',
+                      ),
                       _detailRow(Icons.home, 'Residential Address', address),
                       _detailRow(Icons.directions_car, 'Active Vehicle', '$activeVehicle ($activePlate)'),
                       if (createdAt != null)
-                        _detailRow(Icons.calendar_today, 'Registered On', _formatDate(createdAt)),
+                        _detailRow(Icons.calendar_today, 'Member Since', _formatDate(createdAt)),
                       if (lastSeen != null)
                         _detailRow(Icons.access_time, 'Last Seen / Pinged', _formatTime(lastSeen)),
                     ],
