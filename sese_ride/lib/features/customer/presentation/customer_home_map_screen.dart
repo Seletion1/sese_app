@@ -213,35 +213,43 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
           accuracy: LocationAccuracy.bestForNavigation,
           distanceFilter: 5,
         ),
-      ).listen((fix) {
-        if (!mounted) return;
-        if (fix.isMocked) {
-          debugPrint('CustomerHomeMapScreen: Mock Location / Fake GPS detected!');
-          if (!_hasShownMockWarning) {
-            _hasShownMockWarning = true;
-            // ignore: discarded_futures
-            FakeGpsGuard.instance.showMockLocationWarning(context).then((_) {
-              _hasShownMockWarning = false;
-            });
+      ).listen(
+        (fix) {
+          if (!mounted) return;
+          if (fix.isMocked) {
+            debugPrint('CustomerHomeMapScreen: Mock Location / Fake GPS detected!');
+            if (!_hasShownMockWarning) {
+              _hasShownMockWarning = true;
+              // ignore: discarded_futures
+              FakeGpsGuard.instance.showMockLocationWarning(context).then((_) {
+                _hasShownMockWarning = false;
+              });
+            }
+            return;
           }
-          return;
-        }
-        final updatedPos = LatLng(fix.latitude, fix.longitude);
-        LocationService.recordKnownPosition(updatedPos);
-        final wasDefault =
-            _position.latitude == 6.5244 && _position.longitude == 3.3792;
-        setState(() {
-          _position = updatedPos;
-        });
-        if (_mapController.isFollowingUser || wasDefault) {
-          _mapController.recenterTo(updatedPos, 16.0);
-        }
-        _mapInteractionController.onLocationUpdate(
-          fix.latitude,
-          fix.longitude,
-          speed: fix.speed,
-        );
-      });
+          final updatedPos = LatLng(fix.latitude, fix.longitude);
+          LocationService.recordKnownPosition(updatedPos);
+          final wasDefault =
+              _position.latitude == 6.5244 && _position.longitude == 3.3792;
+          setState(() {
+            _position = updatedPos;
+          });
+          if (_mapController.isFollowingUser || wasDefault) {
+            _mapController.recenterTo(updatedPos, 16.0);
+          }
+          _mapInteractionController.onLocationUpdate(
+            fix.latitude,
+            fix.longitude,
+            speed: fix.speed,
+          );
+        },
+        onError: (Object error, StackTrace _) {
+          // Gracefully absorb LocationServiceDisabledException / permission
+          // changes so turning off device GPS never crashes via PlatformDispatcher.
+          debugPrint('CustomerHomeMapScreen: position stream paused ($error)');
+        },
+        cancelOnError: false,
+      );
     } catch (_) {}
   }
 
