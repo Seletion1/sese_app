@@ -16,6 +16,7 @@ import 'package:google_maps_flutter_android/google_maps_flutter_android.dart'
     show GoogleMapsFlutterAndroid;
 import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart'
     show GoogleMapsFlutterPlatform;
+import 'package:latlong2/latlong.dart';
 
 import 'background_handler.dart';
 import 'core/screens/force_update_screen.dart';
@@ -25,6 +26,8 @@ import 'core/services/shorebird_update_service.dart';
 import 'core/services/update_prompt_service.dart';
 import 'core/services/user_session_state_service.dart';
 import 'firebase_options.dart';
+import 'features/address_request/incoming_pin_request_overlay.dart';
+import 'features/address_request/pin_request_service.dart';
 import 'features/auth/login_page.dart';
 import 'features/driver/presentation/driver_onboarding_screen.dart';
 import 'features/driver/services/driver_wake_service.dart';
@@ -125,6 +128,10 @@ Future<void> _bootstrapAppServices(
     // App Check attestation MUST activate before Firestore network reads.
     await AppCheckService.initialize(appId: 'sese_ride');
 
+    // Start icon manifest sync and disk caching immediately on cold launch
+    // (pre-login) in parallel with bootstrap checks.
+    unawaited(IconCacheService.instance.initialize());
+
     // Note: Offline persistence is already enabled by default on Android/iOS
     // Firestore SDKs. Avoid mutating `FirebaseFirestore.instance.settings`
     // asynchronously after `runApp()` or across warm/service restarts, which
@@ -161,8 +168,8 @@ Future<void> _bootstrapAppServices(
       unawaited(_initDynamicMapCredentials());
     }
     unawaited(LocationService.primeFastLocation(reverseGeocodeInitial: true));
-    // ignore: discarded_futures
-    unawaited(IconCacheService.instance.initialize());
+    // Re-trigger any missing icons if connectivity settled during bootstrap.
+    IconCacheService.instance.retryMissing();
     // ignore: discarded_futures
     unawaited(AwarenessTooltipService.instance.initialize());
     // ignore: discarded_futures
@@ -363,6 +370,45 @@ Future<void> _handlePushTap(Map<String, String> data) async {
           callerName: callerName,
           callerAvatar: callerAvatar,
         );
+      }
+    }
+    return;
+  }
+
+  if (type == 'incoming_pin_request') {
+    final requestId = (data['requestId'] ?? '').trim();
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (requestId.isNotEmpty && currentUid.isNotEmpty) {
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('pending_pin_requests')
+            .doc(requestId)
+            .get();
+        final reqData = snap.data();
+        if (reqData != null) {
+          final req = PendingPinRequest.fromMap(snap.id, reqData);
+          if (req.isAwaitingPin) {
+            final ctx = IncomingCallOverlay.navigatorKey.currentContext;
+            if (ctx != null && ctx.mounted) {
+              final initPos = LocationService.lastKnownPosition ??
+                  const LatLng(6.5244, 3.3792);
+              await showModalBottomSheet<String>(
+                context: ctx,
+                isScrollControlled: true,
+                isDismissible: false,
+                enableDrag: false,
+                backgroundColor: Colors.transparent,
+                builder: (_) => IncomingPinRequestSheet(
+                  request: req,
+                  recipientUserId: currentUid,
+                  initialPosition: initPos,
+                ),
+              );
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('sese_ride: incoming_pin_request push tap failed: $e');
       }
     }
     return;

@@ -483,6 +483,154 @@ class ActiveTrip {
   /// Epoch milliseconds when `driverLocation` was last updated on the trip doc.
   final int? driverLocationUpdatedAt;
 
+  /// Normalized list of selected vehicle types broadcast for this trip
+  /// (e.g. `['bicycle', 'motorcycle', 'tricycle']`).
+  final List<String> selectedVehicleTypes;
+
+  /// Per-vehicle base fares (driver payout / trip fare basis without customer debt),
+  /// e.g. `{'bicycle': 700, 'motorcycle': 1900, 'tricycle': 300}`.
+  final Map<String, double> vehicleBaseFares;
+
+  /// Per-vehicle total customer-payable fares (`baseFare + outstandingDebt`),
+  /// e.g. `{'bicycle': 754, 'motorcycle': 1954, 'tricycle': 354}`.
+  final Map<String, double> vehicleTotalFares;
+
+  /// Vehicle category locked when a driver accepts the trip.
+  final String? acceptedVehicleType;
+
+  /// Base trip fare locked to the winning driver's vehicle category on acceptance.
+  final double? finalFare;
+
+  /// Total customer-payable fare locked on acceptance (`finalFare + outstandingDebt`).
+  final double? totalCustomerPayable;
+
+  static String normalizeVehicleKey(String? raw) {
+    final s = (raw ?? '').trim().toLowerCase();
+    if (s == 'keke') return 'tricycle';
+    if (s == 'sedan') return 'car';
+    if (s == 'bike' || s == 'motorbike') return 'motorcycle';
+    return s;
+  }
+
+  static String formatVehicleTypeLabel(String raw) {
+    switch (normalizeVehicleKey(raw)) {
+      case 'bicycle':
+        return 'Bicycle';
+      case 'motorcycle':
+        return 'Motorcycle';
+      case 'tricycle':
+        return 'Tricycle (Keke)';
+      case 'car':
+        return 'Car / Sedan';
+      case 'van':
+        return 'Van';
+      case 'truck':
+        return 'Truck';
+      case 'comfort':
+        return 'Standard / Comfort';
+      case 'premium':
+        return 'Executive / Premium';
+      case 'luxe':
+      case 'super':
+        return 'Luxe / Super';
+      default:
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty) return 'Vehicle';
+        return trimmed[0].toUpperCase() + trimmed.substring(1);
+    }
+  }
+
+  static String formatNaira(double amount) {
+    return '₦${amount.toStringAsFixed(0).replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}';
+  }
+
+  /// True while broadcasting to multiple vehicle types and no driver has
+  /// accepted/locked a single category yet.
+  bool get isMultiVehicleBroadcast {
+    final preAcceptance = status == TripStatus.searchingDriver ||
+        status == TripStatus.waitingForAcceptance ||
+        status == TripStatus.driverPinged ||
+        status == TripStatus.marketplaceOpen ||
+        status == TripStatus.marketplaceList ||
+        status == TripStatus.bidding ||
+        status == TripStatus.needsCustomerAction;
+    if (!preAcceptance) return false;
+    final keys = effectiveSelectedVehicleTypes;
+    return keys.length > 1;
+  }
+
+  /// Effective ordered list of selected vehicle types for this trip.
+  List<String> get effectiveSelectedVehicleTypes {
+    if (selectedVehicleTypes.isNotEmpty) return selectedVehicleTypes;
+    if (tierIds.isNotEmpty) {
+      return tierIds.map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toList();
+    }
+    if (vehicleBaseFares.isNotEmpty) return vehicleBaseFares.keys.toList();
+    if (vehicleCategory.trim().isNotEmpty) return [vehicleCategory.trim().toLowerCase()];
+    return const [];
+  }
+
+  double? _lookupMapFare(Map<String, double> map, String? vehicleType) {
+    if (map.isEmpty || vehicleType == null || vehicleType.trim().isEmpty) {
+      return null;
+    }
+    final rawKey = vehicleType.trim().toLowerCase();
+    final direct = map[rawKey];
+    if (direct != null && direct > 0) return direct;
+    final norm = normalizeVehicleKey(rawKey);
+    for (final entry in map.entries) {
+      if (normalizeVehicleKey(entry.key) == norm && entry.value > 0) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  /// Returns the base trip fare (excluding customer debt) for [vehicleType].
+  double baseFareForVehicle(String? vehicleType) {
+    final matched = _lookupMapFare(vehicleBaseFares, vehicleType);
+    if (matched != null && matched > 0) return matched;
+    if (broadcastFare > 0) return broadcastFare;
+    if (baseTripFare > 0) return baseTripFare;
+    return fareAmount;
+  }
+
+  /// Returns the total customer-payable fare (including any negative wallet debt)
+  /// for [vehicleType].
+  double totalFareForVehicle(String? vehicleType) {
+    final matchedTotal = _lookupMapFare(vehicleTotalFares, vehicleType);
+    if (matchedTotal != null && matchedTotal > 0) return matchedTotal;
+    final base = baseFareForVehicle(vehicleType);
+    final debt = outstandingDebt > 0 ? outstandingDebt : outstandingBalanceIncluded;
+    return base + debt;
+  }
+
+  /// Returns the driver-visible fare for [driverVehicleType]:
+  /// - Pre-acceptance: base fare for that specific driver's vehicle category
+  ///   (never showing another category's fare and never exposing customer debt).
+  /// - Post-acceptance: locked collectible fare for the winning vehicle.
+  double driverDisplayFareForVehicle(String? driverVehicleType) {
+    if (status == TripStatus.waitingForAcceptance ||
+        status == TripStatus.driverPinged ||
+        status == TripStatus.searchingDriver ||
+        status == TripStatus.marketplaceOpen ||
+        status == TripStatus.marketplaceList ||
+        status == TripStatus.bidding) {
+      return baseFareForVehicle(driverVehicleType);
+    }
+    if (totalCustomerPayable != null && totalCustomerPayable! > 0) {
+      return totalCustomerPayable!;
+    }
+    return totalCollectibleFare > 0 ? totalCollectibleFare : fareAmount;
+  }
+
+  /// Formatted driver-visible fare for [driverVehicleType].
+  String driverDisplayFareFormattedForVehicle(String? driverVehicleType) {
+    final amount = driverDisplayFareForVehicle(driverVehicleType);
+    if (amount > 0) return formatNaira(amount);
+    return driverDisplayFareFormatted;
+  }
+
   bool get isDropoffApprovalPending =>
       dropoffApprovalStatus == 'PENDING' ||
       status == TripStatus.pendingCustomerApproval;
@@ -610,6 +758,12 @@ class ActiveTrip {
     this.tripStartedAt,
     this.driverHeading,
     this.driverLocationUpdatedAt,
+    this.selectedVehicleTypes = const [],
+    this.vehicleBaseFares = const {},
+    this.vehicleTotalFares = const {},
+    this.acceptedVehicleType,
+    this.finalFare,
+    this.totalCustomerPayable,
   }) : tierIds = selectedTiers ?? tierIds;
 
   /// Returns the specific action ('skipped' or 'rejected') logged for [driverId],
@@ -861,6 +1015,66 @@ class ActiveTrip {
 
     final parsedStatus = tripStatusFromString(map['status']?.toString());
 
+    // Parse per-vehicle fares maps with automatic fallback to `fareTiers`.
+    final parsedSelectedVehicleTypes = stringList(
+      map['selectedVehicleTypes'] ?? map['selectedTiers'] ?? map['tierIds'],
+    ).map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toList();
+
+    final parsedDebt = n(map['negativeWalletDebt'])?.toDouble() ??
+        n(map['outstandingBalance'])?.toDouble() ??
+        n(map['outstanding_debt'])?.toDouble() ??
+        n(map['outstandingDebt'])?.toDouble() ??
+        n(map['paymentBreakdown']?['outstanding_debt'])?.toDouble() ??
+        n(map['paymentBreakdown']?['outstandingDebt'])?.toDouble() ??
+        n(map['recoveredDebt'])?.toDouble() ??
+        n(map['paymentBreakdown']?['recoveredDebt'])?.toDouble() ??
+        n(map['outstandingBalanceIncluded'])?.toDouble() ??
+        0.0;
+
+    final parsedVehicleBaseFares = <String, double>{};
+    if (map['vehicleBaseFares'] is Map) {
+      for (final entry in (map['vehicleBaseFares'] as Map).entries) {
+        final v = n(entry.value)?.toDouble();
+        if (v != null && v > 0) {
+          parsedVehicleBaseFares[entry.key.toString().trim().toLowerCase()] = v;
+        }
+      }
+    }
+    // Backfill from `fareTiers` for any selected vehicle not yet in vehicleBaseFares.
+    if (map['fareTiers'] is List && parsedSelectedVehicleTypes.isNotEmpty) {
+      final tierList = (map['fareTiers'] as List).whereType<Map>();
+      for (final vKey in parsedSelectedVehicleTypes) {
+        if (parsedVehicleBaseFares.containsKey(vKey)) continue;
+        final normKey = normalizeVehicleKey(vKey);
+        for (final rawT in tierList) {
+          final tid = (rawT['tierId'] ?? '').toString().trim().toLowerCase();
+          if (tid == vKey || normalizeVehicleKey(tid) == normKey) {
+            final amt = n(rawT['fareAmount'])?.toDouble();
+            if (amt != null && amt > 0) {
+              parsedVehicleBaseFares[vKey] = amt;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    final parsedVehicleTotalFares = <String, double>{};
+    if (map['vehicleTotalFares'] is Map) {
+      for (final entry in (map['vehicleTotalFares'] as Map).entries) {
+        final v = n(entry.value)?.toDouble();
+        if (v != null && v > 0) {
+          parsedVehicleTotalFares[entry.key.toString().trim().toLowerCase()] = v;
+        }
+      }
+    }
+    for (final entry in parsedVehicleBaseFares.entries) {
+      parsedVehicleTotalFares.putIfAbsent(
+        entry.key,
+        () => entry.value + parsedDebt,
+      );
+    }
+
     return ActiveTrip(
       tripId: tripId,
       status: parsedStatus,
@@ -927,6 +1141,12 @@ class ActiveTrip {
       driverHeading: n(loc['heading'])?.toDouble(),
       driverLocationUpdatedAt: dateOf(loc['updatedAt'])?.millisecondsSinceEpoch ??
           n(loc['updatedAt'])?.toInt(),
+      selectedVehicleTypes: parsedSelectedVehicleTypes,
+      vehicleBaseFares: parsedVehicleBaseFares,
+      vehicleTotalFares: parsedVehicleTotalFares,
+      acceptedVehicleType: map['acceptedVehicleType']?.toString(),
+      finalFare: n(map['finalFare'])?.toDouble(),
+      totalCustomerPayable: n(map['totalCustomerPayable'])?.toDouble(),
       pingDriverId: (map['pingDriverId'] ?? '').toString(),
       pingDriverIds: stringList(map['pingDriverIds']),
       dispatchTier: n(map['dispatchTier'])?.toInt() ?? 0,

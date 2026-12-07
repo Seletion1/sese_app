@@ -3,21 +3,16 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 /// Brand variant selector for the SeSe logo.
 enum SeSeLogoVariant {
-  /// Ride/driver app: gold arc + "SeSe".
+  /// Ride/driver app: canonical thick gold arc + "SeSe".
   ride,
 
-  /// Hub staff app: gold arc + "SeSe" + "HUB" wordmark beneath.
+  /// Hub staff app: canonical thick gold arc + "SeSe" + "HUB" wordmark beneath.
   hub,
 }
 
-/// Native vector-rendered SeSe Brand Logo.
-///
-/// - Exact Amber Gold linear gradient (#FFC107 -> #FF9800 -> #E65100).
-/// - Circular arc frame with top opening.
-/// - Typography: "SeSe" (+ "HUB" wordmark for [SeSeLogoVariant.hub]).
-/// - Served from bundled SVG assets (`assets/sese_logo*.svg`); the
-///   authoritative vector is also kept in [rawSvg] for contexts that need
-///   an inline string (overlay windows, tests).
+/// Native vector-rendered SeSe Brand Logo locked to the canonical master SVG
+/// geometry (`viewBox="0 0 1024 1024"`, open-top thick arc `stroke-width="76"`,
+/// rounded caps, `#FFC107 -> #FF9800 -> #E65100` gradient).
 class SeSeLogo extends StatelessWidget {
   final double size;
   final BoxFit fit;
@@ -30,59 +25,57 @@ class SeSeLogo extends StatelessWidget {
     this.variant = SeSeLogoVariant.ride,
   });
 
-  /// The authoritative raw SVG string for the SeSe brand mark.
+  /// Canonical raw SVG string for the SeSe brand mark.
   static const String rawSvg = '''
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="100%" height="100%">
   <defs>
-    <linearGradient id="seseGoldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
       <stop offset="0%" stop-color="#FFC107" />
       <stop offset="50%" stop-color="#FF9800" />
       <stop offset="100%" stop-color="#E65100" />
     </linearGradient>
   </defs>
-  <!-- Circular Arc Frame with Top Opening -->
-  <path d="M 180,95 A 190,190 0 1,0 320,95"
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
         fill="none"
         stroke="url(#seseGoldArc)"
-        stroke-width="14"
+        stroke-width="76"
         stroke-linecap="round" />
-  <!-- Center SeSe Brand Typography -->
-  <text x="250" y="270"
+  <text x="512" y="556"
         font-family="Arial, Helvetica, sans-serif"
         font-weight="900"
-        font-size="78"
-        fill="#FFB300"
+        font-size="168"
+        fill="url(#seseGoldArc)"
         text-anchor="middle">SeSe</text>
 </svg>
 ''';
 
-  /// Hub variant: same mark with the HUB wordmark beneath "SeSe".
+  /// Hub variant: canonical thick outer ring + "SeSe" + "HUB" wordmark beneath.
   static const String rawSvgHub = '''
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="100%" height="100%">
   <defs>
-    <linearGradient id="seseGoldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
       <stop offset="0%" stop-color="#FFC107" />
       <stop offset="50%" stop-color="#FF9800" />
       <stop offset="100%" stop-color="#E65100" />
     </linearGradient>
   </defs>
-  <path d="M 180,95 A 190,190 0 1,0 320,95"
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
         fill="none"
         stroke="url(#seseGoldArc)"
-        stroke-width="14"
+        stroke-width="76"
         stroke-linecap="round" />
-  <text x="250" y="255"
+  <text x="512" y="510"
         font-family="Arial, Helvetica, sans-serif"
         font-weight="900"
-        font-size="72"
-        fill="#FFB300"
+        font-size="168"
+        fill="url(#seseGoldArc)"
         text-anchor="middle">SeSe</text>
-  <text x="250" y="330"
+  <text x="512" y="660"
         font-family="Arial, Helvetica, sans-serif"
-        font-weight="700"
-        font-size="40"
+        font-weight="900"
+        font-size="88"
         letter-spacing="14"
-        fill="#FFB300"
+        fill="url(#seseGoldArc)"
         text-anchor="middle">HUB</text>
 </svg>
 ''';

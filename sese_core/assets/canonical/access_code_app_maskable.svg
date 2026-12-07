@@ -1,0 +1,43 @@
+<!-- DO NOT MODIFY OUTER RING GEOMETRY OR COLORS -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
+      <stop offset="0%" stop-color="#FFC107" />
+      <stop offset="50%" stop-color="#FF9800" />
+      <stop offset="100%" stop-color="#E65100" />
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#121212" />
+  <g transform="translate(102.40,102.40) scale(0.8000)">
+  <!-- Canonical Open-Top SeSe Ring (DO NOT MODIFY) -->
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
+        fill="none"
+        stroke="url(#seseGoldArc)"
+        stroke-width="76"
+        stroke-linecap="round" />
+  <!-- Center Emblem: Security Padlock -->
+  <path d="M 428,476 L 428,424 C 428,374 465.6,336 512,336 C 558.4,336 596,374 596,424 L 596,476"
+        fill="none"
+        stroke="url(#seseGoldArc)"
+        stroke-width="46"
+        stroke-linecap="round" />
+  <path fill-rule="evenodd" clip-rule="evenodd"
+        fill="url(#seseGoldArc)"
+        d="M 404,468 L 620,468
+           C 646.5,468 668,489.5 668,516
+           L 668,660
+           C 668,686.5 646.5,708 620,708
+           L 404,708
+           C 377.5,708 356,686.5 356,660
+           L 356,516
+           C 356,489.5 377.5,468 404,468 Z
+           M 512,534
+           C 492.1,534 476,550.1 476,570
+           C 476,583.5 483.4,595.2 494.4,601.4
+           L 486,652
+           L 538,652
+           L 529.6,601.4
+           C 540.6,595.2 548,583.5 548,570
+           C 548,550.1 531.9,534 512,534 Z" />
+  </g>
+</svg>

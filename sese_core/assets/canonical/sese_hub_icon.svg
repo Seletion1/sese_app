@@ -1,0 +1,24 @@
+<!-- DO NOT MODIFY OUTER RING GEOMETRY OR COLORS -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
+      <stop offset="0%" stop-color="#FFC107" />
+      <stop offset="50%" stop-color="#FF9800" />
+      <stop offset="100%" stop-color="#E65100" />
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#121212" />
+  <!-- Canonical Open-Top SeSe Ring (DO NOT MODIFY) -->
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
+        fill="none"
+        stroke="url(#seseGoldArc)"
+        stroke-width="76"
+        stroke-linecap="round" />
+  <!-- Center Emblem: 2x2 Dashboard Command Grid -->
+  <g fill="none" stroke="url(#seseGoldArc)" stroke-width="44" stroke-linejoin="round">
+    <rect x="356" y="356" width="132" height="132" rx="28" />
+    <rect x="536" y="356" width="132" height="132" rx="28" />
+    <rect x="356" y="536" width="132" height="132" rx="28" />
+    <rect x="536" y="536" width="132" height="132" rx="28" />
+  </g>
+</svg>

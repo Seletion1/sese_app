@@ -79,11 +79,18 @@ class OrderFeedState extends State<OrderFeed> {
   bool _matchesActiveVehicleCategory(ActiveTrip trip) {
     final driverCat = widget.activeVehicleCategory?.trim().toLowerCase();
     if (driverCat == null || driverCat.isEmpty) return false;
+    final normDriverCat = ActiveTrip.normalizeVehicleKey(driverCat);
     final reqCat = trip.vehicleCategory.trim().toLowerCase();
-    final reqTiers = trip.selectedTiers.map((s) => s.trim().toLowerCase()).toList();
-    if (reqCat.isNotEmpty && reqCat == driverCat) return true;
-    if (reqTiers.isNotEmpty && reqTiers.contains(driverCat)) return true;
-    if (reqCat.isEmpty && reqTiers.isEmpty) return false;
+    final reqTiers = trip.effectiveSelectedVehicleTypes;
+    if (reqCat.isNotEmpty &&
+        (reqCat == driverCat ||
+            ActiveTrip.normalizeVehicleKey(reqCat) == normDriverCat)) {
+      return true;
+    }
+    if (reqTiers.any((s) =>
+        s == driverCat || ActiveTrip.normalizeVehicleKey(s) == normDriverCat)) {
+      return true;
+    }
     return false;
   }
 

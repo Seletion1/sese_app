@@ -437,3 +437,12 @@ export const calculateFare = guardedOnCall<CalculateFareData>(async (request) =>
     fareToken,
   };
 });
+
+// ── Peer-to-Peer Request Address (Dual App-Ring + Public Web Pin) ────────────
+export {
+  createPendingPinRequest,
+  getPublicPinRequest,
+  confirmPublicPinRequest,
+  onPinRequestAccepted,
+  expirePendingPinRequests,
+} from "./pinRequests";

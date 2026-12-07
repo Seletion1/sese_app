@@ -1,0 +1,38 @@
+<!-- DO NOT MODIFY OUTER RING GEOMETRY OR COLORS -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
+      <stop offset="0%" stop-color="#FFC107" />
+      <stop offset="50%" stop-color="#FF9800" />
+      <stop offset="100%" stop-color="#E65100" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(170.50,170.50) scale(0.6670)">
+  <!-- Canonical Open-Top SeSe Ring (DO NOT MODIFY) -->
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
+        fill="none"
+        stroke="url(#seseGoldArc)"
+        stroke-width="76"
+        stroke-linecap="round" />
+  <!-- Center Emblem: Security Shield with Keyhole -->
+  <path fill-rule="evenodd" clip-rule="evenodd"
+        fill="url(#seseGoldArc)"
+        d="M 512,324
+           L 664,380
+           C 672,383 678,390.5 678,399
+           L 678,510
+           C 678,610 607,684 519,722
+           C 514.5,724 509.5,724 505,722
+           C 417,684 346,610 346,510
+           L 346,399
+           C 346,390.5 352,383 360,380 Z
+           M 512,446
+           C 488.8,446 470,464.8 470,488
+           C 470,504.4 479.4,518.6 493.1,525.5
+           L 483,596
+           L 541,596
+           L 530.9,525.5
+           C 544.6,518.6 554,504.4 554,488
+           C 554,464.8 535.2,446 512,446 Z" />
+  </g>
+</svg>

@@ -506,7 +506,18 @@ async function resolveAccountIdentityForEmail(
 
   const cleanName = (v: unknown): string => {
     const s = String(v ?? "").trim();
-    return s && !s.includes("@") ? s : "";
+    if (!s || s.includes("@")) return "";
+    const lower = s.toLowerCase();
+    if (
+      lower === "customer" ||
+      lower === "sese customer" ||
+      lower === "driver" ||
+      lower === "sese driver" ||
+      lower === "user"
+    ) {
+      return "";
+    }
+    return s;
   };
 
   const joinParts = (src: Record<string, unknown>): string =>
@@ -619,19 +630,25 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         after.driverId ?? after.driver?.driverId ?? ""
       ).trim();
 
-      const [customerSnap, customerDriverSnap, driverSnap] = await Promise.all([
+      const [customerSnap, customerProfileSnap, customerDriverSnap, driverSnap, driverUserSnap] = await Promise.all([
         customerUid ? db().collection("users").doc(customerUid).get() : null,
+        customerUid ? db().collection("customers").doc(customerUid).get() : null,
         customerUid ? db().collection("drivers").doc(customerUid).get() : null,
         driverUid ? db().collection("drivers").doc(driverUid).get() : null,
+        driverUid ? db().collection("users").doc(driverUid).get() : null,
       ]);
 
       const customerData = customerSnap?.data() ?? {};
+      const customerProfileData = customerProfileSnap?.data() ?? {};
       const customerDriverData = customerDriverSnap?.data() ?? {};
       const driverData = driverSnap?.data() ?? {};
+      const driverUserData = driverUserSnap?.data() ?? {};
+
+      const mergedCustomerPrimary = { ...customerProfileData, ...customerData };
 
       const resolvedCustomer = await resolveAccountIdentityForEmail(
         customerUid,
-        customerData,
+        mergedCustomerPrimary,
         customerDriverData,
         after.customerEmail,
         after.customerName,
@@ -666,22 +683,66 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
       const cMiddle = resolvedCustomer.middleName;
       const cLast = resolvedCustomer.lastName;
 
-      // STRICT DRIVER PRIVACY: First Name + Driver ID ONLY
-      const driverFirstName = String(
+      // STRICT DRIVER PRIVACY: First Name + Driver ID ONLY.
+      // Prefer explicit `firstName` on drivers/{uid} or users/{uid} (or KYC) so
+      // surname-first fullName strings never display the driver's surname.
+      const driverKyc =
+        driverData.kyc && typeof driverData.kyc === "object"
+          ? (driverData.kyc as Record<string, unknown>)
+          : {};
+      const driverUserKyc =
+        driverUserData.kyc && typeof driverUserData.kyc === "object"
+          ? (driverUserData.kyc as Record<string, unknown>)
+          : {};
+      const explicitDriverFirst = String(
         driverData.firstName ??
-          String(
+          driverKyc.firstName ??
+          driverUserData.firstName ??
+          driverUserKyc.firstName ??
+          ""
+      ).trim();
+      const driverFirstName = (
+        explicitDriverFirst ||
+        String(
+          after.driver?.firstName ??
             after.driver?.fullName ??
-              after.driverName ??
-              driverData.fullName ??
-              "Driver"
-          )
-            .trim()
-            .split(/\s+/)[0] ??
-          "Driver"
+            after.driverName ??
+            driverData.fullName ??
+            driverUserData.fullName ??
+            "Driver"
+        )
+          .trim()
+          .split(/\s+/)[0] ||
+        "Driver"
       ).trim();
       const driverDisplayId = String(
-        driverData.sequentialId ?? driverUid.slice(0, 8).toUpperCase()
+        driverData.sequentialId ??
+          driverUserData.driverSequentialId ??
+          after.driverSequentialId ??
+          driverUid.slice(0, 8).toUpperCase()
       ).trim();
+
+      // Canonical SCxxxx Customer ID lookup (never leak raw Firestore UID when SCxxxx exists)
+      const pickScId = (...vals: unknown[]): string => {
+        for (const v of vals) {
+          const s = String(v ?? "").trim();
+          if (s.toUpperCase().startsWith("SC")) return s;
+        }
+        for (const v of vals) {
+          const s = String(v ?? "").trim();
+          if (s) return s;
+        }
+        return "";
+      };
+      const resolvedCustomerDisplayId =
+        pickScId(
+          customerData.customerSequentialId,
+          customerData.sequentialId,
+          customerProfileData.sequentialId,
+          after.customerSequentialId,
+          customerDriverData.customerSequentialId,
+          customerDriverData.sequentialId
+        ) || customerUid.slice(0, 8).toUpperCase();
 
       const startedAtDate =
         toDateSafe(after.startedAt) ??
@@ -712,12 +773,7 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         customerFirstName: cFirst,
         customerMiddleName: cMiddle,
         customerLastName: cLast,
-        customerId: String(
-          customerData.sequentialId ??
-            after.customerSequentialId ??
-            customerDriverData.sequentialId ??
-            customerUid.slice(0, 8).toUpperCase()
-        ),
+        customerId: resolvedCustomerDisplayId,
         customerPhoneNumber: resolvedCustomer.phoneNumber,
         customerEmail,
         driverFirstName,
@@ -875,11 +931,24 @@ export const sendWeeklyActivityStatements = onSchedule(
             if (t.currencyCode) currencyCode = String(t.currencyCode).toUpperCase();
             if (t.currencySymbol) currencySymbol = String(t.currencySymbol);
             const fare = resolvePositiveFare(t);
-            const commission = Number(t.platformCommission ?? t.commissionAmount ?? 0);
+            const settlement =
+              t.settlement && typeof t.settlement === "object"
+                ? (t.settlement as Record<string, unknown>)
+                : {};
+            const commission = Number(
+              t.platformCommission ??
+                t.commissionAmount ??
+                settlement.commissionAmount ??
+                settlement.commission ??
+                0
+            );
             const net =
-              typeof t.driverNetEarnings === "number"
+              typeof t.driverNetEarnings === "number" && t.driverNetEarnings > 0
                 ? t.driverNetEarnings
-                : Math.max(0, fare - commission);
+                : typeof settlement.driverNetEarnings === "number" &&
+                    Number(settlement.driverNetEarnings) > 0
+                  ? Number(settlement.driverNetEarnings)
+                  : Math.max(0, fare - commission);
             windowTrips.push({
               status: String(t.status ?? ""),
               completedAt: toDateSafe(t.completedAt),
@@ -958,12 +1027,13 @@ export const sendWeeklyActivityStatements = onSchedule(
     if (tpl.customerWeeklyEnabled) {
       for (const [customerUid, allDocs] of customerTripsMap.entries()) {
         try {
-          const userSnap = await db().collection("users").doc(customerUid).get();
-          const driverFallbackSnap = await db()
-            .collection("drivers")
-            .doc(customerUid)
-            .get();
+          const [userSnap, customerProfileSnap, driverFallbackSnap] = await Promise.all([
+            db().collection("users").doc(customerUid).get(),
+            db().collection("customers").doc(customerUid).get(),
+            db().collection("drivers").doc(customerUid).get(),
+          ]);
           const uData = userSnap.data() ?? {};
+          const cProfileData = customerProfileSnap.data() ?? {};
           const dFallbackData = driverFallbackSnap.data() ?? {};
 
           const tz = normalizeTimezone(uData.timezone ?? dFallbackData.timezone);
@@ -971,7 +1041,7 @@ export const sendWeeklyActivityStatements = onSchedule(
 
           const resolvedCustomer = await resolveAccountIdentityForEmail(
             customerUid,
-            uData,
+            { ...cProfileData, ...uData },
             dFallbackData,
             undefined,
             undefined,
@@ -1019,7 +1089,16 @@ export const sendWeeklyActivityStatements = onSchedule(
             currencySymbol,
             customerFullName: resolvedCustomer.fullName || "SeSe Customer",
             customerId: String(
-              uData.sequentialId ??
+              (String(uData.customerSequentialId ?? "").trim().toUpperCase().startsWith("SC")
+                ? uData.customerSequentialId
+                : null) ??
+                (String(uData.sequentialId ?? "").trim().toUpperCase().startsWith("SC")
+                  ? uData.sequentialId
+                  : null) ??
+                cProfileData.sequentialId ??
+                uData.customerSequentialId ??
+                uData.sequentialId ??
+                dFallbackData.customerSequentialId ??
                 dFallbackData.sequentialId ??
                 customerUid.slice(0, 8).toUpperCase()
             ),

@@ -18,6 +18,8 @@ import '../../trips/models/trip_models.dart';
 import '../../trips/presentation/live_trip_screen.dart';
 import '../../trips/services/trip_service.dart';
 import 'pick_on_map_screen.dart';
+import '../../address_request/pin_request_confirmation_screen.dart';
+import '../../address_request/pin_request_service.dart';
 import '../../payments/sese_service.dart';
 import '../../payments/paystack_checkout_screen.dart';
 
@@ -125,6 +127,13 @@ class CustomerDispatchScreen extends StatefulWidget {
   /// Optional ID of an existing trip being edited after returning.
   final String? editingTripId;
 
+  /// When true, skips Stage 1 manual address typing and runs the Peer-to-Peer
+  /// Request Address flow on top of existing Stage 2 (Vehicle Selection) and
+  /// Stage 3 (Cash Only + Target Phone/Name -> Send Address Request).
+  final bool isAddressRequestMode;
+  final int requestAddressHoldMinutes;
+  final bool requestAddressAllowWebPinAdjust;
+
   const CustomerDispatchScreen({
     super.key,
     this.initialConfig,
@@ -147,6 +156,9 @@ class CustomerDispatchScreen extends StatefulWidget {
     this.initialCategory,
     this.editingTripId,
     this.tripRepository,
+    this.isAddressRequestMode = false,
+    this.requestAddressHoldMinutes = 30,
+    this.requestAddressAllowWebPinAdjust = true,
   });
 
   @override
@@ -394,7 +406,14 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   String? _editingTripId;
 
   double _availableSeseCredits = 0.0;
+  double _outstandingNegativeBalance = 0.0;
   StreamSubscription? _seseCreditsSub;
+
+  // Peer-to-Peer Request Address Stage 3 controllers (only used when isAddressRequestMode == true).
+  final TextEditingController _reqAddrTargetPhoneCtrl = TextEditingController();
+  final TextEditingController _reqAddrTargetNameCtrl = TextEditingController();
+  String _reqAddrPayerRole = 'sender';
+  bool _sendingAddressRequest = false;
 
   void _listenSeseCredits() {
     final uid = widget.user?.uid;
@@ -409,14 +428,54 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         final data = snap.data();
         if (data != null) {
           final credits = (data['seseCredits'] as num?)?.toDouble() ?? 0.0;
+          final mainBal = data['mainWalletBalance'] is num
+              ? (data['mainWalletBalance'] as num).toDouble()
+              : (data['balance'] is num
+                  ? (data['balance'] as num).toDouble() / 100.0
+                  : 0.0);
+          final negDebt = mainBal < 0 ? mainBal.abs() : 0.0;
           setState(() {
             _availableSeseCredits = credits;
+            _outstandingNegativeBalance = negDebt;
           });
         }
       });
     } catch (_) {
       // Widget tests run with no Firebase app initialized.
     }
+  }
+
+  List<double> _selectedExpectedTotalFares({required bool isDelivery}) {
+    final resp = _fareResponse;
+    final debt = _outstandingNegativeBalance;
+    if (resp == null) {
+      final fallback = _currentEstimatedFare + debt;
+      return fallback > 0 ? [fallback] : const [];
+    }
+    final result = <double>[];
+    if (isDelivery) {
+      for (final c in _selectedDeliveryCategories) {
+        final tierId = _deliveryTierIds[c] ?? c.name;
+        final t = resp.tierById(tierId);
+        if (t != null) {
+          final base = _customTierFares[t.tierId] ?? t.fareAmount;
+          result.add(base + debt);
+        }
+      }
+    } else {
+      for (final id in _orderedRideTierIds) {
+        final t = resp.tierById(id);
+        if (t != null) {
+          final base = _customTierFares[t.tierId] ?? t.fareAmount;
+          result.add(base + debt);
+        }
+      }
+    }
+    if (result.isEmpty) {
+      final fallback = _currentEstimatedFare + debt;
+      if (fallback > 0) result.add(fallback);
+    }
+    return result;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -779,6 +838,8 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
       unawaited(UserSessionStateService.instance.clearRoute(widget.user!.uid));
     }
     _seseCreditsSub?.cancel();
+    _reqAddrTargetPhoneCtrl.dispose();
+    _reqAddrTargetNameCtrl.dispose();
     if (_mapConfigListener != null) {
       MapConfigController.instance.configNotifier
           .removeListener(_mapConfigListener!);
@@ -1741,7 +1802,8 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// and the internal step "Back" buttons. Returns `true` when the route
   /// was popped, `false` when we stepped back internally.
   bool _handleBackNavigation() {
-    if (_currentStep > 0) {
+    final minStep = widget.isAddressRequestMode ? 1 : 0;
+    if (_currentStep > minStep) {
       setState(() => _currentStep -= 1);
       return false;
     }
@@ -1782,6 +1844,19 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   }
 
   bool _canProceedFrom(int step) {
+    if (widget.isAddressRequestMode) {
+      if (step == 1) {
+        return _selectedModeIndex == 0
+            ? _selectedDeliveryCategories.isNotEmpty
+            : _selectedRideTierIds.isNotEmpty;
+      }
+      if (step == 2) {
+        final digits =
+            _reqAddrTargetPhoneCtrl.text.replaceAll(RegExp(r'\D'), '');
+        return digits.length >= 7;
+      }
+      return true;
+    }
     switch (step) {
       case 0:
         return _addressesReady &&
@@ -2254,15 +2329,16 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     final hideBottomControlsForKeyboard =
         _currentStep == 0 && viewInsetsBottom > 0;
 
+    final minStep = widget.isAddressRequestMode ? 1 : 0;
     return PopScope(
       // Only allow the system to pop the route on the first step; deeper
       // steps are consumed internally via onPopInvokedWithResult.
-      canPop: _currentStep == 0,
+      canPop: _currentStep <= minStep,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        // System back gesture / hardware back on Step 2+: step backward
+        // System back gesture / hardware back on deeper steps: step backward
         // instead of exiting to Home.
-        if (_currentStep > 0) {
+        if (_currentStep > minStep) {
           setState(() => _currentStep -= 1);
         }
       },
@@ -2436,8 +2512,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
       ),
     );
 
-    // Completed circles are tappable shortcuts back to that step.
-    if (isCompleted) {
+    // Completed circles are tappable shortcuts back to that step (never jump to skipped Stage 1).
+    final minStep = widget.isAddressRequestMode ? 1 : 0;
+    if (isCompleted && stepIndex >= minStep) {
       return InkWell(
         customBorder: const CircleBorder(),
         onTap: () => setState(() => _currentStep = stepIndex),
@@ -2497,10 +2574,16 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                       // Gated on a routed fare plus phone validity (empty
                       // phones pass — only malformed entries block), and
                       // disabled while the trip-creation call is in flight.
-                      onPressed: (canContinue && !_creatingTrip)
-                          ? _confirmAndDispatch
-                          : null,
-                      icon: _creatingTrip
+                      onPressed: widget.isAddressRequestMode
+                          ? ((canContinue && !_sendingAddressRequest)
+                              ? _submitAddressRequest
+                              : null)
+                          : ((canContinue && !_creatingTrip)
+                              ? _confirmAndDispatch
+                              : null),
+                      icon: (widget.isAddressRequestMode
+                              ? _sendingAddressRequest
+                              : _creatingTrip)
                           ? const SizedBox(
                               width: 18,
                               height: 18,
@@ -2510,14 +2593,18 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                               ),
                             )
                           : Icon(
-                              _selectedModeIndex == 0
-                                  ? Icons.broadcast_on_personal
-                                  : Icons.car_rental,
+                              widget.isAddressRequestMode
+                                  ? Icons.pin_drop_rounded
+                                  : (_selectedModeIndex == 0
+                                      ? Icons.broadcast_on_personal
+                                      : Icons.car_rental),
                             ),
                       label: Text(
-                        _selectedModeIndex == 0
-                            ? 'Confirm & Broadcast'
-                            : 'Confirm & Book Ride',
+                        widget.isAddressRequestMode
+                            ? 'Send Address Request'
+                            : (_selectedModeIndex == 0
+                                ? 'Confirm & Broadcast'
+                                : 'Confirm & Book Ride'),
                       ),
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 14),
@@ -2539,7 +2626,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                           : const Text('Next'),
                     ),
             ),
-            if (_currentStep > 0) ...[
+            if (_currentStep > (widget.isAddressRequestMode ? 1 : 0)) ...[
               const SizedBox(width: 12),
               OutlinedButton(
                 // Same step-decrement path as the AppBar arrow / system back —
@@ -3319,6 +3406,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// the active mode tab, both of which render [_RouteReviewCard],
   /// the Security PIN toggle, payment options, and the server fare table.
   Widget _buildStep3Content() {
+    if (widget.isAddressRequestMode) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
+        child: _buildAddressRequestStage3(),
+      );
+    }
     final isDelivery = _selectedModeIndex == 0;
     if (_fareResponse == null) {
       return const SeseDetailSkeleton();
@@ -3329,6 +3422,245 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
       // edge-to-edge within it instead of stacking into a narrow column.
       padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
       child: isDelivery ? _buildDeliveryReview() : _buildRideReview(),
+    );
+  }
+
+  Future<void> _submitAddressRequest() async {
+    if (_sendingAddressRequest) return;
+    final targetPhone = _reqAddrTargetPhoneCtrl.text.trim();
+    if (targetPhone.replaceAll(RegExp(r'\D'), '').length < 7) return;
+
+    setState(() => _sendingAddressRequest = true);
+    try {
+      final isRide = _selectedModeIndex == 1;
+      final serviceType = isRide
+          ? 'ride'
+          : (widget.isReceiving ? 'receive_item' : 'send_item');
+      final selectedVehicles = isRide
+          ? _orderedRideTierIds
+          : _selectedDeliveryCategories
+              .map((c) => _deliveryTierIds[c] ?? c.name)
+              .toList();
+
+      final lockedFix = widget.isReceiving
+          ? (_dropoffLatLng ??
+              widget.initialPickupLatLng ??
+              LocationService.lastKnownPosition ??
+              const LatLng(6.5244, 3.3792))
+          : (_pickupLatLng ??
+              widget.initialPickupLatLng ??
+              LocationService.lastKnownPosition ??
+              const LatLng(6.5244, 3.3792));
+
+      String lockedAddr = widget.isReceiving
+          ? _dropoffController.text.trim()
+          : _pickupController.text.trim();
+      if (lockedAddr.isEmpty) {
+        try {
+          lockedAddr = await LocationService.reverseGeocode(
+            lockedFix.latitude,
+            lockedFix.longitude,
+          );
+        } catch (_) {}
+      }
+      if (lockedAddr.isEmpty) {
+        lockedAddr =
+            '${lockedFix.latitude.toStringAsFixed(5)}, ${lockedFix.longitude.toStringAsFixed(5)}';
+      }
+
+      final created = await PinRequestService.instance.createPinRequest(
+        serviceType: serviceType,
+        selectedVehicleTypes: selectedVehicles,
+        initiatorLat: lockedFix.latitude,
+        initiatorLng: lockedFix.longitude,
+        initiatorAddress: lockedAddr,
+        payerRole: isRide ? 'sender' : _reqAddrPayerRole,
+        targetPhone: targetPhone,
+        targetName: _reqAddrTargetNameCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => PinRequestConfirmationScreen(
+            requestId: created.requestId,
+            shareUrl: created.shareUrl,
+            targetPhone: targetPhone,
+            holdTimeoutMinutes: created.holdTimeoutMinutes,
+            recipientRegistered: created.recipientRegistered,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sendingAddressRequest = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not send address request: $e')),
+      );
+    }
+  }
+
+  Widget _buildAddressRequestStage3() {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isRide = _selectedModeIndex == 1;
+    final isReceive = !isRide && widget.isReceiving;
+
+    final String contactHeading = isRide
+        ? 'Destination Contact'
+        : (isReceive
+            ? 'Sender Contact (Pickup)'
+            : 'Receiver Contact (Drop-off)');
+    final String lockedSideLabel = isReceive
+        ? 'Your Drop-off (Live GPS Locked)'
+        : 'Your Pickup (Live GPS Locked)';
+    final rawLockedAddr = isReceive
+        ? _dropoffController.text.trim()
+        : _pickupController.text.trim();
+    final String lockedAddressText =
+        rawLockedAddr.isEmpty ? 'Current Live GPS Location' : rawLockedAddr;
+
+    final selectedLabels = isRide
+        ? _orderedRideTierIds
+            .map(ActiveTrip.formatVehicleTypeLabel)
+            .toList()
+        : _selectedDeliveryCategories.map(_vehicleCategoryLabel).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.my_location_rounded, size: 18, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      lockedSideLabel,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  lockedAddressText,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: selectedLabels
+                      .map((l) => Chip(
+                            label: Text(l, style: const TextStyle(fontSize: 12)),
+                            visualDensity: VisualDensity.compact,
+                          ))
+                      .toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  contactHeading,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('req_addr_target_phone_field'),
+                  controller: _reqAddrTargetPhoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Phone Number *',
+                    hintText: 'e.g. 0803 123 4567',
+                    prefixIcon: Icon(Icons.phone_outlined),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('req_addr_target_name_field'),
+                  controller: _reqAddrTargetNameCtrl,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(
+                    labelText: 'Name (Optional)',
+                    hintText: 'Skip if you prefer',
+                    prefixIcon: Icon(Icons.person_outline),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.payments_outlined, size: 18, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Payment — Cash Only',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (isRide)
+                  Text(
+                    'Rider Pays Cash — fare is calculated automatically once the destination pin is confirmed.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(
+                        value: 'sender',
+                        label: Text('Sender Pays Cash'),
+                      ),
+                      ButtonSegment(
+                        value: 'receiver',
+                        label: Text('Receiver Pays Cash'),
+                      ),
+                    ],
+                    selected: {_reqAddrPayerRole},
+                    onSelectionChanged: (sel) {
+                      if (sel.isNotEmpty) {
+                        setState(() => _reqAddrPayerRole = sel.first);
+                      }
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -3406,8 +3738,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             key: Key('delivery_vehicle_${cat.name}'),
             art: VehicleArt.fromCategory(cat),
             title: _vehicleCategoryLabel(cat),
-            baseFareFormatted: tier?.fareFormatted,
-            baseFareAmount: tier?.fareAmount ?? 0.0,
+            baseFareFormatted: widget.isAddressRequestMode
+                ? 'Calculated on confirm'
+                : tier?.fareFormatted,
+            baseFareAmount: widget.isAddressRequestMode
+                ? 0.0
+                : (tier?.fareAmount ?? 0.0),
             customFareAmount: customFare,
             selected: selected,
             isDisabled: isDisabled,
@@ -3493,8 +3829,12 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             key: Key('ride_tier_$id'),
             art: VehicleArt.fromTierId(id),
             title: label,
-            baseFareFormatted: tier?.fareFormatted,
-            baseFareAmount: tier?.fareAmount ?? 0.0,
+            baseFareFormatted: widget.isAddressRequestMode
+                ? 'Calculated on confirm'
+                : tier?.fareFormatted,
+            baseFareAmount: widget.isAddressRequestMode
+                ? 0.0
+                : (tier?.fareAmount ?? 0.0),
             customFareAmount: customFare,
             selected: selected,
             isRecommended: recommended,
@@ -4049,32 +4389,58 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          _paymentMethod == 'online'
+                    Builder(
+                      builder: (context) {
+                        final expectedFares =
+                            _selectedExpectedTotalFares(isDelivery: isDelivery);
+                        final isMultiVehicle = expectedFares.length > 1;
+                        final String summaryLabel;
+                        final String summaryAmount;
+                        if (isMultiVehicle) {
+                          final minFare = expectedFares.reduce(math.min);
+                          final maxFare = expectedFares.reduce(math.max);
+                          summaryLabel = 'Expected Fare by Vehicle:';
+                          summaryAmount = minFare == maxFare
+                              ? ActiveTrip.formatNaira(minFare)
+                              : '${ActiveTrip.formatNaira(minFare)} – ${ActiveTrip.formatNaira(maxFare)}';
+                        } else {
+                          final singleTotal = expectedFares.isNotEmpty
+                              ? expectedFares.first
+                              : (totalFare + _outstandingNegativeBalance);
+                          summaryLabel = _paymentMethod == 'online'
                               ? 'Amount to Pay Online:'
-                              : 'Cash to Collect at Pickup:',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? Colors.grey.shade300
-                                : Colors.grey.shade800,
-                          ),
-                        ),
-                        Text(
-                          '₦${totalFare.toStringAsFixed(0)}',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? const Color(0xFFFBBF24)
-                                : const Color(0xFFD97706),
-                          ),
-                        ),
-                      ],
+                              : 'Cash to Collect at Pickup:';
+                          summaryAmount = ActiveTrip.formatNaira(singleTotal);
+                        }
+                        return Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                summaryLabel,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark
+                                      ? Colors.grey.shade300
+                                      : Colors.grey.shade800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              summaryAmount,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: isDark
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFD97706),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -4349,14 +4715,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         const SizedBox(height: 8),
-        _ServerFareTable(tiers: selectedTiers),
-        const SizedBox(height: 8),
-        _InfoBanner(
-          icon: Icons.radar,
-          color: Colors.green,
-          text:
-              '${_selectedDeliveryCategories.length} vehicle type(s) broadcast simultaneously. '
-              'First driver to accept gets the order.',
+        _ServerFareTable(
+          tiers: selectedTiers,
+          extraAdjustment: _outstandingNegativeBalance,
         ),
       ],
     );
@@ -4402,14 +4763,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         const SizedBox(height: 8),
-        _ServerFareTable(tiers: selectedTiers),
-        const SizedBox(height: 8),
-        _InfoBanner(
-          icon: Icons.info_outline,
-          color: Colors.blue,
-          text:
-              '${selectedTiers.length} tier(s) broadcast simultaneously. '
-              'Final fare may vary slightly based on real-time traffic and actual route.',
+        _ServerFareTable(
+          tiers: selectedTiers,
+          extraAdjustment: _outstandingNegativeBalance,
         ),
       ],
     );
@@ -5080,11 +5436,15 @@ class _RouteReviewCard extends StatelessWidget {
   }
 }
 
-/// Table of server-computed fare tiers — renders fareFormatted verbatim.
+/// Table of server-computed fare tiers — uniform rows across all selected vehicles.
 class _ServerFareTable extends StatelessWidget {
   final List<FareTier> tiers;
+  final double extraAdjustment;
 
-  const _ServerFareTable({required this.tiers});
+  const _ServerFareTable({
+    required this.tiers,
+    this.extraAdjustment = 0.0,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -5097,6 +5457,9 @@ class _ServerFareTable extends StatelessWidget {
         children: tiers.asMap().entries.map((entry) {
           final i = entry.key;
           final t = entry.value;
+          final displayedFare = extraAdjustment > 0
+              ? ActiveTrip.formatNaira(t.fareAmount + extraAdjustment)
+              : t.fareFormatted;
           return Column(
             children: [
               Padding(
@@ -5122,7 +5485,7 @@ class _ServerFareTable extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      t.fareFormatted,
+                      displayedFare,
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
@@ -5131,43 +5494,10 @@ class _ServerFareTable extends StatelessWidget {
                   ],
                 ),
               ),
-              if (i < tiers.length - 1) const SizedBox(height: 8),
+              if (i < tiers.length - 1) const SizedBox(height: 4),
             ],
           );
         }).toList(),
-      ),
-    );
-  }
-}
-
-/// Informational banner used in review steps.
-class _InfoBanner extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String text;
-
-  const _InfoBanner({
-    required this.icon,
-    required this.color,
-    required this.text,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: color, size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(text, style: TextStyle(fontSize: 12, color: color)),
-          ),
-        ],
       ),
     );
   }
@@ -5606,17 +5936,16 @@ class _VehicleTierTileState extends State<_VehicleTierTile> {
                   ),
                   const SizedBox(width: 14),
 
-                  // ── 2. Name + inline price row + Recommended chip ─────────
+                  // ── 2. Full-width Vehicle Name (row 1) + Price/Edit & Recommended (row 2)
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // Vehicle name and price on the same horizontal line.
+                        // Row 1: Vehicle name gets full horizontal width (no truncation on 360dp).
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            // Name — shrinks when price is long.
                             Flexible(
                               child: Text(
                                 widget.title,
@@ -5670,113 +5999,127 @@ class _VehicleTierTileState extends State<_VehicleTierTile> {
                                 ),
                               ),
                             ],
-
-                            if (hasFare) ...[
-                              const SizedBox(width: 8),
-                              // Surged fares get a subtle amber glow border.
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: hasCustomFare
-                                    ? BoxDecoration(
-                                        color: const Color(0xFFF59E0B)
-                                            .withValues(alpha: 0.12),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(
-                                          color: const Color(0xFFF59E0B)
-                                              .withValues(alpha: 0.5),
-                                        ),
-                                      )
-                                    : null,
-                                child: Text(
-                                  displayPrice,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: widget.isDisabled
-                                        ? Colors.grey.shade500
-                                        : (hasCustomFare
-                                            ? const Color(0xFFF59E0B)
-                                            : const Color(0xFFD97706)),
-                                  ),
-                                ),
-                              ),
-                              // Pen icon — opens bid sheet.
-                              if (canBid) ...[
-                                const SizedBox(width: 2),
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () {
-                                    // Don't propagate to the tile's onTap.
-                                    _openBidSheet();
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4),
-                                    child: Icon(
-                                      hasCustomFare
-                                          ? Icons.edit_rounded
-                                          : Icons.edit_outlined,
-                                      size: 15,
-                                      color: hasCustomFare
-                                          ? const Color(0xFFF59E0B)
-                                          : (isDark
-                                                ? Colors.grey.shade400
-                                                : Colors.grey.shade600),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
                           ],
                         ),
 
-                        // Recommended chip sits below the name+price row.
-                        if (widget.isRecommended && !widget.isDisabled) ...[
+                        // Row 2: Price + Edit Pencil alongside ★ Recommended badge.
+                        if (hasFare ||
+                            (widget.isRecommended && !widget.isDisabled)) ...[
                           const SizedBox(height: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isDark
-                                  ? const Color(0xFF78350F)
-                                        .withValues(alpha: 0.3)
-                                  : const Color(0xFFFEF3C7),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: isDark
-                                    ? const Color(0xFFF59E0B)
-                                          .withValues(alpha: 0.4)
-                                    : const Color(0xFFF59E0B)
-                                          .withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.star_rounded,
-                                  size: 12,
-                                  color: isDark
-                                      ? const Color(0xFFFBBF24)
-                                      : const Color(0xFFD97706),
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              if (hasFare)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    // Surged fares get a subtle amber glow border.
+                                    Container(
+                                      padding: hasCustomFare
+                                          ? const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            )
+                                          : EdgeInsets.zero,
+                                      decoration: hasCustomFare
+                                          ? BoxDecoration(
+                                              color: const Color(0xFFF59E0B)
+                                                  .withValues(alpha: 0.12),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: const Color(0xFFF59E0B)
+                                                    .withValues(alpha: 0.5),
+                                              ),
+                                            )
+                                          : null,
+                                      child: Text(
+                                        displayPrice,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: widget.isDisabled
+                                              ? Colors.grey.shade500
+                                              : (hasCustomFare
+                                                  ? const Color(0xFFF59E0B)
+                                                  : const Color(0xFFD97706)),
+                                        ),
+                                      ),
+                                    ),
+                                    // Pen icon — opens bid sheet.
+                                    if (canBid) ...[
+                                      const SizedBox(width: 2),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          // Don't propagate to the tile's onTap.
+                                          _openBidSheet();
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(4),
+                                          child: Icon(
+                                            hasCustomFare
+                                                ? Icons.edit_rounded
+                                                : Icons.edit_outlined,
+                                            size: 15,
+                                            color: hasCustomFare
+                                                ? const Color(0xFFF59E0B)
+                                                : (isDark
+                                                      ? Colors.grey.shade400
+                                                      : Colors.grey.shade600),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  'Recommended',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
+                              if (widget.isRecommended && !widget.isDisabled)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
                                     color: isDark
-                                        ? const Color(0xFFFDE68A)
-                                        : const Color(0xFF92400E),
+                                        ? const Color(0xFF78350F)
+                                              .withValues(alpha: 0.3)
+                                        : const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? const Color(0xFFF59E0B)
+                                                .withValues(alpha: 0.4)
+                                          : const Color(0xFFF59E0B)
+                                                .withValues(alpha: 0.3),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.star_rounded,
+                                        size: 12,
+                                        color: isDark
+                                            ? const Color(0xFFFBBF24)
+                                            : const Color(0xFFD97706),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        'Recommended',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: isDark
+                                              ? const Color(0xFFFDE68A)
+                                              : const Color(0xFF92400E),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
-                            ),
+                            ],
                           ),
                         ],
                       ],

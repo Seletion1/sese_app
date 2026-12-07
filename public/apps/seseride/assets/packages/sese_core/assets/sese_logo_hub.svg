@@ -1,30 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
+<!-- DO NOT MODIFY OUTER RING GEOMETRY OR COLORS -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="seseGoldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="seseGoldArc" gradientUnits="userSpaceOnUse" x1="101" y1="101" x2="923" y2="923">
       <stop offset="0%" stop-color="#FFC107" />
-      <stop offset="50%" stop-color="#FFA000" />
-      <stop offset="100%" stop-color="#FF6F00" />
+      <stop offset="50%" stop-color="#FF9800" />
+      <stop offset="100%" stop-color="#E65100" />
     </linearGradient>
   </defs>
-  <!-- Circular Arc Frame with Top Opening -->
-  <path d="M 180,95 A 190,190 0 1,0 320,95"
+  <!-- Canonical Open-Top SeSe Ring (DO NOT MODIFY) -->
+  <path d="M 344,179.7 A 372.5,372.5 0 1,0 680,179.7"
         fill="none"
         stroke="url(#seseGoldArc)"
-        stroke-width="15"
+        stroke-width="76"
         stroke-linecap="round" />
   <!-- Center SeSe Brand Typography -->
-  <text x="250" y="245"
+  <text x="512" y="510"
         font-family="Arial, Helvetica, sans-serif"
         font-weight="900"
-        font-size="82"
-        fill="#FFB300"
+        font-size="168"
+        fill="url(#seseGoldArc)"
         text-anchor="middle">SeSe</text>
   <!-- HUB wordmark directly underneath SeSe -->
-  <text x="250" y="320"
+  <text x="512" y="660"
         font-family="Arial, Helvetica, sans-serif"
         font-weight="900"
-        font-size="44"
-        letter-spacing="6"
-        fill="#FFB300"
+        font-size="88"
+        letter-spacing="14"
+        fill="url(#seseGoldArc)"
         text-anchor="middle">HUB</text>
 </svg>

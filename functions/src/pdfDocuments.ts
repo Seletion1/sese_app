@@ -1,4 +1,6 @@
 import PDFDocument from "pdfkit";
+import * as fs from "fs";
+import * as path from "path";
 
 /**
  * Branded 1-Page A4 PDF Generator Suite for SESE TECHNOLOGY LTD.
@@ -252,14 +254,35 @@ function truncateText(text: string, maxLen: number): string {
  * canonical Firestore trip fields so cash/bid trips never render as 0.00.
  */
 export function resolvePositiveFare(trip: Record<string, unknown>): number {
+  const settlement =
+    trip.settlement && typeof trip.settlement === "object"
+      ? (trip.settlement as Record<string, unknown>)
+      : {};
+  const breakdown =
+    trip.paymentBreakdown && typeof trip.paymentBreakdown === "object"
+      ? (trip.paymentBreakdown as Record<string, unknown>)
+      : {};
   const candidates = [
     trip.finalFare,
+    trip.totalCustomerPayable,
     trip.acceptedBidAmount,
     trip.agreedFare,
     trip.fare,
     trip.totalFare,
+    trip.totalCollectibleFare,
+    trip.total_collectible_fare,
+    trip.fareAmount,
+    trip.baseTripFare,
+    trip.base_trip_fare,
+    trip.baseFare,
+    trip.proposedFare,
     trip.estimatedFare,
     trip.amountPaid,
+    settlement.fareAmount,
+    breakdown.totalCollectibleFare,
+    breakdown.total_collectible_fare,
+    breakdown.baseTripFare,
+    breakdown.base_trip_fare,
   ];
   for (const raw of candidates) {
     if (raw === null || raw === undefined || raw === "") continue;
@@ -342,8 +365,27 @@ export function formatDistanceAndDuration(
   return parts.length > 0 ? parts.join(" • ") : "—";
 }
 
+let cachedCanonicalEmblemPng: Buffer | null | undefined = undefined;
+
+function loadCanonicalEmblemPng(): Buffer | null {
+  if (cachedCanonicalEmblemPng !== undefined) return cachedCanonicalEmblemPng;
+  const candidates = [
+    path.resolve(__dirname, "../assets/sese-emblem.png"),
+    path.resolve(__dirname, "../../public/assets/sese-emblem.png"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      cachedCanonicalEmblemPng = fs.readFileSync(p);
+      return cachedCanonicalEmblemPng;
+    }
+  }
+  cachedCanonicalEmblemPng = null;
+  return null;
+}
+
 /**
- * Draws the vector circular SeSe emblem (outer faint ring, inner gold ring, bold SeSe text).
+ * Renders the canonical open-top thick-ring SeSe emblem PNG (generated directly
+ * from our master canonical SVG — never redrawn as a closed thin circle).
  */
 function drawSeSeEmblem(
   doc: PDFKit.PDFDocument,
@@ -352,35 +394,13 @@ function drawSeSeEmblem(
   radius: number,
   opacity = 1.0
 ) {
+  const size = radius * 2;
+  const imgBuf = loadCanonicalEmblemPng();
   doc.save();
-  doc.fillOpacity(opacity).strokeOpacity(opacity);
-
-  // Outer light gold halo ring
-  doc
-    .circle(cx, cy, radius)
-    .lineWidth(Math.max(0.8, radius * 0.04))
-    .strokeColor(COLORS.goldBorder)
-    .stroke();
-
-  // Inner primary gold ring
-  doc
-    .circle(cx, cy, radius * 0.82)
-    .lineWidth(Math.max(1.2, radius * 0.075))
-    .strokeColor(COLORS.gold)
-    .stroke();
-
-  // Centered "SeSe" wordmark
-  const fontSize = Math.max(9, radius * 0.5);
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(fontSize)
-    .fillColor(COLORS.goldDeep)
-    .text("SeSe", cx - radius, cy - fontSize * 0.48, {
-      width: radius * 2,
-      align: "center",
-      lineBreak: false,
-    });
-
+  doc.opacity(opacity);
+  if (imgBuf) {
+    doc.image(imgBuf, cx - radius, cy - radius, { width: size, height: size });
+  }
   doc.restore();
 }
 
@@ -429,8 +449,8 @@ function drawSeseLetterhead(
       .text(companyParts, titleX, 22, { lineBreak: false });
   }
 
-  // Clean contact line: business email, support & web ONLY
-  const contactLine = `Email: ${tpl.senderEmail}  |  Support: ${tpl.replyToEmail}  |  Web: ${tpl.website}`;
+  // Clean contact line: support & web ONLY (never display noreply@sesetech.com)
+  const contactLine = `Support: ${tpl.replyToEmail}  |  Web: ${tpl.website}`;
   doc
     .font("Helvetica")
     .fontSize(8.5)
@@ -676,7 +696,7 @@ export async function generateTripReceiptPdf(
       .fontSize(8.8)
       .fillColor(COLORS.bodyText)
       .text(
-        `Completed: ${data.completedAtLabel} (${data.timezoneLabel})`,
+        `Completed: ${data.completedAtLabel}`,
         MARGIN_X,
         y,
         { width: CONTENT_W, align: "right", lineBreak: false }
@@ -796,10 +816,7 @@ export async function generateTripReceiptPdf(
     if (data.startedAtLabel) {
       routeRows.push(["Booking / Pickup Time", data.startedAtLabel]);
     }
-    routeRows.push([
-      "Completion Time",
-      `${data.completedAtLabel} (${data.timezoneLabel})`,
-    ]);
+    routeRows.push(["Completion Time", data.completedAtLabel]);
     const distDurLabel = formatDistanceAndDuration(
       data.distanceKm,
       data.durationMin
@@ -946,7 +963,7 @@ export async function generateDriverWeeklyPdf(
       doc,
       [
         {
-          label: "GROSS EARNINGS",
+          label: "GROSS TRIP FARES",
           value: formatPdfMoney(
             data.grossEarnings,
             data.currencyCode,
@@ -954,7 +971,7 @@ export async function generateDriverWeeklyPdf(
           ),
         },
         {
-          label: "PLATFORM COMMISSION",
+          label: "PLATFORM FEE (SESE)",
           value: formatPdfMoney(
             data.totalCommission,
             data.currencyCode,
@@ -962,7 +979,7 @@ export async function generateDriverWeeklyPdf(
           ),
         },
         {
-          label: "NET TAKE-HOME EARNINGS",
+          label: "NET EARNINGS (POCKET)",
           value: formatPdfMoney(
             data.netEarnings,
             data.currencyCode,
@@ -979,12 +996,12 @@ export async function generateDriverWeeklyPdf(
     y = drawSectionHeading(doc, "Monday – Sunday Daily Breakdown", y);
 
     const cols = [
-      { label: "Day", w: 92, align: "left" as const },
-      { label: "Completed", w: 68, align: "center" as const },
-      { label: "Cancelled", w: 65, align: "center" as const },
-      { label: "Gross Earned", w: 96, align: "right" as const },
-      { label: "Commission", w: 92, align: "right" as const },
-      { label: "Net Left Over", w: CONTENT_W - 413, align: "right" as const },
+      { label: "Day", w: 88, align: "left" as const },
+      { label: "Completed", w: 64, align: "center" as const },
+      { label: "Cancelled", w: 62, align: "center" as const },
+      { label: "Gross Fares", w: 96, align: "right" as const },
+      { label: "Platform Fee", w: 92, align: "right" as const },
+      { label: "Net (Pocket)", w: CONTENT_W - 402, align: "right" as const },
     ];
 
     const headerRowH = 22;

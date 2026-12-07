@@ -1269,6 +1269,46 @@ service cloud.firestore {
       allow create, update, delete: if isSuperAdmin();
     }
 
+    // Public UI icons configuration (service and vehicle icon URLs).
+    // Readable pre-login by unauthenticated first-launch clients in sese_ride
+    // and sese_hub; writable only by Super Admins.
+    match /system_configs/ui_icons {
+      allow read: if true;
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Peer-to-Peer Request Address feature configuration (non-sensitive flags:
+    // enabled, holdTimeoutMinutes, maxActiveRequestsPerUser, allowWebPinAdjustment).
+    // Publicly readable so both authenticated sese_ride apps and unauthenticated
+    // sesetech.com/pin/:requestId web visitors can read feature settings;
+    // writable only by Super Admins with strict schema & range validation.
+    function isValidRequestAddressConfig(data) {
+      return data.keys().hasOnly([
+          'enabled', 'holdTimeoutMinutes', 'maxActiveRequestsPerUser',
+          'allowWebPinAdjustment', 'updatedAt'
+        ]) &&
+        (!('enabled' in data) || data.enabled is bool) &&
+        (!('holdTimeoutMinutes' in data) || (
+          data.holdTimeoutMinutes is int &&
+          data.holdTimeoutMinutes >= 5 &&
+          data.holdTimeoutMinutes <= 120
+        )) &&
+        (!('maxActiveRequestsPerUser' in data) || (
+          data.maxActiveRequestsPerUser is int &&
+          data.maxActiveRequestsPerUser >= 1 &&
+          data.maxActiveRequestsPerUser <= 10
+        )) &&
+        (!('allowWebPinAdjustment' in data) || data.allowWebPinAdjustment is bool) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /system_configs/request_address {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() &&
+        isValidRequestAddressConfig(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
     // Client-safe dynamic pricing, vehicle eligibility, and reward configuration.
     // Super Admins publish changes; authenticated apps resolve the fallback chain.
     match /system_configs/{configId} {
@@ -2694,6 +2734,76 @@ service cloud.firestore {
         resource.data.ownerUid == request.auth.uid || isHubStaff()
       );
       allow write: if false;
+    }
+
+    // ===== PEER-TO-PEER REQUEST ADDRESS (`pending_pin_requests`) =====
+    // Assumed Data Model:
+    //   - requestId, initiatorId, initiatorName, initiatorPhone, initiatorCoords,
+    //     initiatorAddress, serviceType, selectedVehicleTypes, paymentMethod,
+    //     payerRole, targetPhone, targetPhoneNormalized, targetName, targetUserId,
+    //     targetCoords ({lat, lng}), targetAddress, status ('awaiting_pin' |
+    //     'accepted' | 'declined' | 'cancelled' | 'broadcasted' | 'expired'),
+    //     holdTimeoutMinutes, allowWebPinAdjustment, tripId, createdAt, expiresAt,
+    //     acceptedAt, updatedAt.
+    // Creation is strictly server-side via `createPendingPinRequest` callable.
+    // Unauthenticated web recipients interact exclusively via HTTP Cloud Functions
+    // (`getPublicPinRequest` / `confirmPublicPinRequest`), which strip PII.
+    function isValidPinCoords(coords) {
+      return coords is map &&
+        coords.keys().hasAll(['lat', 'lng']) &&
+        coords.keys().hasOnly(['lat', 'lng']) &&
+        coords.lat is number && coords.lat >= -90 && coords.lat <= 90 &&
+        coords.lng is number && coords.lng >= -180 && coords.lng <= 180;
+    }
+
+    function isValidPendingPinRequestUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let isRecipientAccept =
+        resource.data.targetUserId == request.auth.uid &&
+        resource.data.status == 'awaiting_pin' &&
+        request.resource.data.status == 'accepted' &&
+        affected.hasOnly([
+          'targetCoords', 'targetAddress', 'targetUserId',
+          'targetName', 'status', 'acceptedAt', 'updatedAt'
+        ]) &&
+        request.resource.data.targetUserId == resource.data.targetUserId &&
+        isValidPinCoords(request.resource.data.targetCoords) &&
+        request.resource.data.targetAddress is string &&
+        request.resource.data.targetAddress.size() > 0 &&
+        request.resource.data.targetAddress.size() <= 500 &&
+        (!('targetName' in request.resource.data) || (
+          request.resource.data.targetName is string &&
+          request.resource.data.targetName.size() <= 120
+        )) &&
+        request.resource.data.acceptedAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      let isRecipientDecline =
+        resource.data.targetUserId == request.auth.uid &&
+        resource.data.status == 'awaiting_pin' &&
+        request.resource.data.status == 'declined' &&
+        affected.hasOnly(['status', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+
+      let isInitiatorCancel =
+        resource.data.initiatorId == request.auth.uid &&
+        resource.data.status == 'awaiting_pin' &&
+        request.resource.data.status == 'cancelled' &&
+        affected.hasOnly(['status', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+
+      return isRecipientAccept || isRecipientDecline || isInitiatorCancel;
+    }
+
+    match /pending_pin_requests/{requestId} {
+      allow read: if isAuthenticated() && isNotSuspended() && (
+        resource.data.initiatorId == request.auth.uid ||
+        resource.data.targetUserId == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow create, delete: if false;
+      allow update: if isAuthenticated() && isNotSuspended() &&
+        isValidPendingPinRequestUpdate();
     }
 
     // ===== DENY ALL UNMATCHED =====

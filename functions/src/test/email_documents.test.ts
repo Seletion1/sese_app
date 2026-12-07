@@ -361,9 +361,12 @@ describe("Automated Branded 1-Page PDF Suite & Multi-Timezone Weekly Math", () =
     });
     assert.ok(driverHtml.includes(SESE_WATERMARK_URL), "Driver HTML must include watermark");
     assert.ok(driverHtml.includes("WEEKLY TOTAL"), "Driver HTML must include WEEKLY TOTAL row");
-    assert.ok(driverHtml.includes("Net Take-Home Left Over"), "Driver HTML must include Net Take-Home KPI");
-    assert.ok(driverHtml.includes("Platform Commission"), "Driver HTML must include commission strip");
+    assert.ok(driverHtml.includes("Gross Trip Fares"), "Driver HTML must include Gross Trip Fares KPI");
+    assert.ok(driverHtml.includes("Platform Fee (SeSe)"), "Driver HTML must include Platform Fee KPI");
+    assert.ok(driverHtml.includes("Net Earnings (Pocket)"), "Driver HTML must include Net Earnings (Pocket) KPI");
     assert.ok(driverHtml.includes("Monday") && driverHtml.includes("Sunday"), "Driver HTML must include Mon–Sun rows");
+    assert.ok(!driverHtml.includes("noreply@sesetech.com"), "Driver HTML must NEVER display noreply@sesetech.com");
+    assert.ok(!driverHtml.includes("9991126"), "Driver HTML must NEVER display RC Number");
     assert.ok(!driverHtml.includes("Isiaka Jimoh"), "Driver HTML must NEVER include corporate street address");
 
     const customerHtml = renderCustomerWeeklyHtml({

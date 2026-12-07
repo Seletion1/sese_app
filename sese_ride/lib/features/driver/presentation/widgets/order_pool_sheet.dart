@@ -206,15 +206,24 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
   bool _matchesActiveVehicleCategory(ActiveTrip trip) {
     final driverCat = widget.activeVehicleCategory?.trim().toLowerCase();
     if (driverCat == null || driverCat.isEmpty) return false;
+    final normDriverCat = ActiveTrip.normalizeVehicleKey(driverCat);
     final reqCat = trip.vehicleCategory.trim().toLowerCase();
-    final reqTiers = trip.selectedTiers.map((s) => s.trim().toLowerCase()).toList();
-    if (reqCat.isNotEmpty && reqCat == driverCat) return true;
-    if (reqTiers.isNotEmpty && reqTiers.contains(driverCat)) return true;
-    if (reqCat.isEmpty && reqTiers.isEmpty) return false;
+    final reqTiers = trip.effectiveSelectedVehicleTypes;
+    if (reqCat.isNotEmpty &&
+        (reqCat == driverCat ||
+            ActiveTrip.normalizeVehicleKey(reqCat) == normDriverCat)) {
+      return true;
+    }
+    if (reqTiers.any((s) =>
+        s == driverCat || ActiveTrip.normalizeVehicleKey(s) == normDriverCat)) {
+      return true;
+    }
     return false;
   }
 
   String _fareLabel(ActiveTrip trip) {
+    final matched = trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
+    if (matched > 0) return ActiveTrip.formatNaira(matched);
     if (trip.fareFormatted.isNotEmpty) return trip.fareFormatted;
     return '${widget.currencySymbol}${trip.fareAmount.toStringAsFixed(0)}';
   }
@@ -248,6 +257,7 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
         streakService: widget.streakService,
         driverId: effectiveDriverId,
         tripRepository: widget.tripRepository,
+        activeVehicleCategory: widget.activeVehicleCategory,
         onAccepted: (tripId) {
           if (!ctx.mounted) return;
           final route = ModalRoute.of(ctx);
@@ -634,7 +644,8 @@ class _PoolRow extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              // Distance metrics
+              // Distance metrics — compact format inside Expanded + FittedBox so
+              // neither Pickup nor Trip distance/duration ever truncates with `...`.
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -644,32 +655,50 @@ class _PoolRow extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.near_me_outlined,
-                        size: 14, color: scheme.onSurfaceVariant),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Pickup: ${pickupKm.toStringAsFixed(1)} km (~$pickupEtaMins min)',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: scheme.onSurfaceVariant,
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.near_me_outlined,
+                                size: 13, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Pickup: ${pickupKm.toStringAsFixed(1)} km ($pickupEtaMins min)',
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Icon(Icons.route_outlined,
-                        size: 14, color: scheme.onSurfaceVariant),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Trip: ${trip.distanceKm.toStringAsFixed(1)} km (~$tripDurationMins min)',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: scheme.onSurfaceVariant,
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.route_outlined,
+                                size: 13, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Trip: ${trip.distanceKm.toStringAsFixed(1)} km (${tripDurationMins.round()} min)',
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -720,6 +749,7 @@ class PoolOrderDetailSheet extends StatefulWidget {
   final ValueChanged<String> onAccepted;
   final String? driverId;
   final TripRepository? tripRepository;
+  final String? activeVehicleCategory;
 
   const PoolOrderDetailSheet({
     super.key,
@@ -730,6 +760,7 @@ class PoolOrderDetailSheet extends StatefulWidget {
     required this.onAccepted,
     this.driverId,
     this.tripRepository,
+    this.activeVehicleCategory,
   });
 
   @override
@@ -873,7 +904,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
     _tripStream = repo.tripStream(widget.trip.tripId);
     _bidStream = repo.driverBidForTripStream(widget.trip.tripId, driverId);
     _tuningStream = _dispatchTuningStream();
-    final baseline = widget.trip.fareAmount;
+    final baseline =
+        widget.trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
     _bidCtrl = TextEditingController(text: baseline.round().toString());
     _selectedSuggestionPct = null;
     _loadRoutes();
@@ -995,7 +1027,10 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
           if (mounted) _bidFocusNode.requestFocus();
         });
       } else {
-        _bidCtrl.text = widget.trip.fareAmount.round().toString();
+        _bidCtrl.text = widget.trip
+            .driverDisplayFareForVehicle(widget.activeVehicleCategory)
+            .round()
+            .toString();
         _bidError = null;
       }
     });
@@ -1003,7 +1038,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
 
   void _onBidChanged(String v) {
     final val = double.tryParse(v);
-    final baseline = widget.trip.fareAmount;
+    final baseline =
+        widget.trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
     setState(() {
       _selectedSuggestionPct = null;
       if (val == null || val < baseline) {
@@ -1023,7 +1059,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
   }
 
   double get _currentBidAmount {
-    return double.tryParse(_bidCtrl.text.trim()) ?? widget.trip.fareAmount;
+    return double.tryParse(_bidCtrl.text.trim()) ??
+        widget.trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
   }
 
   Future<void> _acceptNow() async {
@@ -1089,7 +1126,8 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
       return;
     }
     final val = double.tryParse(_bidCtrl.text.trim());
-    final baseline = latestBaseline ?? widget.trip.fareAmount;
+    final baseline = latestBaseline ??
+        widget.trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
     if (val == null || val < baseline) {
       setState(() {
         _bidError =
@@ -1177,15 +1215,18 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
       builder: (context, snap) {
         final trip = snap.data ?? widget.trip;
         final scheme = Theme.of(context).colorScheme;
-        final baseline = trip.fareAmount;
+        final baseline =
+            trip.driverDisplayFareForVehicle(widget.activeVehicleCategory);
         final plus5Val = _roundTo100(baseline * 1.05);
         final plus10Val = _roundTo100(baseline * 1.10);
 
         final senderName =
             trip.customerName.isNotEmpty ? trip.customerName : 'Sender';
-        final fareLabel = trip.fareFormatted.isNotEmpty
-            ? trip.fareFormatted
-            : '${widget.currencySymbol}${_formatAmount(baseline)}';
+        final fareLabel = baseline > 0
+            ? ActiveTrip.formatNaira(baseline)
+            : (trip.fareFormatted.isNotEmpty
+                ? trip.fareFormatted
+                : '${widget.currencySymbol}${_formatAmount(baseline)}');
 
         return StreamBuilder<BidModel?>(
           stream: _bidStream,

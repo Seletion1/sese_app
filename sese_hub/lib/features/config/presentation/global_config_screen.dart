@@ -153,6 +153,12 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   // Multi-driver Bidding Settings
   final _maxVisibleBidsCtrl = TextEditingController(text: '5');
 
+  // Peer-to-Peer Request Address Settings (system_configs/request_address).
+  bool _requestAddressEnabled = true;
+  final _requestAddressHoldTimeoutCtrl = TextEditingController(text: '30');
+  final _requestAddressMaxActiveCtrl = TextEditingController(text: '3');
+  bool _requestAddressAllowWebPinAdjust = true;
+
   // Vehicle recommendation thresholds (system_configs/vehicle_recommendations).
   // Global singleton, not per-scope: one set of distance bands applies
   // platform-wide. Reads/writes go through the shared sese_core service so
@@ -295,6 +301,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _noShowWaitCtrl.dispose();
     _autoArrivalCountdownCtrl.dispose();
     _maxVisibleBidsCtrl.dispose();
+    _requestAddressHoldTimeoutCtrl.dispose();
+    _requestAddressMaxActiveCtrl.dispose();
     _bicycleMaxCtrl.dispose();
     _kekeMaxCtrl.dispose();
     _motorcycleMinCtrl.dispose();
@@ -360,6 +368,34 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     final vehicleRec =
         await const VehicleRecommendationService().getConfig();
     if (!mounted) return;
+    bool reqAddrEnabled = true;
+    int reqAddrHoldMins = 30;
+    int reqAddrMaxActive = 3;
+    bool reqAddrAllowWebPin = true;
+    try {
+      final reqAddrSnap = await FirebaseFirestore.instance
+          .collection('system_configs')
+          .doc('request_address')
+          .get();
+      final rad = reqAddrSnap.data();
+      if (rad != null) {
+        if (rad['enabled'] is bool) reqAddrEnabled = rad['enabled'] as bool;
+        if (rad['holdTimeoutMinutes'] is num) {
+          reqAddrHoldMins = (rad['holdTimeoutMinutes'] as num).toInt().clamp(5, 120);
+        }
+        if (rad['maxActiveRequestsPerUser'] is num) {
+          reqAddrMaxActive = (rad['maxActiveRequestsPerUser'] as num).toInt().clamp(1, 10);
+        }
+        if (rad['allowWebPinAdjustment'] is bool) {
+          reqAddrAllowWebPin = rad['allowWebPinAdjustment'] as bool;
+        }
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    _requestAddressEnabled = reqAddrEnabled;
+    _requestAddressHoldTimeoutCtrl.text = reqAddrHoldMins.toString();
+    _requestAddressMaxActiveCtrl.text = reqAddrMaxActive.toString();
+    _requestAddressAllowWebPinAdjust = reqAddrAllowWebPin;
     final finConfig = await const FinancialConfigService().getConfig();
     if (!mounted) return;
     final remoteKeys = await const RemoteKeysService().fetchRemoteKeys();
@@ -780,6 +816,24 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
               double.tryParse(_motorcycleMinCtrl.text.trim()) ?? 10.0,
         ),
       );
+
+      // Save Peer-to-Peer Request Address Settings (/system_configs/request_address)
+      final holdMins =
+          (int.tryParse(_requestAddressHoldTimeoutCtrl.text.trim()) ?? 30)
+              .clamp(5, 120);
+      final maxActiveReq =
+          (int.tryParse(_requestAddressMaxActiveCtrl.text.trim()) ?? 3)
+              .clamp(1, 10);
+      await FirebaseFirestore.instance
+          .collection('system_configs')
+          .doc('request_address')
+          .set({
+        'enabled': _requestAddressEnabled,
+        'holdTimeoutMinutes': holdMins,
+        'maxActiveRequestsPerUser': maxActiveReq,
+        'allowWebPinAdjustment': _requestAddressAllowWebPinAdjust,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
       // Save Residual Referral Revenue Controls
       await widget.configService.saveReferralRevenueSettings(
@@ -1269,6 +1323,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           icon: Icons.local_shipping,
           permission: secConfigDispatch,
           child: sectionScroll([
+            _buildRequestAddressConfigCard(),
+            const SizedBox(height: 20),
             _buildBiddingConfigCard(),
             const SizedBox(height: 20),
             _buildDispatchConsoleCard(),
@@ -2752,6 +2808,85 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                   isDense: true,
                 ),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRequestAddressConfigCard() {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.pin_drop_rounded, color: cs.primary),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Peer-to-Peer Request Address',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Control the Customer Home "Request Address" top pill toggle, hold window, and web pin settings (/system_configs/request_address).',
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Master Feature Toggle'),
+              subtitle: const Text(
+                'Show or hide the "Request Address" top pill toggle on the sese_ride Customer Home Screen.',
+              ),
+              value: _requestAddressEnabled,
+              onChanged: (v) => setState(() => _requestAddressEnabled = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Allow Pin Drag Adjustment'),
+              subtitle: const Text(
+                'Let recipients fine-tune their GPS pin slightly on the confirmation map.',
+              ),
+              value: _requestAddressAllowWebPinAdjust,
+              onChanged: (v) =>
+                  setState(() => _requestAddressAllowWebPinAdjust = v),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _requestAddressHoldTimeoutCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Request Hold / Grace Window (mins)',
+                      helperText: 'Default: 30 mins (5–120)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: TextField(
+                    controller: _requestAddressMaxActiveCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Max Active Requests Per User',
+                      helperText: 'Default: 3 (1–10)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

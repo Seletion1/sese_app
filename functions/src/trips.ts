@@ -117,7 +117,7 @@ let tuningCache: { at: number; value: DispatchTuning } | null = null;
  * Every value is clamped into a safe band; missing doc / read failure
  * falls back to the compiled defaults, so dispatch never stalls.
  */
-async function getDispatchTuning(): Promise<DispatchTuning> {
+export async function getDispatchTuning(): Promise<DispatchTuning> {
   try {
     if (tuningCache && Date.now() - tuningCache.at < 60 * 1000) {
       return tuningCache.value;
@@ -900,6 +900,40 @@ interface CreateTripData {
  * Callable: validates the booking, verifies the signed fareToken, and mints
  * the live trip document. Returns `{ tripId }`.
  */
+function normalizeVehicleFareKey(raw: unknown): string {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "keke") return "tricycle";
+  if (s === "sedan") return "car";
+  if (s === "bike" || s === "motorbike") return "motorcycle";
+  return s;
+}
+
+function lookupVehicleFareFromMap(
+  fareMap: Record<string, unknown> | undefined | null,
+  candidateKeys: string[]
+): number | null {
+  if (!fareMap || typeof fareMap !== "object") return null;
+  for (const rawKey of candidateKeys) {
+    if (!rawKey) continue;
+    const direct = fareMap[rawKey];
+    if (typeof direct === "number" && Number.isFinite(direct) && direct > 0) {
+      return direct;
+    }
+    const norm = normalizeVehicleFareKey(rawKey);
+    for (const [k, v] of Object.entries(fareMap)) {
+      if (
+        normalizeVehicleFareKey(k) === norm &&
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        v > 0
+      ) {
+        return v;
+      }
+    }
+  }
+  return null;
+}
+
 export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "You must sign in to book.");
@@ -1319,6 +1353,36 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   const safeCustomerPhone = isHideCustomerPhone && customerPhone ? maskPhone(customerPhone) : customerPhone;
   const tuning = await getDispatchTuning();
 
+  const normalizedSelectedVehicleTypes: string[] = [];
+  const rawSelectedList = Array.isArray(d.selectedTiers) && d.selectedTiers.length > 0
+    ? d.selectedTiers
+    : [String(d.vehicleCategory ?? d.category ?? "car")];
+  for (const rawItem of rawSelectedList) {
+    const key = String(rawItem ?? "").trim().toLowerCase();
+    if (key && !normalizedSelectedVehicleTypes.includes(key)) {
+      normalizedSelectedVehicleTypes.push(key);
+    }
+  }
+
+  const vehicleBaseFares: Record<string, number> = {};
+  const vehicleTotalFares: Record<string, number> = {};
+  for (const vKey of normalizedSelectedVehicleTypes) {
+    const normKey = normalizeVehicleFareKey(vKey);
+    const matchedTier = updatedFareTiers.find(
+      (t) =>
+        String(t.tierId ?? "").toLowerCase() === vKey ||
+        normalizeVehicleFareKey(t.tierId) === normKey
+    );
+    const customForKey = lookupVehicleFareFromMap(customTierFares, [vKey, normKey]);
+    const tierBase = Math.max(
+      Number(matchedTier?.fareAmount ?? 0),
+      customForKey ?? 0
+    );
+    const resolvedBase = tierBase > 0 ? tierBase : baseFare;
+    vehicleBaseFares[vKey] = resolvedBase;
+    vehicleTotalFares[vKey] = resolvedBase + recoveredDebt;
+  }
+
   const tripDocPayload: Record<string, any> = {
     customerId,
     senderUid,
@@ -1367,6 +1431,11 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     },
     ...(splitPaymentData ? { splitPaymentStatus: "pending_receiver_consent", splitPayment: splitPaymentData } : {}),
     selectedTiers: d.selectedTiers,
+    selectedVehicleTypes: normalizedSelectedVehicleTypes,
+    vehicleBaseFares,
+    negativeWalletDebt: recoveredDebt,
+    outstandingBalance: recoveredDebt,
+    vehicleTotalFares,
     vehicleCategory: String(d.vehicleCategory ?? d.category ?? (Array.isArray(d.selectedTiers) && d.selectedTiers.length > 0 ? d.selectedTiers[0] : "car")).toLowerCase(),
     fareToken: d.fareToken,
     fareTiers: updatedFareTiers,
@@ -1908,7 +1977,7 @@ async function dropToPublicPool(
  * - Step 3: 3rd nearest online driver within Hub-configured radius on timeout/rejection.
  * - Step 4: Drop to Public Order Pool (MARKETPLACE_OPEN) if all three reject or time out.
  */
-async function advanceSequentialDispatch(
+export async function advanceSequentialDispatch(
   tripRef: admin.firestore.DocumentReference,
   data: admin.firestore.DocumentData,
   tuning: DispatchTuning
@@ -2770,7 +2839,7 @@ export const acceptTrip = guardedOnCall(async (request) => {
       data.droppedToPoolAt != null ||
       data.dispatchStep === 4;
 
-    const baseTripFare = Number(
+    const fallbackBaseTripFare = Number(
       data.base_trip_fare ??
       data.baseTripFare ??
       data.broadcast_fare ??
@@ -2780,21 +2849,64 @@ export const acceptTrip = guardedOnCall(async (request) => {
       0
     );
     const outstandingDebt = Number(
+      data.negativeWalletDebt ??
+      data.outstandingBalance ??
       data.outstanding_debt ??
       data.outstandingDebt ??
       data.recoveredDebt ??
       data.outstandingBalanceIncluded ??
       0
     );
-    const totalCollectibleFare = Number(
-      data.total_collectible_fare ??
-      data.totalCollectibleFare ??
-      data.totalFare ??
-      (baseTripFare + outstandingDebt)
+
+    // Resolve the winning driver's own vehicle category / ride tier fare from
+    // `vehicleBaseFares` (or `fareTiers`) so a Motorcycle driver accepting a
+    // multi-vehicle order locks Motorcycle's fare, never Bicycle's.
+    const driverRideTier = String(
+      activeVData.rideTier ?? activeVData.tierId ?? claimer.activeRideTier ?? ""
+    ).trim().toLowerCase();
+    const driverFareLookupKeys = [
+      driverRideTier,
+      effectiveDriverCat,
+      normalizeVehicleFareKey(effectiveDriverCat),
+    ].filter((k) => k.length > 0);
+
+    let resolvedBaseFare = lookupVehicleFareFromMap(
+      data.vehicleBaseFares as Record<string, unknown> | undefined,
+      driverFareLookupKeys
     );
+    if (resolvedBaseFare == null && Array.isArray(data.fareTiers)) {
+      for (const candidateKey of driverFareLookupKeys) {
+        const normKey = normalizeVehicleFareKey(candidateKey);
+        const matchTier = data.fareTiers.find(
+          (t: any) =>
+            t &&
+            typeof t === "object" &&
+            (String(t.tierId ?? "").toLowerCase() === candidateKey ||
+              normalizeVehicleFareKey(t.tierId) === normKey)
+        );
+        if (matchTier && typeof matchTier.fareAmount === "number" && matchTier.fareAmount > 0) {
+          resolvedBaseFare = Number(matchTier.fareAmount);
+          break;
+        }
+      }
+    }
+    const baseTripFare = resolvedBaseFare != null && resolvedBaseFare > 0
+      ? resolvedBaseFare
+      : fallbackBaseTripFare;
+
+    const mappedTotalFare = lookupVehicleFareFromMap(
+      data.vehicleTotalFares as Record<string, unknown> | undefined,
+      driverFareLookupKeys
+    );
+    const totalCollectibleFare =
+      mappedTotalFare != null && mappedTotalFare > 0
+        ? mappedTotalFare
+        : (baseTripFare + outstandingDebt);
+
+    const acceptedVehicleType = effectiveDriverCat || driverRideTier || String(data.vehicleCategory ?? "car").toLowerCase();
     const finalCashToCollect = data.paymentMethod === "cash"
       ? totalCollectibleFare
-      : Number(data.cashToCollect ?? totalCollectibleFare);
+      : Number(data.cashToCollect ?? 0);
 
     tx.update(ref, {
       status: "DRIVER_ACCEPTED",
@@ -2807,6 +2919,10 @@ export const acceptTrip = guardedOnCall(async (request) => {
       driverPhone: String(snapshot.phone ?? ""),
       vehiclePlate: String(snapshot.plateNumber ?? ""),
       driverSequentialId: String(snapshot.sequentialId ?? ""),
+      acceptedVehicleType,
+      vehicleCategory: acceptedVehicleType,
+      finalFare: baseTripFare,
+      totalCustomerPayable: totalCollectibleFare,
       isPoolOrder: isPoolClaim,
       isHubReassignedPool: false,
       reassignedPoolDriverIds: [],
@@ -2826,22 +2942,37 @@ export const acceptTrip = guardedOnCall(async (request) => {
       // Secure Post-Acceptance Financial Release to Driver UI
       driverAcceptedFinancialsReleased: true,
       driverAcceptedAt: nowMs(),
+      fareAmount: baseTripFare,
+      proposedFare: baseTripFare,
       base_trip_fare: baseTripFare,
       baseTripFare: baseTripFare,
+      baseFare: baseTripFare,
+      broadcast_fare: baseTripFare,
+      broadcastFare: baseTripFare,
+      broadcastFareFormatted: `₦${baseTripFare.toLocaleString()}`,
       outstanding_debt: outstandingDebt,
       outstandingDebt: outstandingDebt,
+      negativeWalletDebt: outstandingDebt,
+      outstandingBalance: outstandingDebt,
       total_collectible_fare: totalCollectibleFare,
       totalCollectibleFare: totalCollectibleFare,
+      totalFare: totalCollectibleFare,
+      totalCollectibleFareFormatted: `₦${totalCollectibleFare.toLocaleString()}`,
       cashToCollect: finalCashToCollect,
       fareFormatted: `₦${totalCollectibleFare.toLocaleString()}`,
       paymentBreakdown: {
         ...(typeof data.paymentBreakdown === "object" ? data.paymentBreakdown : {}),
+        acceptedVehicleType,
+        finalFare: baseTripFare,
+        totalCustomerPayable: totalCollectibleFare,
         base_trip_fare: baseTripFare,
         baseTripFare: baseTripFare,
+        baseFare: baseTripFare,
         outstanding_debt: outstandingDebt,
         outstandingDebt: outstandingDebt,
         total_collectible_fare: totalCollectibleFare,
         totalCollectibleFare: totalCollectibleFare,
+        totalFare: totalCollectibleFare,
         cashToCollect: finalCashToCollect,
         driverAcceptedFinancialsReleased: true,
       },
@@ -4734,11 +4865,15 @@ export const increaseTripFare = guardedOnCall(async (request) => {
     throw new HttpsError("unauthenticated", "You must sign in.");
   }
   const customerId = request.auth.uid;
-  const { tripId, newFare } = request.data ?? {};
-  if (!tripId || typeof newFare !== "number" || newFare <= 0) {
+  const { tripId, newFare, vehicleType, vehicleBaseFares: requestedVehicleFares } = request.data ?? {};
+  const hasPerVehicleMap =
+    requestedVehicleFares &&
+    typeof requestedVehicleFares === "object" &&
+    Object.keys(requestedVehicleFares).length > 0;
+  if (!tripId || (!hasPerVehicleMap && (typeof newFare !== "number" || newFare <= 0))) {
     throw new HttpsError(
       "invalid-argument",
-      "tripId and valid newFare are required."
+      "tripId and valid newFare (or vehicleBaseFares) are required."
     );
   }
 
@@ -4752,71 +4887,176 @@ export const increaseTripFare = guardedOnCall(async (request) => {
     throw new HttpsError("permission-denied", "Not your trip.");
   }
 
-  const currentFare = Number(tripData.fareAmount ?? tripData.baselineFare ?? 0);
-  const roundedNewFare = roundToNearest100(newFare);
-  if (roundedNewFare <= currentFare) {
-    throw new HttpsError(
-      "invalid-argument",
-      "New fare must be higher than current fare."
-    );
-  }
-
   const tuning = await getDispatchTuning();
   const maxOfferBoostPct = Number(tuning.maxOfferBoostPct ?? 100);
-  const originalBase = Number(
-    tripData.baselineFare && Number(tripData.baselineFare) > 0
-      ? tripData.baselineFare
-      : (tripData.fareAmount ?? 0)
-  );
-  const maxAllowedFare = Math.round(originalBase * (1 + maxOfferBoostPct / 100));
-
-  if (roundedNewFare > maxAllowedFare) {
-    throw new HttpsError(
-      "failed-precondition",
-      `Offer boost cannot exceed ${maxOfferBoostPct}% above original base fare (max ₦${maxAllowedFare.toLocaleString()}).`
-    );
-  }
-
-  const wasNeedsAction = tripData.status === "needs_customer_action";
-  const boostPct =
-    currentFare > 0
-      ? Math.round(((roundedNewFare - currentFare) / currentFare) * 100)
-      : 0;
-
-  const rawFareTiers = Array.isArray(tripData.fareTiers) ? tripData.fareTiers : [];
-  const selectedTiers: string[] = Array.isArray(tripData.selectedTiers) ? tripData.selectedTiers : [];
-  const updatedFareTiers = rawFareTiers.map((t: any) => {
-    if (t && typeof t === "object" && (selectedTiers.length === 0 || selectedTiers.includes(t.tierId))) {
-      return { ...t, fareAmount: roundedNewFare };
-    }
-    return t;
-  });
-
   const debt = Number(
+    tripData.negativeWalletDebt ??
+    tripData.outstandingBalance ??
     tripData.outstanding_debt ??
     tripData.outstandingDebt ??
     tripData.recoveredDebt ??
     0
   );
-  const newTotalCollectible = roundedNewFare + debt;
+
+  const rawFareTiers = Array.isArray(tripData.fareTiers) ? tripData.fareTiers : [];
+  const selectedVehicleTypes: string[] = Array.isArray(tripData.selectedVehicleTypes) && tripData.selectedVehicleTypes.length > 0
+    ? tripData.selectedVehicleTypes.map((v: unknown) => String(v).toLowerCase())
+    : (Array.isArray(tripData.selectedTiers) && tripData.selectedTiers.length > 0
+      ? tripData.selectedTiers.map((v: unknown) => String(v).toLowerCase())
+      : [String(tripData.vehicleCategory ?? "car").toLowerCase()]);
+
+  // Hydrate existing per-vehicle base fares map.
+  const existingVehicleBaseFares: Record<string, number> = {};
+  if (tripData.vehicleBaseFares && typeof tripData.vehicleBaseFares === "object") {
+    for (const [k, v] of Object.entries(tripData.vehicleBaseFares)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        existingVehicleBaseFares[k.toLowerCase()] = v;
+      }
+    }
+  }
+  for (const vKey of selectedVehicleTypes) {
+    if (existingVehicleBaseFares[vKey] == null) {
+      const normKey = normalizeVehicleFareKey(vKey);
+      const t = rawFareTiers.find(
+        (x: any) =>
+          x &&
+          typeof x === "object" &&
+          (String(x.tierId ?? "").toLowerCase() === vKey ||
+            normalizeVehicleFareKey(x.tierId) === normKey)
+      );
+      existingVehicleBaseFares[vKey] = Number(t?.fareAmount ?? tripData.fareAmount ?? 0);
+    }
+  }
+
+  const nextVehicleBaseFares: Record<string, number> = { ...existingVehicleBaseFares };
+  let primaryCurrentFare = Number(tripData.fareAmount ?? tripData.baselineFare ?? 0);
+  let primaryRoundedNewFare = primaryCurrentFare;
+
+  if (hasPerVehicleMap) {
+    let anyIncreased = false;
+    for (const [rawKey, rawVal] of Object.entries(requestedVehicleFares)) {
+      const vKey = rawKey.toLowerCase();
+      if (typeof rawVal !== "number" || !Number.isFinite(rawVal) || rawVal <= 0) continue;
+      const prev = existingVehicleBaseFares[vKey] ?? primaryCurrentFare;
+      const rounded = roundToNearest100(rawVal);
+      const maxForKey = Math.round(Math.max(prev, 100) * (1 + maxOfferBoostPct / 100));
+      if (rounded > maxForKey) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Offer boost for ${vKey} cannot exceed ${maxOfferBoostPct}% above base fare (max ₦${maxForKey.toLocaleString()}).`
+        );
+      }
+      if (rounded > prev) {
+        nextVehicleBaseFares[vKey] = rounded;
+        anyIncreased = true;
+      }
+    }
+    if (!anyIncreased) {
+      throw new HttpsError(
+        "invalid-argument",
+        "New fare must be higher than current fare."
+      );
+    }
+    const firstKey = selectedVehicleTypes[0];
+    primaryRoundedNewFare = nextVehicleBaseFares[firstKey] ?? primaryCurrentFare;
+  } else if (typeof vehicleType === "string" && vehicleType.trim().length > 0) {
+    const vKey = vehicleType.trim().toLowerCase();
+    const prev = existingVehicleBaseFares[vKey] ?? primaryCurrentFare;
+    const rounded = roundToNearest100(Number(newFare));
+    if (rounded <= prev) {
+      throw new HttpsError(
+        "invalid-argument",
+        "New fare must be higher than current fare."
+      );
+    }
+    const maxForKey = Math.round(Math.max(prev, 100) * (1 + maxOfferBoostPct / 100));
+    if (rounded > maxForKey) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Offer boost cannot exceed ${maxOfferBoostPct}% above original base fare (max ₦${maxForKey.toLocaleString()}).`
+      );
+    }
+    nextVehicleBaseFares[vKey] = rounded;
+    const firstKey = selectedVehicleTypes[0];
+    primaryRoundedNewFare = nextVehicleBaseFares[firstKey] ?? rounded;
+  } else {
+    // Legacy single-scalar boost: apply the positive delta across every selected vehicle
+    // so multi-vehicle orders preserve each category's own fare tier.
+    const roundedNewFare = roundToNearest100(Number(newFare));
+    if (roundedNewFare <= primaryCurrentFare) {
+      throw new HttpsError(
+        "invalid-argument",
+        "New fare must be higher than current fare."
+      );
+    }
+    const originalBase = Number(
+      tripData.baselineFare && Number(tripData.baselineFare) > 0
+        ? tripData.baselineFare
+        : (tripData.fareAmount ?? 0)
+    );
+    const maxAllowedFare = Math.round(originalBase * (1 + maxOfferBoostPct / 100));
+    if (roundedNewFare > maxAllowedFare) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Offer boost cannot exceed ${maxOfferBoostPct}% above original base fare (max ₦${maxAllowedFare.toLocaleString()}).`
+      );
+    }
+    const delta = roundedNewFare - primaryCurrentFare;
+    for (const vKey of selectedVehicleTypes) {
+      const prev = existingVehicleBaseFares[vKey] ?? primaryCurrentFare;
+      nextVehicleBaseFares[vKey] = roundToNearest100(prev + delta);
+    }
+    primaryRoundedNewFare = nextVehicleBaseFares[selectedVehicleTypes[0]] ?? roundedNewFare;
+  }
+
+  const nextVehicleTotalFares: Record<string, number> = {};
+  for (const [k, v] of Object.entries(nextVehicleBaseFares)) {
+    nextVehicleTotalFares[k] = v + debt;
+  }
+
+  const wasNeedsAction = tripData.status === "needs_customer_action";
+  const boostPct =
+    primaryCurrentFare > 0
+      ? Math.round(((primaryRoundedNewFare - primaryCurrentFare) / primaryCurrentFare) * 100)
+      : 0;
+
+  const updatedFareTiers = rawFareTiers.map((t: any) => {
+    if (t && typeof t === "object") {
+      const tKey = String(t.tierId ?? "").toLowerCase();
+      const matchedBase = lookupVehicleFareFromMap(nextVehicleBaseFares, [
+        tKey,
+        normalizeVehicleFareKey(tKey),
+      ]);
+      if (matchedBase != null && matchedBase > 0) {
+        return { ...t, fareAmount: matchedBase };
+      }
+    }
+    return t;
+  });
+
+  const newTotalCollectible = primaryRoundedNewFare + debt;
 
   const updatePayload: Record<string, any> = {
-    fareAmount: roundedNewFare,
-    proposedFare: roundedNewFare,
-    base_trip_fare: roundedNewFare,
-    baseTripFare: roundedNewFare,
-    baseFare: roundedNewFare,
-    broadcast_fare: roundedNewFare,
-    broadcastFare: roundedNewFare,
-    broadcastFareFormatted: `₦${roundedNewFare.toLocaleString()}`,
-    fareFormatted: `₦${roundedNewFare.toLocaleString()}`,
+    fareAmount: primaryRoundedNewFare,
+    proposedFare: primaryRoundedNewFare,
+    base_trip_fare: primaryRoundedNewFare,
+    baseTripFare: primaryRoundedNewFare,
+    baseFare: primaryRoundedNewFare,
+    broadcast_fare: primaryRoundedNewFare,
+    broadcastFare: primaryRoundedNewFare,
+    broadcastFareFormatted: `₦${primaryRoundedNewFare.toLocaleString()}`,
+    fareFormatted: `₦${primaryRoundedNewFare.toLocaleString()}`,
     total_collectible_fare: newTotalCollectible,
     totalCollectibleFare: newTotalCollectible,
     totalFare: newTotalCollectible,
     totalCollectibleFareFormatted: `₦${newTotalCollectible.toLocaleString()}`,
     outstanding_debt: debt,
     outstandingDebt: debt,
+    negativeWalletDebt: debt,
+    outstandingBalance: debt,
     recoveredDebt: debt,
+    vehicleBaseFares: nextVehicleBaseFares,
+    vehicleTotalFares: nextVehicleTotalFares,
     fareBoosted: true,
     boostPercent: boostPct,
     boostedAt: admin.firestore.FieldValue.serverTimestamp(),

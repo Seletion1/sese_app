@@ -8,7 +8,7 @@ async function main() {
   const accessToken = fbConfig.tokens.access_token;
   const bucketName = 'sese-ride.firebasestorage.app';
 
-  const iconsDir = '/Users/micheal/.gemini/antigravity/brain/b37f6d18-7356-41f2-8a5f-03cb22ae2166/processed_icons';
+  const iconsDir = process.env.ICONS_DIR || path.join(process.env.HOME, 'Downloads/sese_png_no_bg');
   const files = fs.readdirSync(iconsDir).filter(f => f.endsWith('.png'));
 
   console.log(`Found ${files.length} icon files to upload.`);

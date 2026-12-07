@@ -2217,6 +2217,90 @@
       "labels": {},
       "callableTrigger": {},
       "entryPoint": "calculateFare"
+    },
+    "createPendingPinRequest": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "createPendingPinRequest"
+    },
+    "getPublicPinRequest": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "httpsTrigger": {},
+      "entryPoint": "getPublicPinRequest"
+    },
+    "confirmPublicPinRequest": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "httpsTrigger": {},
+      "entryPoint": "confirmPublicPinRequest"
+    },
+    "onPinRequestAccepted": {
+      "platform": "gcfv2",
+      "availableMemoryMb": null,
+      "timeoutSeconds": null,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "eventTrigger": {
+        "eventType": "google.cloud.firestore.document.v1.updated",
+        "eventFilters": {
+          "database": "(default)",
+          "namespace": "(default)"
+        },
+        "eventFilterPathPatterns": {
+          "document": "pending_pin_requests/{requestId}"
+        },
+        "retry": false
+      },
+      "entryPoint": "onPinRequestAccepted"
+    },
+    "expirePendingPinRequests": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 256,
+      "timeoutSeconds": 120,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "labels": {},
+      "scheduleTrigger": {
+        "schedule": "every 5 minutes",
+        "retryConfig": {},
+        "timeZone": "UTC"
+      },
+      "entryPoint": "expirePendingPinRequests"
     }
   }
 }

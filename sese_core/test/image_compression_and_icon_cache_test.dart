@@ -53,14 +53,47 @@ void main() {
       expect(manifest.containsKey('package_receive'), isTrue);
     });
 
-    test('all manifest entries point to Firebase Storage public ui_assets tokens', () {
+    test('all manifest entries point to Firebase Storage public ui_assets and bundled fallbacks', () {
       for (final entry in IconCacheService.defaultManifest.entries) {
         final info = entry.value;
         expect(info.filename.endsWith('.png'), isTrue);
+        expect(info.storagePath.startsWith('ui_assets/icons/'), isTrue);
+        expect(
+          info.bundledAsset.startsWith('assets/icons/services/') ||
+              info.bundledAsset.startsWith('assets/icons/vehicles/'),
+          isTrue,
+          reason: 'Expected bundled fallback asset for ${entry.key}',
+        );
         expect(info.url.startsWith('https://firebasestorage.googleapis.com/'), isTrue);
         expect(info.url.contains('ui_assets%2Ficons%2F'), isTrue);
         expect(info.sizeBytes, greaterThan(0));
       }
+      expect(IconCacheService.defaultManifest.containsKey('service_book_ride'), isTrue);
+    });
+
+    testWidgets('VehicleIllustration renders bundled PNG fallback instead of wireframe CustomPaint', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                VehicleIllustration(art: VehicleArt.bookRide, height: 44),
+                VehicleIllustration(art: VehicleArt.packageSend, height: 44),
+                VehicleIllustration(art: VehicleArt.packageReceive, height: 44),
+                VehicleIllustration(art: VehicleArt.motorcycle, height: 48),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Image), findsNWidgets(4));
+      expect(
+        find.descendant(
+          of: find.byType(VehicleIllustration),
+          matching: find.byType(CustomPaint),
+        ),
+        findsNothing,
+      );
     });
 
     test('uninitialized or missing file returns null from getLocalFile', () {

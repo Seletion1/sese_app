@@ -2152,51 +2152,130 @@ class _LiveTripSearchingSheetState extends State<_LiveTripSearchingSheet> {
               const SizedBox(height: 14),
 
               // Offer Fare row & actions
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'OFFER FARE',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.grey,
-                          letterSpacing: 0.5,
+              if (widget.trip.isMultiVehicleBroadcast) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'OFFER FARES',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    IconButton(
+                      key: const Key('boost_fare_pencil_button'),
+                      icon: const Icon(
+                        Icons.edit_note_rounded,
+                        color: AppColors.seseGold,
+                        size: 22,
+                      ),
+                      tooltip: 'Boost Offer Fare',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _showBoostFareDialog(
+                        context,
+                        widget.trip,
+                        widget.repository,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  key: const Key('multi_vehicle_broadcast_fares'),
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: widget.trip.effectiveSelectedVehicleTypes.map((vKey) {
+                    final label = ActiveTrip.formatVehicleTypeLabel(vKey);
+                    final expectedTotal = widget.trip.totalFareForVehicle(vKey);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.seseGold.withValues(alpha: 0.4),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Row(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            fareStr,
+                            '$label: ',
                             style: TextStyle(
-                              fontSize: 22,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface.withValues(alpha: 0.8),
+                            ),
+                          ),
+                          Text(
+                            ActiveTrip.formatNaira(expectedTotal),
+                            style: TextStyle(
+                              fontSize: 13.5,
                               fontWeight: FontWeight.bold,
                               color: cs.onSurface,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          IconButton(
-                            key: const Key('boost_fare_pencil_button'),
-                            icon: const Icon(
-                              Icons.edit_note_rounded,
-                              color: AppColors.seseGold,
-                              size: 22,
-                            ),
-                            tooltip: 'Boost Offer Fare',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () =>
-                                _showBoostFareDialog(context, widget.trip, widget.repository),
-                          ),
                         ],
                       ),
-                    ],
-                  ),
-                ],
-              ),
+                    );
+                  }).toList(),
+                ),
+              ] else ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'OFFER FARE',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.grey,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Text(
+                              fareStr,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            IconButton(
+                              key: const Key('boost_fare_pencil_button'),
+                              icon: const Icon(
+                                Icons.edit_note_rounded,
+                                color: AppColors.seseGold,
+                                size: 22,
+                              ),
+                              tooltip: 'Boost Offer Fare',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _showBoostFareDialog(
+                                context,
+                                widget.trip,
+                                widget.repository,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
 
               if (widget.trip.deliveryPinRequired && !widget.trip.deliveryPinVerified) ...[
                 const SizedBox(height: 12),
@@ -3666,140 +3745,190 @@ double _calculateMaxAllowedFare(ActiveTrip trip, {double maxBoostPct = 100.0}) {
   return (originalBase * (1.0 + (maxBoostPct / 100.0))).roundToDouble();
 }
 
-/// Calculates the incremented fare for a percentage boost option (+5%, +10%, +20%),
-/// calculated relative to original base fare and clamped to the maximum allowed fare.
-int _calculateBoostedFareAmount(ActiveTrip trip, int percentage, {double maxBoostPct = 100.0}) {
-  final originalBase = (trip.baselineFare > 0)
-      ? trip.baselineFare
-      : (trip.fareAmount > 0 ? trip.fareAmount : 1.0);
-  final maxAllowed = _calculateMaxAllowedFare(trip, maxBoostPct: maxBoostPct);
-  final step = (originalBase * percentage / 100.0).roundToDouble();
-  final target = trip.fareAmount + step;
-  return target > maxAllowed ? maxAllowed.round() : target.round();
-}
-
 /// Opens the fare boost dialog allowing the customer to increase their offer fare during searching.
 void _showBoostFareDialog(
   BuildContext context,
   ActiveTrip trip,
   TripRepository repository,
 ) {
+  final isMulti = trip.isMultiVehicleBroadcast;
+  final vehicleTypes = trip.effectiveSelectedVehicleTypes;
+  // null means apply delta across all selected vehicles; non-null targets one vehicle type.
+  String? selectedVehicleKey = isMulti ? vehicleTypes.first : null;
+
+  double activeCurrentBase() {
+    if (selectedVehicleKey != null) {
+      return trip.baseFareForVehicle(selectedVehicleKey);
+    }
+    return trip.baseTripFare > 0 ? trip.baseTripFare : trip.fareAmount;
+  }
+
+  double activeMaxAllowed() {
+    final base = activeCurrentBase();
+    if (selectedVehicleKey != null) {
+      return (base * 2).roundToDouble();
+    }
+    return _calculateMaxAllowedFare(trip);
+  }
+
   final controller = TextEditingController(
-    text: trip.fareAmount > 0 ? trip.fareAmount.toStringAsFixed(0) : '',
+    text: activeCurrentBase() > 0 ? activeCurrentBase().toStringAsFixed(0) : '',
   );
   String? error;
   bool loading = false;
-  final maxAllowedFare = _calculateMaxAllowedFare(trip);
-  final maxFormatted = '₦${maxAllowedFare.toInt().toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}';
 
   showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlg) => AlertDialog(
-        key: const Key('boost_fare_dialog'),
-        title: const Row(
-          children: [
-            Icon(Icons.edit_note_rounded, color: AppColors.seseGold),
-            SizedBox(width: 8),
-            Text('Boost Offer Fare'),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx, setDlg) {
+        final currentBase = activeCurrentBase();
+        final maxAllowedFare = activeMaxAllowed();
+        final maxFormatted = ActiveTrip.formatNaira(maxAllowedFare);
+        return AlertDialog(
+          key: const Key('boost_fare_dialog'),
+          title: const Row(
             children: [
-              Text(
-                'Increase your offer to attract nearby drivers faster. Maximum allowed offer is 100% above original base fare ($maxFormatted). Decreases below current fare are prohibited.',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [5, 10, 20].map((pct) {
-                  final boosted = _calculateBoostedFareAmount(trip, pct);
-                  return OutlinedButton(
-                    onPressed: loading
-                        ? null
-                        : () => setDlg(() {
-                              controller.text = boosted.toString();
-                              error = null;
-                            }),
-                    child: Text('+$pct%'),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'[\d,.]')),
-                ],
-                decoration: InputDecoration(
-                  labelText: 'New Offer Amount (₦)',
-                  prefixText: '₦ ',
-                  border: const OutlineInputBorder(),
-                  errorText: error,
-                  errorMaxLines: 2,
-                ),
-                onChanged: (_) {
-                  if (error != null) setDlg(() => error = null);
-                },
-              ),
+              Icon(Icons.edit_note_rounded, color: AppColors.seseGold),
+              SizedBox(width: 8),
+              Text('Boost Offer Fare'),
             ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const Key('boost_fare_submit_button'),
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.seseGold,
-              foregroundColor: Colors.black87,
-            ),
-            onPressed: loading
-                ? null
-                : () async {
-                    final val = double.tryParse(
-                      controller.text.replaceAll(',', ''),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isMulti) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: vehicleTypes.map((vKey) {
+                      final isSelected = selectedVehicleKey == vKey;
+                      return ChoiceChip(
+                        label: Text(
+                          '${ActiveTrip.formatVehicleTypeLabel(vKey)} (${ActiveTrip.formatNaira(trip.baseFareForVehicle(vKey))})',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        selected: isSelected,
+                        onSelected: loading
+                            ? null
+                            : (_) => setDlg(() {
+                                  selectedVehicleKey = vKey;
+                                  controller.text = trip
+                                      .baseFareForVehicle(vKey)
+                                      .toStringAsFixed(0);
+                                  error = null;
+                                }),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Text(
+                  'Max offer: $maxFormatted',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [5, 10, 20].map((pct) {
+                    final step = (currentBase * pct / 100.0).roundToDouble();
+                    final target = currentBase + step;
+                    final boosted =
+                        target > maxAllowedFare ? maxAllowedFare.round() : target.round();
+                    return OutlinedButton(
+                      onPressed: loading
+                          ? null
+                          : () => setDlg(() {
+                                controller.text = boosted.toString();
+                                error = null;
+                              }),
+                      child: Text('+$pct%'),
                     );
-                    if (val == null || val <= trip.fareAmount) {
-                      setDlg(() => error = 'Enter an amount higher than current fare.');
-                      return;
-                    }
-                    if (val > maxAllowedFare) {
-                      setDlg(() => error = 'Max offer: $maxFormatted');
-                      return;
-                    }
-                    setDlg(() => loading = true);
-                    try {
-                      await repository.increaseTripFare(trip.tripId, val);
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                    } on TripException catch (e) {
-                      if (ctx.mounted) {
-                        setDlg(() {
-                          error = e.userMessage;
-                          loading = false;
-                        });
-                      }
-                    } catch (e) {
-                      if (ctx.mounted) {
-                        setDlg(() {
-                          error = 'Unable to increase fare. Please try again.';
-                          loading = false;
-                        });
-                      }
-                    }
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[\d,.]')),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: selectedVehicleKey != null
+                        ? 'New ${ActiveTrip.formatVehicleTypeLabel(selectedVehicleKey!)} Fare (₦)'
+                        : 'New Offer Amount (₦)',
+                    prefixText: '₦ ',
+                    border: const OutlineInputBorder(),
+                    errorText: error,
+                    errorMaxLines: 2,
+                  ),
+                  onChanged: (_) {
+                    if (error != null) setDlg(() => error = null);
                   },
-            child: const Text('Confirm Increase'),
+                ),
+              ],
+            ),
           ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('boost_fare_submit_button'),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.seseGold,
+                foregroundColor: Colors.black87,
+              ),
+              onPressed: loading
+                  ? null
+                  : () async {
+                      final val = double.tryParse(
+                        controller.text.replaceAll(',', ''),
+                      );
+                      if (val == null || val <= currentBase) {
+                        setDlg(() => error = 'Enter an amount higher than current fare.');
+                        return;
+                      }
+                      if (val > maxAllowedFare) {
+                        setDlg(() => error = 'Max offer: $maxFormatted');
+                        return;
+                      }
+                      setDlg(() => loading = true);
+                      try {
+                        if (selectedVehicleKey != null) {
+                          await repository.increaseTripFareForVehicle(
+                            trip.tripId,
+                            val,
+                            vehicleType: selectedVehicleKey,
+                          );
+                        } else {
+                          await repository.increaseTripFare(trip.tripId, val);
+                        }
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      } on TripException catch (e) {
+                        if (ctx.mounted) {
+                          setDlg(() {
+                            error = e.userMessage;
+                            loading = false;
+                          });
+                        }
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          setDlg(() {
+                            error = 'Unable to increase fare. Please try again.';
+                            loading = false;
+                          });
+                        }
+                      }
+                    },
+              child: const Text('Confirm Increase'),
+            ),
+          ],
+        );
+      },
     ),
   );
 }

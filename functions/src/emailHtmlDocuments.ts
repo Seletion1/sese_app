@@ -95,7 +95,6 @@ function splitCompanyBrand(companyName: string): {
 
 function renderCorporateHeaderHtml(tpl: EmailDocumentTemplateConfig): string {
   const { lead, rest } = splitCompanyBrand(tpl.companyName);
-  const senderEmail = escapeHtml(tpl.senderEmail || "noreply@sesetech.com");
   const replyToEmail = escapeHtml(tpl.replyToEmail || "support@sesetech.com");
   const website = escapeHtml(tpl.website || "www.sesetech.com");
 
@@ -105,14 +104,14 @@ function renderCorporateHeaderHtml(tpl: EmailDocumentTemplateConfig): string {
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
         <tr>
           <td width="56" valign="middle" style="width:56px;padding-right:12px;">
-            <img src="cid:${SESE_LOGO_CID}" width="46" height="46" alt="SeSe" style="display:block;width:46px;height:46px;border:0;outline:none;text-decoration:none;border-radius:50%;" />
+            <img src="cid:${SESE_LOGO_CID}" width="46" height="46" alt="SeSe" style="display:block;width:46px;height:46px;border:0;outline:none;text-decoration:none;" />
           </td>
           <td valign="middle" style="font-family:Arial,Helvetica,sans-serif;">
             <div style="font-size:17px;font-weight:800;letter-spacing:0.3px;line-height:1.2;color:#111827;white-space:nowrap;">
               <span style="color:#D4A017;">${escapeHtml(lead)}</span>${escapeHtml(rest)}
             </div>
             <div style="font-size:10.5px;color:#4B5563;margin-top:4px;line-height:1.4;">
-              Email: ${senderEmail} &nbsp;|&nbsp; Support: ${replyToEmail} &nbsp;|&nbsp; Web: ${website}
+              Support: ${replyToEmail} &nbsp;|&nbsp; Web: ${website}
             </div>
           </td>
         </tr>
@@ -285,10 +284,7 @@ export function renderTripReceiptHtml(
   if (data.startedAtLabel) {
     routeRows.push(["Booking / Pickup Time", data.startedAtLabel]);
   }
-  routeRows.push([
-    "Completion Time",
-    `${data.completedAtLabel} (${data.timezoneLabel})`,
-  ]);
+  routeRows.push(["Completion Time", data.completedAtLabel]);
   const distDurLabel = formatDistanceAndDuration(
     data.distanceKm,
     data.durationMin
@@ -304,7 +300,7 @@ export function renderTripReceiptHtml(
           REF: ${escapeHtml(data.tripRef)}
         </td>
         <td align="right" style="padding-bottom:8px;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#4B5563;">
-          Completed: ${escapeHtml(data.completedAtLabel)} (${escapeHtml(data.timezoneLabel)})
+          Completed: ${escapeHtml(data.completedAtLabel)}
         </td>
       </tr>
     </table>
@@ -423,32 +419,34 @@ export function renderDriverWeeklyHtml(
     ${renderSectionHeading("Weekly Earnings & Trip Overview")}
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px;">
       <tr>
-        <td width="23%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
+        <td width="33%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#4B5563;text-transform:uppercase;">Trips Received</div>
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:800;color:#111827;margin-top:4px;">${data.totalAssignedTrips}</div>
         </td>
-        <td width="23%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
+        <td width="33%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#4B5563;text-transform:uppercase;">Completed Trips</div>
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:800;color:#065F46;margin-top:4px;">${data.completedTrips}</div>
         </td>
-        <td width="23%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
+        <td width="34%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#4B5563;text-transform:uppercase;">Cancelled Trips</div>
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:800;color:#111827;margin-top:4px;">${data.cancelledByDriver}</div>
-        </td>
-        <td width="31%" valign="top" style="background-color:rgba(254,243,199,0.9);border:1.5px solid #D4A017;border-radius:8px;padding:9px 8px;">
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#92400E;text-transform:uppercase;">Net Take-Home Left Over</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:14.5px;font-weight:800;color:#C2850A;margin-top:4px;">${escapeHtml(fmt(data.netEarnings))}</div>
         </td>
       </tr>
     </table>
 
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:8px;border-collapse:collapse;background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:6px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;border-spacing:6px 0;margin:8px -6px 0 -6px;">
       <tr>
-        <td align="left" style="padding:7px 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#374151;">
-          <strong>Gross Earnings:</strong> ${escapeHtml(fmt(data.grossEarnings))}
+        <td width="33%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#4B5563;text-transform:uppercase;">Gross Trip Fares</div>
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:800;color:#111827;margin-top:4px;">${escapeHtml(fmt(data.grossEarnings))}</div>
         </td>
-        <td align="right" style="padding:7px 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#374151;">
-          <strong>Platform Commission:</strong> ${escapeHtml(fmt(data.totalCommission))}
+        <td width="33%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:9px 8px;">
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#4B5563;text-transform:uppercase;">Platform Fee (SeSe)</div>
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:800;color:#6B7280;margin-top:4px;">${escapeHtml(fmt(data.totalCommission))}</div>
+        </td>
+        <td width="34%" valign="top" style="background-color:rgba(254,243,199,0.9);border:1.5px solid #D4A017;border-radius:8px;padding:9px 8px;">
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9px;font-weight:700;color:#92400E;text-transform:uppercase;">Net Earnings (Pocket)</div>
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:14.5px;font-weight:800;color:#C2850A;margin-top:4px;">${escapeHtml(fmt(data.netEarnings))}</div>
         </td>
       </tr>
     </table>
@@ -460,9 +458,9 @@ export function renderDriverWeeklyHtml(
           <th align="left" style="padding:8px 8px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Day</th>
           <th align="center" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Completed</th>
           <th align="center" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Cancelled</th>
-          <th align="right" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Gross Earned</th>
-          <th align="right" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Commission</th>
-          <th align="right" style="padding:8px 8px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Net Left Over</th>
+          <th align="right" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Gross Fares</th>
+          <th align="right" style="padding:8px 6px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Platform Fee</th>
+          <th align="right" style="padding:8px 8px;border-bottom:1.5px solid #D4A017;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#111827;">Net (Pocket)</th>
         </tr>
       </thead>
       <tbody>

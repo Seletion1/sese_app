@@ -592,6 +592,24 @@ class FirestoreTripRepository implements TripRepository {
     }));
   }
 
+  /// Raises the fare for a specific [vehicleType] or per-vehicle [vehicleBaseFares]
+  /// map on a multi-vehicle broadcast.
+  Future<void> _increaseTripFareForVehicleImpl(
+    String tripId,
+    double newFare, {
+    String? vehicleType,
+    Map<String, double>? vehicleBaseFares,
+  }) async {
+    await _callWithAuthRetry(() => _fn.httpsCallable('increaseTripFare').call({
+      'tripId': tripId,
+      'newFare': newFare,
+      if (vehicleType != null && vehicleType.trim().isNotEmpty)
+        'vehicleType': vehicleType.trim().toLowerCase(),
+      if (vehicleBaseFares != null && vehicleBaseFares.isNotEmpty)
+        'vehicleBaseFares': vehicleBaseFares,
+    }));
+  }
+
   @override
   Future<void> reassignTrip(String tripId, {double? newFare}) async {
     await _callWithAuthRetry(() => _fn.httpsCallable('reassignTrip').call({
@@ -710,5 +728,28 @@ class FirestoreTripRepository implements TripRepository {
       default:
         return message ?? 'Dispatch failed. Please try again.';
     }
+  }
+}
+
+extension TripRepositoryVehicleFareExt on TripRepository {
+  /// Raises the fare for a specific [vehicleType] or per-vehicle
+  /// [vehicleBaseFares] map on a multi-vehicle broadcast without breaking
+  /// existing [TripRepository] test implementations.
+  Future<void> increaseTripFareForVehicle(
+    String tripId,
+    double newFare, {
+    String? vehicleType,
+    Map<String, double>? vehicleBaseFares,
+  }) {
+    final self = this;
+    if (self is FirestoreTripRepository) {
+      return self._increaseTripFareForVehicleImpl(
+        tripId,
+        newFare,
+        vehicleType: vehicleType,
+        vehicleBaseFares: vehicleBaseFares,
+      );
+    }
+    return increaseTripFare(tripId, newFare);
   }
 }

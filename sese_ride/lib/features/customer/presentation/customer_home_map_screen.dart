@@ -8,6 +8,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../../widgets/map_provider.dart';
+import '../../address_request/incoming_pin_request_overlay.dart';
+import '../../address_request/pin_request_service.dart';
 import '../../notifications/notification_inbox_screen.dart';
 import '../../permissions/feature_permission_service.dart';
 import '../../permissions/location_permission_map_overlay.dart';
@@ -71,6 +73,14 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
   /// in dispose; never throws (platform absence keeps the seeded default).
   StreamSubscription<Position>? _positionSub;
 
+  /// Peer-to-Peer Request Address feature toggle state & live admin config.
+  bool _isRequestAddressMode = false;
+  RequestAddressConfig _reqAddrConfig = const RequestAddressConfig();
+  StreamSubscription<RequestAddressConfig>? _reqAddrConfigSub;
+  StreamSubscription<List<PendingPinRequest>>? _incomingPinSub;
+  final Set<String> _shownIncomingPinIds = {};
+  bool _showingIncomingPinSheet = false;
+
   @override
   void initState() {
     super.initState();
@@ -98,12 +108,63 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
       unawaited(PermissionOnboardingService.refreshLocationStatus());
       _resolvePosition();
     }
-    // Ensure any zombie/stale incoming call audio or overlays are cleared when arriving on Home
+    // Ensure any zombie/stale incoming call audio or overlays are cleared when arriving on Home,
+    // and precache service & vehicle icons so Home and booking screens render instantaneously.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         CallServiceManager.instance.endTripCalls('', reason: 'home_screen_active');
+        IconCacheService.instance.retryMissing();
+        unawaited(IconCacheService.instance.precacheAll(context));
       }
     });
+
+    // Subscribe to admin Request Address config (`system_configs/request_address`)
+    _reqAddrConfigSub = PinRequestService.instance.watchConfig().listen((cfg) {
+      if (!mounted) return;
+      setState(() {
+        _reqAddrConfig = cfg;
+        if (!cfg.enabled) _isRequestAddressMode = false;
+      });
+    });
+
+    // Listen for incoming Peer-to-Peer location requests targeting this registered user
+    final uid = widget.user?.uid ?? '';
+    if (uid.isNotEmpty) {
+      _incomingPinSub =
+          PinRequestService.instance.watchIncomingForUser(uid).listen((reqs) {
+        if (!mounted || reqs.isEmpty || _showingIncomingPinSheet) return;
+        final next = reqs.firstWhere(
+          (r) => !_shownIncomingPinIds.contains(r.requestId),
+          orElse: () => reqs.first,
+        );
+        if (_shownIncomingPinIds.contains(next.requestId)) return;
+        _shownIncomingPinIds.add(next.requestId);
+        _presentIncomingPinRequest(next);
+      });
+    }
+  }
+
+  Future<void> _presentIncomingPinRequest(PendingPinRequest req) async {
+    final user = widget.user;
+    if (user == null || !mounted) return;
+    _showingIncomingPinSheet = true;
+    try {
+      await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        isDismissible: false,
+        enableDrag: false,
+        backgroundColor: Colors.transparent,
+        builder: (_) => IncomingPinRequestSheet(
+          request: req,
+          recipientUserId: user.uid,
+          recipientName: user.fullName,
+          initialPosition: LocationService.lastKnownPosition ?? _position,
+        ),
+      );
+    } finally {
+      _showingIncomingPinSheet = false;
+    }
   }
 
   @override
@@ -115,6 +176,8 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
     }
     _mapInteractionController.dispose();
     _positionSub?.cancel();
+    _reqAddrConfigSub?.cancel();
+    _incomingPinSub?.cancel();
     super.dispose();
   }
 
@@ -284,7 +347,9 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
     // Book Ride -> ride-hailing only; Send/Receive Item -> delivery only.
     // Always supply the user's actual live GPS fix (LocationService cache or live _position).
     final liveFix = LocationService.lastKnownPosition ?? _position;
-    Navigator.of(context).push(
+    final requestAddressMode = _reqAddrConfig.enabled && _isRequestAddressMode;
+    Navigator.of(context)
+        .push(
       MaterialPageRoute(
         builder: (_) => CustomerDispatchScreen(
           user: widget.user,
@@ -293,6 +358,82 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
           focusedTitle: title,
           isReceiving: isReceiving,
           initialPickupLatLng: liveFix,
+          initialDropoffLatLng:
+              (isReceiving && requestAddressMode) ? liveFix : null,
+          initialStep: requestAddressMode ? 1 : 0,
+          isAddressRequestMode: requestAddressMode,
+          requestAddressHoldMinutes: _reqAddrConfig.holdTimeoutMinutes,
+          requestAddressAllowWebPinAdjust:
+              _reqAddrConfig.allowWebPinAdjustment,
+        ),
+      ),
+    )
+        .then((_) {
+      if (mounted && _isRequestAddressMode) {
+        setState(() => _isRequestAddressMode = false);
+      }
+    });
+  }
+
+  /// Top pill toggle modeled directly after the Driver Home `GO ONLINE` pill
+  /// (height 52, radius 28, elevation shadow, strictly Theme.of(context) colors).
+  Widget _buildRequestAddressTopPill() {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isOn = _isRequestAddressMode;
+
+    return GestureDetector(
+      key: const Key('request_address_top_pill'),
+      onTap: () {
+        setState(() => _isRequestAddressMode = !_isRequestAddressMode);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        height: 52,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: isOn ? cs.primary : cs.surface,
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(
+            color: isOn ? cs.primary : cs.outlineVariant,
+            width: 1.2,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black26,
+              blurRadius: 8,
+              offset: Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isOn ? Icons.pin_drop_rounded : Icons.add_location_alt_outlined,
+              color: isOn ? cs.onPrimary : cs.primary,
+              size: 20,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isOn
+                    ? 'Request Address ON — Choose Ride, Send, or Receive'
+                    : "Don't Know Address? Request Pin",
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: isOn ? cs.onPrimary : cs.onSurface,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Switch.adaptive(
+              value: isOn,
+              onChanged: (v) => setState(() => _isRequestAddressMode = v),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ],
         ),
       ),
     );
@@ -371,48 +512,63 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
                 ),
               ),
             ),
-          // Real-time active order synchronization across customer devices.
-          if (widget.user != null)
-            Positioned(
-              top: 0,
-              left: 16,
-              right: 68, // Leave clearance for notification bell button on the right
-              child: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: AnimatedSlide(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeInOut,
-                    offset: _mapInteractionController.isImmersive
-                        ? const Offset(0, -1.2)
-                        : Offset.zero,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 250),
-                      opacity:
-                          _mapInteractionController.isImmersive ? 0.0 : 1.0,
-                      child: IgnorePointer(
-                        ignoring: _mapInteractionController.isImmersive,
-                        child: StreamBuilder<List<ActiveTrip>>(
-                          stream: _tripRepo.activeTripsStream(widget.user!.uid),
-                          builder: (context, snapshot) {
-                            final activeTrips = (snapshot.data ?? [])
-                                .where((t) => t.isCustomerLive)
-                                .toList();
-                            if (activeTrips.isEmpty) return const SizedBox.shrink();
-                            if (activeTrips.length > 1) {
-                              return _buildMultiActiveTripFloatingPills(
-                                  activeTrips);
-                            }
-                            return _buildActiveTripFloatingPill(
-                                activeTrips.first);
-                          },
-                        ),
+          // Top floating Request Address pill + real-time active order sync pills.
+          Positioned(
+            top: 0,
+            left: 16,
+            right: 68, // Leave clearance for notification bell button on the right
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: AnimatedSlide(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                  offset: _mapInteractionController.isImmersive
+                      ? const Offset(0, -1.2)
+                      : Offset.zero,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 250),
+                    opacity:
+                        _mapInteractionController.isImmersive ? 0.0 : 1.0,
+                    child: IgnorePointer(
+                      ignoring: _mapInteractionController.isImmersive,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_reqAddrConfig.enabled)
+                            _buildRequestAddressTopPill(),
+                          if (widget.user != null)
+                            StreamBuilder<List<ActiveTrip>>(
+                              stream: _tripRepo
+                                  .activeTripsStream(widget.user!.uid),
+                              builder: (context, snapshot) {
+                                final activeTrips = (snapshot.data ?? [])
+                                    .where((t) => t.isCustomerLive)
+                                    .toList();
+                                if (activeTrips.isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Padding(
+                                  padding: EdgeInsets.only(
+                                    top: _reqAddrConfig.enabled ? 8 : 0,
+                                  ),
+                                  child: activeTrips.length > 1
+                                      ? _buildMultiActiveTripFloatingPills(
+                                          activeTrips)
+                                      : _buildActiveTripFloatingPill(
+                                          activeTrips.first),
+                                );
+                              },
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
           // Notification bell: top-right over the map canvas.
           Positioned(
             top: 0,
@@ -726,47 +882,54 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-              Expanded(
-                child: _ActionCard(
-                  icon: const VehicleIllustration(
-                    art: VehicleArt.sedan,
-                    height: 44,
-                  ),
-                  title: 'Book Ride',
-                  subtitle: "Let's get moving",
-                  onTap: () =>
-                      _openBooking(modeIndex: 1, title: 'Book a Ride'),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _ActionCard(
+                        icon: const VehicleIllustration(
+                          art: VehicleArt.bookRide,
+                          height: 44,
+                        ),
+                        title: 'Book Ride',
+                        subtitle: "Let's get moving",
+                        onTap: () =>
+                            _openBooking(modeIndex: 1, title: 'Book a Ride'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _ActionCard(
+                        icon: const VehicleIllustration(
+                          art: VehicleArt.packageSend,
+                          height: 44,
+                        ),
+                        title: 'Send Item',
+                        subtitle: 'Courier delivery',
+                        onTap: () =>
+                            _openBooking(modeIndex: 0, title: 'Send Item'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _ActionCard(
+                        icon: const VehicleIllustration(
+                          art: VehicleArt.packageReceive,
+                          height: 44,
+                        ),
+                        title: 'Receive Item',
+                        subtitle: 'Package pickup',
+                        onTap: () => _openBooking(
+                          modeIndex: 0,
+                          title: 'Receive Item',
+                          isReceiving: true,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _ActionCard(
-                  icon: const VehicleIllustration(
-                    art: VehicleArt.packageSend,
-                    height: 44,
-                  ),
-                  title: 'Send Item',
-                  subtitle: 'Courier delivery',
-                  onTap: () => _openBooking(modeIndex: 0, title: 'Send Item'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _ActionCard(
-                  icon: const VehicleIllustration(
-                    art: VehicleArt.packageReceive,
-                    height: 44,
-                  ),
-                  title: 'Receive Item',
-                  subtitle: 'Package pickup',
-                  onTap: () => _openBooking(
-                      modeIndex: 0, title: 'Receive Item', isReceiving: true),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     ),
@@ -807,7 +970,8 @@ class _ActionCard extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               icon,
               const SizedBox(height: 12),
