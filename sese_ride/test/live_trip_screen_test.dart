@@ -422,5 +422,46 @@ void main() {
 
       expect(navResult, equals('cancelled'));
     });
+
+    testWidgets('Symmetric phone privacy shows unmasked driver phone by default and masks when phoneMasked is true',
+        (tester) async {
+      await pumpLive(tester);
+      repo.controller.add(_trip(TripStatus.driverAccepted));
+      await tester.pump();
+
+      expect(find.byKey(const Key('customer_driver_phone_text')), findsOneWidget);
+      expect(find.text('+2348012345678'), findsOneWidget);
+      expect(find.byKey(const Key('customer_driver_phone_masked_text')), findsNothing);
+
+      repo.controller.add(ActiveTrip(
+        tripId: 'trip-1',
+        status: TripStatus.driverAccepted,
+        customerId: 'c1',
+        phoneMasked: true,
+        pickupLat: 6.5244,
+        pickupLng: 3.3792,
+        pickupAddress: 'Ikorodu, Lagos State',
+        pickupPhone: '081****1592',
+        dropoffLat: 6.6018,
+        dropoffLng: 3.3515,
+        dropoffAddress: 'Ketu, Kosofe, Lagos State',
+        dropoffPhone: '070****6030',
+        driver: const DriverInfo(
+          driverId: 'd1',
+          fullName: 'Adaeze Okonkwo',
+          rating: 4.8,
+          phone: '+234****5678',
+          phoneMasked: true,
+          plateNumber: 'ABC-123-ZZ',
+          vehicleModel: 'Honda Accord',
+        ),
+        driverLat: 6.55,
+        driverLng: 3.36,
+      ));
+      await tester.pump();
+
+      expect(find.byKey(const Key('customer_driver_phone_text')), findsNothing);
+      expect(find.byKey(const Key('customer_driver_phone_masked_text')), findsOneWidget);
+    });
   });
 }

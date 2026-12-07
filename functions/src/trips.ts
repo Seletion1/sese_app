@@ -750,7 +750,8 @@ async function isVerifiedCustomer(customerId: string): Promise<boolean> {
  * here, where the documents are minted. Mirrors `PrivacyMasking.maskPhone`
  * in sese_core; keep the two in step.
  */
-async function hidePhonesEnabled(uid: string): Promise<boolean> {
+export async function hidePhonesEnabled(uid: string): Promise<boolean> {
+  if (!uid) return false;
   try {
     const doc = await db().collection("users").doc(uid).get();
     const settings = doc.data()?.settings;
@@ -761,13 +762,7 @@ async function hidePhonesEnabled(uid: string): Promise<boolean> {
     ) {
       return true;
     }
-    const driverDoc = await db().collection("drivers").doc(uid).get();
-    const dSettings = driverDoc.data()?.settings;
-    return (
-      typeof dSettings === "object" &&
-      dSettings !== null &&
-      (dSettings as Record<string, unknown>).hidePhoneNumber === true
-    );
+    return false;
   } catch {
     // Fail closed to visible: a read error must not silently strip numbers
     // the parties need for coordination.
@@ -776,7 +771,7 @@ async function hidePhonesEnabled(uid: string): Promise<boolean> {
 }
 
 /** `08012345678` → `080****5678`. Short/empty input → fixed placeholder. */
-function maskPhone(raw: string): string {
+export function maskPhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
   if (digits.length < 7) return "••••••";
   return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
@@ -798,6 +793,7 @@ async function maskedPhones(
   const dropoffName = String(d.dropoff?.name ?? d.dropoffName ?? "").trim();
   if (!(await hidePhonesEnabled(customerId))) {
     return {
+      phoneMasked: false,
       pickup: {
         lat: d.pickup.lat,
         lng: d.pickup.lng,
@@ -1351,6 +1347,53 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   const maskedPhoneMap = await maskedPhones(customerId, pickupPhone, dropoffPhone, d);
   const isHideCustomerPhone = maskedPhoneMap.phoneMasked === true;
   const safeCustomerPhone = isHideCustomerPhone && customerPhone ? maskPhone(customerPhone) : customerPhone;
+  const isReceiveService =
+    String(serviceType) === "receive_item" ||
+    String((d as any).deliveryDirection ?? "").toLowerCase() === "receive" ||
+    String((d as any).orderDirection ?? "").toLowerCase() === "receive";
+  const counterpartyUserId = isReceiveService
+    ? (senderUid && senderUid !== customerId ? senderUid : null)
+    : (recipientUid && recipientUid !== customerId ? recipientUid : null);
+  const counterpartyPhoneRaw = isReceiveService
+    ? String(maskedPhoneMap.pickupPhone ?? pickupPhone ?? "")
+    : String(maskedPhoneMap.dropoffPhone ?? dropoffPhone ?? "");
+  const counterpartyPhone = isHideCustomerPhone && counterpartyPhoneRaw
+    ? maskPhone(counterpartyPhoneRaw)
+    : counterpartyPhoneRaw;
+  const rawPickupName = String(maskedPhoneMap.pickupName ?? d.pickup?.name ?? "").trim();
+  const rawDropoffName = String(maskedPhoneMap.dropoffName ?? d.dropoff?.name ?? "").trim();
+  const [pickupContact, dropoffContact] = await Promise.all([
+    isReceiveService
+      ? buildTripContact({
+          uid: senderUid && senderUid !== customerId ? senderUid : null,
+          fallbackName: rawPickupName || "Pickup Contact",
+          fallbackPhone: pickupPhone,
+          hidePhone: isHideCustomerPhone,
+          preferFallbackName: Boolean(rawPickupName),
+        })
+      : buildTripContact({
+          uid: customerId,
+          fallbackName: rawPickupName || customerName,
+          fallbackPhone: pickupPhone || customerPhone,
+          fallbackPhotoUrl: customerPhotoUrl,
+          hidePhone: isHideCustomerPhone,
+        }),
+    isReceiveService
+      ? buildTripContact({
+          uid: customerId,
+          fallbackName: rawDropoffName || customerName,
+          fallbackPhone: dropoffPhone || customerPhone,
+          fallbackPhotoUrl: customerPhotoUrl,
+          hidePhone: isHideCustomerPhone,
+        })
+      : buildTripContact({
+          uid: recipientUid,
+          fallbackName: rawDropoffName || "Drop-off Contact",
+          fallbackPhone: dropoffPhone,
+          hidePhone: isHideCustomerPhone,
+          preferFallbackName: Boolean(rawDropoffName),
+        }),
+  ]);
   const tuning = await getDispatchTuning();
 
   const normalizedSelectedVehicleTypes: string[] = [];
@@ -1387,7 +1430,11 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     customerId,
     senderUid,
     ...(recipientUid ? { recipientUid } : {}),
+    ...(counterpartyUserId ? { counterpartyUserId } : {}),
+    ...(counterpartyPhone ? { counterpartyPhone } : {}),
     participantUids,
+    pickupContact,
+    dropoffContact,
     ...(custSequentialId ? { customerSequentialId: custSequentialId } : {}),
     customerName,
     ...(customerPhotoUrl ? { customerPhotoUrl } : {}),
@@ -2435,7 +2482,7 @@ function extractPhotoUrlFromRecord(data?: Record<string, unknown> | null): strin
   return "";
 }
 
-async function resolveAndSyncUserPhotoUrl(
+export async function resolveAndSyncUserPhotoUrl(
   uid: string,
   primaryData?: Record<string, unknown> | null,
   displayName?: string
@@ -2507,6 +2554,63 @@ async function resolveAndSyncUserPhotoUrl(
   return photoUrl;
 }
 
+export async function buildTripContact(opts: {
+  uid: string | null;
+  fallbackName: string;
+  fallbackPhone: string;
+  fallbackPhotoUrl?: string;
+  hidePhone: boolean;
+  preferFallbackName?: boolean;
+}): Promise<{
+  uid: string | null;
+  name: string;
+  phone: string;
+  photoUrl: string;
+}> {
+  const cleanUid = opts.uid ? String(opts.uid).trim() : null;
+  let userData: Record<string, unknown> = {};
+  if (cleanUid) {
+    try {
+      const uSnap = await db().collection("users").doc(cleanUid).get();
+      if (uSnap.exists) userData = uSnap.data() ?? {};
+    } catch { /* optional */ }
+  }
+  const userFullName = String(
+    userData.fullName ??
+      userData.displayName ??
+      [userData.firstName, userData.lastName].filter(Boolean).join(" ") ??
+      ""
+  ).trim();
+  const cleanFallbackName = String(opts.fallbackName ?? "").trim();
+  const resolvedName = opts.preferFallbackName
+    ? (cleanFallbackName || userFullName || "Customer")
+    : (userFullName || cleanFallbackName || "Customer");
+
+  const userRawPhone = String(
+    userData.phoneNumberE164 ?? userData.phoneNumber ?? userData.phone ?? ""
+  ).trim();
+  const rawPhone = String(opts.fallbackPhone ?? "").trim() || userRawPhone;
+  const resolvedPhone =
+    opts.hidePhone && rawPhone ? maskPhone(rawPhone) : rawPhone;
+
+  let photoUrl = String(opts.fallbackPhotoUrl ?? "").trim();
+  if (!photoUrl && cleanUid) {
+    photoUrl = await resolveAndSyncUserPhotoUrl(cleanUid, userData, resolvedName);
+  }
+  return {
+    uid: cleanUid,
+    name: resolvedName,
+    phone: resolvedPhone,
+    photoUrl,
+  };
+}
+
+/**
+ * Builds the canonical driver snapshot attached to a claimed trip.
+ * Drivers CANNOT hide their own number in Driver Mode (`hidePhonesEnabled(driverId)`
+ * is intentionally ignored). Symmetric masking is applied later per-trip only when
+ * the customer opted into `hidePhoneNumber`.
+ */
 async function driverSnapshot(driverId: string): Promise<Record<string, unknown>> {
   try {
     const doc = await db().collection("drivers").doc(driverId).get();
@@ -2518,18 +2622,19 @@ async function driverSnapshot(driverId: string): Promise<Record<string, unknown>
         .collection("vehicles").limit(1).get();
       if (!v.empty) vehicle = v.docs[0].data();
     } catch { /* vehicle optional */ }
-    // Driver lifeline: during an active assigned trip, the customer must be able
-    // to call the driver. The driver's actual dialable phone is minted onto the
-    // trip's driver snapshot — matching customerPhone which is also kept dialable.
-    const rawPhone = String(d.phoneNumberE164 ?? d.phoneNumber ?? d.phone ?? "");
-    const hidePhone = await hidePhonesEnabled(driverId);
-    const phone = hidePhone ? (rawPhone ? maskPhone(rawPhone) : "") : rawPhone;
+    let rawPhone = String(d.phoneNumberE164 ?? d.phoneNumber ?? d.phone ?? "").trim();
     const fullName = String(d.fullName ?? d.name ?? "Driver");
     let seqId = String(d.sequentialId ?? "").trim();
-    if (!seqId) {
+    if (!seqId || !rawPhone) {
       try {
         const uDoc = await db().collection("users").doc(driverId).get();
-        seqId = String(uDoc.data()?.sequentialId ?? "").trim();
+        const uData = uDoc.data() ?? {};
+        if (!seqId) seqId = String(uData.sequentialId ?? "").trim();
+        if (!rawPhone) {
+          rawPhone = String(
+            uData.phoneNumberE164 ?? uData.phoneNumber ?? uData.phone ?? ""
+          ).trim();
+        }
       } catch { /* optional */ }
     }
     const resolvedPhotoUrl = await resolveAndSyncUserPhotoUrl(driverId, d, fullName);
@@ -2540,8 +2645,8 @@ async function driverSnapshot(driverId: string): Promise<Record<string, unknown>
       fullName,
       photoUrl: resolvedPhotoUrl,
       rating: Number(d.rating ?? 0),
-      phone,
-      phoneMasked: hidePhone,
+      phone: rawPhone,
+      phoneMasked: false,
       plateNumber: String(vehicle.licensePlate ?? vehicle.plateNumber ?? ""),
       vehicleModel: String(
         [vehicle.make, vehicle.model].filter(Boolean).join(" ") || vehicle.model || ""
@@ -2549,7 +2654,14 @@ async function driverSnapshot(driverId: string): Promise<Record<string, unknown>
       vehicleColor: String(vehicle.color ?? ""),
     };
   } catch {
-    return { driverId, sequentialId: "", name: "Driver", fullName: "Driver", phone: "" };
+    return {
+      driverId,
+      sequentialId: "",
+      name: "Driver",
+      fullName: "Driver",
+      phone: "",
+      phoneMasked: false,
+    };
   }
 }
 
@@ -2908,17 +3020,30 @@ export const acceptTrip = guardedOnCall(async (request) => {
       ? totalCollectibleFare
       : Number(data.cashToCollect ?? 0);
 
+    // Symmetric customer-controlled privacy: driver never hides their number on their own,
+    // but if the customer opted into hidePhoneNumber (data.phoneMasked === true), mask the
+    // driver's phone number as well so both parties use in-app call/chat only.
+    const tripPhoneMasked = data.phoneMasked === true;
+    const rawDriverPhone = String(snapshot.phone ?? "").trim();
+    const effectiveDriverPhone =
+      tripPhoneMasked && rawDriverPhone ? maskPhone(rawDriverPhone) : rawDriverPhone;
+    const effectiveDriverSnapshot: Record<string, unknown> = {
+      ...snapshot,
+      phone: effectiveDriverPhone,
+      phoneMasked: tripPhoneMasked,
+    };
+
     tx.update(ref, {
       status: "DRIVER_ACCEPTED",
-      driver: snapshot,
+      driver: effectiveDriverSnapshot,
       driverId: driverId,
-      driverName: String(snapshot.fullName ?? "Driver"),
-      ...(String(snapshot.photoUrl ?? "").trim()
-        ? { driverPhotoUrl: String(snapshot.photoUrl).trim() }
+      driverName: String(effectiveDriverSnapshot.fullName ?? "Driver"),
+      ...(String(effectiveDriverSnapshot.photoUrl ?? "").trim()
+        ? { driverPhotoUrl: String(effectiveDriverSnapshot.photoUrl).trim() }
         : {}),
-      driverPhone: String(snapshot.phone ?? ""),
-      vehiclePlate: String(snapshot.plateNumber ?? ""),
-      driverSequentialId: String(snapshot.sequentialId ?? ""),
+      driverPhone: effectiveDriverPhone,
+      vehiclePlate: String(effectiveDriverSnapshot.plateNumber ?? ""),
+      driverSequentialId: String(effectiveDriverSnapshot.sequentialId ?? ""),
       acceptedVehicleType,
       vehicleCategory: acceptedVehicleType,
       finalFare: baseTripFare,
@@ -4403,6 +4528,11 @@ export const submitBid = guardedOnCall(async (request) => {
       );
     }
 
+    const bidPhoneMasked = liveTrip.phoneMasked === true;
+    const rawBidPhone = String(snapshot.phone ?? "").trim();
+    const effectiveBidPhone =
+      bidPhoneMasked && rawBidPhone ? maskPhone(rawBidPhone) : rawBidPhone;
+
     tx.set(bidRef, {
       bidId: driverId,
       tripId,
@@ -4411,7 +4541,8 @@ export const submitBid = guardedOnCall(async (request) => {
       driverName: snapshot.fullName,
       photoUrl: snapshot.photoUrl,
       rating: snapshot.rating,
-      phone: snapshot.phone,
+      phone: effectiveBidPhone,
+      phoneMasked: bidPhoneMasked,
       vehicleModel: snapshot.vehicleModel,
       vehicleColor: snapshot.vehicleColor,
       plateNumber: snapshot.plateNumber,
@@ -4711,12 +4842,21 @@ export const acceptBid = guardedOnCall(async (request) => {
       extractPhotoUrlFromRecord(bidData) ||
       extractPhotoUrlFromRecord(d) ||
       preResolvedDriverPhoto;
+    const bidTripPhoneMasked = tripData.phoneMasked === true;
+    const rawAcceptedDriverPhone = String(
+      d.phoneNumberE164 ?? d.phoneNumber ?? d.phone ?? bidData.phone ?? ""
+    ).trim();
+    const effectiveAcceptedDriverPhone =
+      bidTripPhoneMasked && rawAcceptedDriverPhone
+        ? maskPhone(rawAcceptedDriverPhone)
+        : rawAcceptedDriverPhone;
     const driverPayload = {
       driverId,
       fullName: String(bidData.driverName || d.fullName || d.name || "Driver"),
       photoUrl: resolvedDriverPhoto,
       rating: Number(bidData.rating || d.rating || 0),
-      phone: String(bidData.phone || d.phoneNumber || d.phone || ""),
+      phone: effectiveAcceptedDriverPhone,
+      phoneMasked: bidTripPhoneMasked,
       plateNumber: String(bidData.plateNumber || ""),
       vehicleModel: String(bidData.vehicleModel || ""),
       vehicleColor: String(bidData.vehicleColor || ""),

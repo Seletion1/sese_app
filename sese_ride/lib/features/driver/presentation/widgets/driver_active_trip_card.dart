@@ -1386,17 +1386,6 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
     return _paymentLabel(trip);
   }
 
-  /// Booker lifeline: the account holder who ordered and paid.
-  ///
-  /// `customerPhone` is minted raw server-side and never masked, so this
-  /// number renders VERBATIM — deliberately bypassing [_hidePhones], which
-  /// only governs the secondary pickup/drop-off contacts below. Falls back
-  /// to the pickup contact on trips minted before the field existed; when
-  /// even that is empty/masked, in-app chat (always available) is the line.
-  String _bookerPhone(ActiveTrip trip) => trip.customerPhone.isNotEmpty
-      ? trip.customerPhone
-      : trip.pickupPhone;
-
 
 
   /// True when [raw] can be directly dialed via mobile carrier:
@@ -1419,44 +1408,66 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
   // cancel path is _confirmNoShowCancel after the 10-minute no-show wait.
 
 
+  bool _isDropoffPhase(ActiveTrip trip) =>
+      trip.status == TripStatus.inProgress ||
+      trip.status == TripStatus.pendingCustomerApproval;
+
+  TripContact _activeStageContact(ActiveTrip trip) =>
+      trip.activeStageContact(_isDropoffPhase(trip));
+
   Future<void> _makeDirectPhoneCall(BuildContext context, ActiveTrip trip) async {
-    final phone = _bookerPhone(trip);
-    if (_isCallableNumber(phone) && AppCallService.isDialable(phone)) {
+    final bool isDropoffStage = _isDropoffPhase(trip);
+    final contact = _activeStageContact(trip);
+    final phone = contact.phone.trim();
+    if (!trip.phoneMasked &&
+        _isCallableNumber(phone) &&
+        AppCallService.isDialable(phone)) {
       final ok = await AppCallService.makeCall(phone);
       if (!ok && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open phone dialer.')),
         );
       }
-    } else if (context.mounted) {
-      if (trip.customerId.isNotEmpty) {
-        final callId =
-            'call_${trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
-        debugPrint(
-          '[InAppCall] Driver initiated call -> callId: $callId, targetUserId: ${trip.customerId}, tripId: ${trip.tripId}',
-        );
-        InAppCallScreen.start(
-          context: context,
-          callId: callId,
-          targetUserId: trip.customerId,
-          targetUserName:
-              trip.customerName.isNotEmpty ? trip.customerName : 'Customer',
-          targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
-            trip.customerId,
-            directUrl: trip.customerPhotoUrl,
-          ),
-          metadata: {
-            'tripId': trip.tripId,
-            'callerRole': 'driver',
-            'note': 'Direct call masked; routed to in-app VoIP',
-          },
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Direct phone number is masked or unavailable.')),
-        );
-      }
+      return;
+    }
+
+    if (!context.mounted) return;
+    final fallbackUid = contact.uid.isNotEmpty
+        ? contact.uid
+        : (!isDropoffStage && trip.serviceType == 'receive_item'
+            ? ''
+            : trip.customerId);
+    if (fallbackUid.isNotEmpty) {
+      final callId =
+          'call_${trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
+      debugPrint(
+        '[InAppCall] Driver initiated call -> callId: $callId, targetUserId: $fallbackUid, tripId: ${trip.tripId}',
+      );
+      InAppCallScreen.start(
+        context: context,
+        callId: callId,
+        targetUserId: fallbackUid,
+        targetUserName:
+            contact.name.isNotEmpty ? contact.name : 'Customer',
+        targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
+          fallbackUid,
+          directUrl: contact.photoUrl.isNotEmpty
+              ? contact.photoUrl
+              : (fallbackUid == trip.customerId ? trip.customerPhotoUrl : null),
+        ),
+        metadata: {
+          'tripId': trip.tripId,
+          'callerRole': 'driver',
+          'contactRole': isDropoffStage ? 'dropoff' : 'pickup',
+          'note': 'Direct call masked or unavailable; routed to in-app VoIP',
+        },
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Phone number is hidden. Coordinate via In-App Chat.'),
+        ),
+      );
     }
   }
 
@@ -1464,135 +1475,94 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
     final myId = widget.driverId.isNotEmpty
         ? widget.driverId
         : (trip.driver?.driverId ?? '');
-    final receiverPhone = (trip.dropoffPhone.isNotEmpty &&
-            trip.dropoffPhone != _bookerPhone(trip))
-        ? trip.dropoffPhone
+    final bool isDropoffStage = _isDropoffPhase(trip);
+    final pickup = trip.effectivePickupContact;
+    final dropoff = trip.effectiveDropoffContact;
+    final pickupFirst = _firstName(
+        pickup.name.isNotEmpty ? pickup.name : 'Pickup Contact');
+    final dropoffFirst = _firstName(
+        dropoff.name.isNotEmpty ? dropoff.name : 'Receiver');
+
+    // Staged communication: keep Drop-off chat locked/hidden until trip starts (`in_progress`).
+    final bool hasDistinctDropoff = (dropoff.uid.isNotEmpty && dropoff.uid != pickup.uid) ||
+        (dropoff.phone.isNotEmpty && dropoff.phone != pickup.phone) ||
+        (dropoffFirst.isNotEmpty && dropoffFirst.toLowerCase() != pickupFirst.toLowerCase());
+    final bool unlockDropoffTab = isDropoffStage && hasDistinctDropoff;
+    final String receiverPhoneArg = unlockDropoffTab
+        ? (dropoff.phone.isNotEmpty ? dropoff.phone : dropoffFirst)
         : '';
-    final bool hideCustomerPhone = trip.phoneMasked || !_isCallableNumber(_bookerPhone(trip));
+    final String activePhone = isDropoffStage
+        ? (dropoff.phone.isNotEmpty ? dropoff.phone : pickup.phone)
+        : pickup.phone;
+    final bool hideCustomerPhone =
+        trip.phoneMasked || !_isCallableNumber(activePhone);
+
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TripChatScreen(
           tripId: trip.tripId,
           currentUid: myId,
           senderRole: 'driver',
-          peerName: _firstName(
-              trip.customerName.isEmpty ? 'Customer' : trip.customerName),
-          peerPhone: _bookerPhone(trip),
+          peerName: pickupFirst,
+          peerPhone: pickup.phone,
           hidePhones: hideCustomerPhone,
-          receiverName: receiverPhone.isNotEmpty
-              ? _firstName(
-                  trip.dropoffName.isNotEmpty ? trip.dropoffName : 'Receiver')
-              : '',
-          receiverPhone: receiverPhone,
+          receiverName: unlockDropoffTab ? dropoffFirst : '',
+          receiverPhone: receiverPhoneArg,
         ),
       ),
     );
   }
 
-  /// Dynamically computes the call contact targets based on who placed the order and current trip phase.
-  ///
-  /// Conforms strictly to dynamic 1 or 2 option rules:
-  /// - Rule A (Sender is Pickup): 1 option — Call the Pickup/Sender.
-  /// - Rule B (Sender is Drop-off / Third-Party Booking):
-  ///   - Pickup stage: 2 options (Sender who booked, Pickup Contact).
-  ///   - Drop-off stage: 2 options (Sender who booked, Receiver / Drop-off Contact).
+  /// Dynamically computes stage-locked call contact targets:
+  /// - Before `in_progress`: ONLY the Pickup contact is exposed (Drop-off is locked).
+  /// - Once `in_progress`: Drop-off contact unlocks cleanly (and distinct Pickup remains reachable).
   List<_CallContactTarget> _buildCallTargets(ActiveTrip trip) {
-    final isDropoffStage = trip.status == TripStatus.inProgress;
-    final rawBooker = trip.customerName.trim().isNotEmpty
-        ? trip.customerName.trim()
-        : 'Customer';
-    final bookerName = _firstName(rawBooker);
-    final bookerPhone = _bookerPhone(trip);
-    final bookerId = trip.customerId.isNotEmpty ? trip.customerId : null;
+    final isDropoffStage = _isDropoffPhase(trip);
+    final pickup = trip.effectivePickupContact;
+    final dropoff = trip.effectiveDropoffContact;
 
-    final rawPickup = trip.pickupName.trim();
-    final pickupName = _firstName(rawPickup);
-    final pickupPhone = trip.pickupPhone.trim();
+    final pickupLabel =
+        _firstName(pickup.name).isNotEmpty ? _firstName(pickup.name) : 'Pickup Contact';
+    final dropoffLabel =
+        _firstName(dropoff.name).isNotEmpty ? _firstName(dropoff.name) : 'Receiver';
 
-    final rawDropoff = trip.dropoffName.trim();
-    final dropoffName = _firstName(rawDropoff);
-    final dropoffPhone = trip.dropoffPhone.trim();
-
-    final bool isPickupDifferent = (rawPickup.isNotEmpty &&
-            rawPickup.toLowerCase() != rawBooker.toLowerCase()) ||
-        (pickupPhone.isNotEmpty &&
-            bookerPhone.isNotEmpty &&
-            pickupPhone != bookerPhone);
-
-    final bool isDropoffDifferent = dropoffPhone.isNotEmpty &&
-        ((rawDropoff.isNotEmpty &&
-                rawDropoff.toLowerCase() != rawBooker.toLowerCase()) ||
-            (bookerPhone.isNotEmpty && dropoffPhone != bookerPhone));
+    final pickupTarget = _CallContactTarget(
+      title: 'Call Pickup ($pickupLabel)',
+      contactName: pickupLabel,
+      contactPhone: pickup.phone,
+      targetUserId: pickup.uid.isNotEmpty ? pickup.uid : null,
+      photoUrl: pickup.photoUrl,
+      role: 'pickup',
+      subtitle: pickup.uid.isNotEmpty
+          ? '$pickupLabel • Pickup (In-App Voice Call)'
+          : '$pickupLabel • Pickup Contact',
+    );
 
     if (!isDropoffStage) {
-      if (isPickupDifferent) {
-        return [
-          _CallContactTarget(
-            title: 'Call Sender ($bookerName)',
-            contactName: bookerName,
-            contactPhone: bookerPhone,
-            targetUserId: bookerId,
-            role: 'booker',
-            subtitle: '$bookerName • In-App Voice Call',
-          ),
-          _CallContactTarget(
-            title:
-                'Call Pickup (${pickupName.isNotEmpty ? pickupName : 'Pickup'})',
-            contactName: pickupName.isNotEmpty ? pickupName : 'Pickup Contact',
-            contactPhone: pickupPhone,
-            targetUserId: null,
-            role: 'pickup',
-            subtitle:
-                '${pickupName.isNotEmpty ? pickupName : 'Pickup Contact'} • On-site Contact',
-          ),
-        ];
-      } else {
-        return [
-          _CallContactTarget(
-            title: 'Call Pickup / Sender ($bookerName)',
-            contactName: bookerName,
-            contactPhone: bookerPhone,
-            targetUserId: bookerId,
-            role: 'sender',
-            subtitle: '$bookerName • In-App Voice Call',
-          ),
-        ];
-      }
-    } else {
-      if (isDropoffDifferent) {
-        return [
-          _CallContactTarget(
-            title: 'Call Sender ($bookerName)',
-            contactName: bookerName,
-            contactPhone: bookerPhone,
-            targetUserId: bookerId,
-            role: 'booker',
-            subtitle: '$bookerName • In-App Voice Call',
-          ),
-          _CallContactTarget(
-            title:
-                'Call Receiver (${dropoffName.isNotEmpty ? dropoffName : 'Receiver'})',
-            contactName: dropoffName.isNotEmpty ? dropoffName : 'Receiver',
-            contactPhone: dropoffPhone,
-            targetUserId: null,
-            role: 'receiver',
-            subtitle:
-                '${dropoffName.isNotEmpty ? dropoffName : 'Receiver'} • Drop-off Contact',
-          ),
-        ];
-      } else {
-        return [
-          _CallContactTarget(
-            title: 'Call Pickup / Sender ($bookerName)',
-            contactName: bookerName,
-            contactPhone: bookerPhone,
-            targetUserId: bookerId,
-            role: 'customer',
-            subtitle: '$bookerName • In-App Voice Call',
-          ),
-        ];
-      }
+      return [pickupTarget];
     }
+
+    final dropoffTarget = _CallContactTarget(
+      title: 'Call Drop-off ($dropoffLabel)',
+      contactName: dropoffLabel,
+      contactPhone: dropoff.phone,
+      targetUserId: dropoff.uid.isNotEmpty ? dropoff.uid : null,
+      photoUrl: dropoff.photoUrl,
+      role: 'receiver',
+      subtitle: dropoff.uid.isNotEmpty
+          ? '$dropoffLabel • Drop-off (In-App Voice Call)'
+          : '$dropoffLabel • Drop-off Contact',
+    );
+
+    final bool pickupDiffersFromDropoff =
+        (pickup.uid.isNotEmpty && dropoff.uid.isNotEmpty && pickup.uid != dropoff.uid) ||
+        (pickup.phone.isNotEmpty && dropoff.phone.isNotEmpty && pickup.phone != dropoff.phone) ||
+        (pickupLabel.toLowerCase() != dropoffLabel.toLowerCase());
+
+    if (pickupDiffersFromDropoff) {
+      return [dropoffTarget, pickupTarget];
+    }
+    return [dropoffTarget];
   }
 
   /// Displays the clean secondary bottom sheet presenting strictly 1 or 2 contextual call options.
@@ -1682,9 +1652,11 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
         targetUserName: target.contactName,
         targetUserAvatar: PublicProfileAvatarService.instance.resolveOrTrigger(
           target.targetUserId!,
-          directUrl: target.targetUserId == trip.customerId
-              ? trip.customerPhotoUrl
-              : null,
+          directUrl: target.photoUrl.isNotEmpty
+              ? target.photoUrl
+              : (target.targetUserId == trip.customerId
+                  ? trip.customerPhotoUrl
+                  : null),
         ),
         metadata: {
           'tripId': trip.tripId,
@@ -1695,8 +1667,9 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
       return;
     }
 
-    // 2. If targeting a third-party contact with an unmasked dialable carrier number:
-    if (_isCallableNumber(target.contactPhone) &&
+    // 2. If targeting a contact with an unmasked dialable carrier number:
+    if (!trip.phoneMasked &&
+        _isCallableNumber(target.contactPhone) &&
         AppCallService.isDialable(target.contactPhone)) {
       final ok = await AppCallService.makeCall(target.contactPhone);
       if (!ok && context.mounted) {
@@ -1707,8 +1680,9 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
       return;
     }
 
-    // 3. If target number is masked, securely route in-app VoIP to the order booker
-    if (trip.customerId.isNotEmpty) {
+    // 3. Only fall back to booking customer VoIP if we're in drop-off phase OR order isn't Receive Item
+    if ((_isDropoffPhase(trip) || trip.serviceType != 'receive_item') &&
+        trip.customerId.isNotEmpty) {
       final callId =
           'call_${trip.tripId}_${DateTime.now().millisecondsSinceEpoch}';
       InAppCallScreen.start(
@@ -2253,131 +2227,183 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
             ),
             const SizedBox(height: 8),
 
-            // b. Identity Row (Mutual Customer Profile Card)
-            InkWell(
-              key: const Key('driver_customer_profile_card'),
-              borderRadius: BorderRadius.circular(14),
-              onTap: () {
-                MutualProfileModal.show(
-                  context,
-                  userId: trip.customerId,
-                  fallbackName: trip.customerName.isEmpty ? 'Customer' : trip.customerName,
-                  fallbackPhotoUrl: PublicProfileAvatarService.instance
-                          .resolveOrTrigger(
-                            trip.customerId,
-                            directUrl: trip.customerPhotoUrl,
-                          ) ??
-                      trip.customerPhotoUrl,
-                  roleLabel: 'Customer',
-                );
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF252530) : Colors.grey.shade50,
+            // b. Identity Row (Stage-Aware Pickup / Drop-off Contact Profile Card)
+            Builder(
+              builder: (context) {
+                final bool isDropoffStage = _isDropoffPhase(trip);
+                final stageContact = _activeStageContact(trip);
+                final String activeContactName = stageContact.name.isNotEmpty
+                    ? stageContact.name
+                    : (isDropoffStage ? 'Drop-off Contact' : 'Pickup Contact');
+                final String activeContactUid = stageContact.uid;
+                final String activeContactPhoto = stageContact.photoUrl;
+                final String activeContactPhone = stageContact.phone.trim();
+                final String roleBadge = isDropoffStage ? 'Drop-off Contact' : 'Pickup Contact';
+                final bool hideContactPhone =
+                    trip.phoneMasked || !_isCallableNumber(activeContactPhone);
+
+                return InkWell(
+                  key: const Key('driver_customer_profile_card'),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: isDark ? const Color(0xFF3A3A46) : Colors.grey.shade200,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    UserAvatar(
-                      userId: trip.customerId,
-                      displayName: trip.customerName.isEmpty
-                          ? 'Customer'
-                          : trip.customerName,
-                      photoUrl: trip.customerPhotoUrl,
-                      radius: 24,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Primary line: bold fare + vehicle category
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Text(
-                                trip.fareFormatted.isNotEmpty
-                                    ? trip.fareFormatted
-                                    : '₦${trip.fareAmount.toStringAsFixed(0)}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 20,
-                                  color: isDark
-                                      ? const Color(0xFFFBBF24)
-                                      : const Color(0xFF92400E),
-                                  letterSpacing: -0.3,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  trip.vehicleCategory.isNotEmpty
-                                      ? trip.vehicleCategory
-                                      : 'Ride',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15,
-                                    color: isDark ? Colors.white : Colors.black87,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          // Secondary line: customer name + rating + payment mode
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  _firstName(trip.customerName.isEmpty
-                                      ? 'Customer'
-                                      : trip.customerName),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                    color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const Icon(Icons.verified, color: Colors.blue, size: 14),
-                              const SizedBox(width: 4),
-                              const Icon(Icons.star_rounded, color: Colors.amber, size: 14),
-                              const Text(
-                                ' 5.0',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          // Tertiary: payment subtitle
-                          Text(
-                            _formatTripPaymentSubtitle(trip),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+                  onTap: () {
+                    MutualProfileModal.show(
+                      context,
+                      userId: activeContactUid,
+                      fallbackName: activeContactName,
+                      fallbackPhotoUrl: activeContactUid.isNotEmpty
+                          ? (PublicProfileAvatarService.instance.resolveOrTrigger(
+                                activeContactUid,
+                                directUrl: activeContactPhoto,
+                              ) ??
+                              activeContactPhoto)
+                          : activeContactPhoto,
+                      roleLabel: roleBadge,
+                    );
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF252530) : Colors.grey.shade50,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF3A3A46) : Colors.grey.shade200,
                       ),
                     ),
-                    const Icon(Icons.chevron_right, color: Colors.grey, size: 22),
-                  ],
-                ),
-              ),
+                    child: Row(
+                      children: [
+                        UserAvatar(
+                          userId: activeContactUid,
+                          displayName: activeContactName,
+                          photoUrl: activeContactPhoto,
+                          radius: 24,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Primary line: bold fare + vehicle category
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    trip.fareFormatted.isNotEmpty
+                                        ? trip.fareFormatted
+                                        : '₦${trip.fareAmount.toStringAsFixed(0)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 20,
+                                      color: isDark
+                                          ? const Color(0xFFFBBF24)
+                                          : const Color(0xFF92400E),
+                                      letterSpacing: -0.3,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      trip.vehicleCategory.isNotEmpty
+                                          ? trip.vehicleCategory
+                                          : 'Ride',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                        color: isDark ? Colors.white : Colors.black87,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              // Secondary line: stage contact first name + verified badge + rating
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _firstName(activeContactName),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                        color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const Icon(Icons.verified, color: Colors.blue, size: 14),
+                                  const SizedBox(width: 4),
+                                  const Icon(Icons.star_rounded, color: Colors.amber, size: 14),
+                                  const Text(
+                                    ' 5.0',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              // Tertiary: payment subtitle
+                              Text(
+                                _formatTripPaymentSubtitle(trip),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (!hideContactPhone && activeContactPhone.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.phone_outlined,
+                                      size: 12,
+                                      color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        activeContactPhone,
+                                        key: const Key('driver_stage_contact_phone_text'),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ] else if (trip.phoneMasked) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Number hidden • In-App Call & Chat only',
+                                  key: const Key('driver_stage_contact_phone_masked_text'),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right, color: Colors.grey, size: 22),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 8),
 
@@ -2752,6 +2778,7 @@ class _CallContactTarget {
   final String contactName;
   final String contactPhone;
   final String? targetUserId;
+  final String photoUrl;
   final String role;
   final String subtitle;
 
@@ -2760,6 +2787,7 @@ class _CallContactTarget {
     required this.contactName,
     required this.contactPhone,
     this.targetUserId,
+    this.photoUrl = '',
     required this.role,
     required this.subtitle,
   });

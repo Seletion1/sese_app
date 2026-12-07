@@ -451,4 +451,141 @@ void main() {
     expect(fakeStreak.lastConfirmedCashTripId, 'cancel_cash_1');
     expect(fakeStreak.lastConfirmedCashCollected, false);
   });
+
+  testWidgets(
+      'Receive Item pre-pickup displays pickupContact and locks drop-off call targets; inProgress switches to dropoffContact',
+      (tester) async {
+    final fakeStreak = _FakeStreakService();
+    const pickup = TripContact(
+      uid: 'sender_uid',
+      name: 'Chinedu Okafor',
+      phone: '+2348099988877',
+    );
+    const dropoff = TripContact(
+      uid: 'booker_uid',
+      name: 'Adaeze Booker',
+      phone: '+2348011122233',
+    );
+
+    final prePickupTrip = ActiveTrip(
+      tripId: 'recv_1',
+      status: TripStatus.driverAccepted,
+      customerId: 'booker_uid',
+      customerName: 'Adaeze Booker',
+      customerPhone: '+2348011122233',
+      serviceType: 'receive_item',
+      counterpartyUserId: 'sender_uid',
+      counterpartyPhone: '+2348099988877',
+      pickupContact: pickup,
+      dropoffContact: dropoff,
+      pickupName: 'Chinedu Okafor',
+      pickupPhone: '+2348099988877',
+      dropoffName: 'Adaeze Booker',
+      dropoffPhone: '+2348011122233',
+      pickupAddress: '12 Allen Ave, Ikeja',
+      dropoffAddress: '5 Ikosi Road, Ketu',
+      fareAmount: 3500,
+      fareFormatted: '₦3,500',
+    );
+
+    await tester.pumpWidget(
+      makeTestableWidget(
+        DriverActiveTripCard(
+          trip: prePickupTrip,
+          streakService: fakeStreak,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Pre-pickup: Pickup contact shown, NOT Drop-off booker
+    expect(find.text('Chinedu'), findsOneWidget);
+    expect(find.text('Adaeze'), findsNothing);
+    expect(find.text('+2348099988877'), findsOneWidget);
+
+    // Call targets before in_progress expose ONLY Pickup Contact (Drop-off locked)
+    await tester.tap(find.byKey(const Key('driver_inapp_call_icon')));
+    await tester.pumpAndSettle();
+    expect(find.text('Call Pickup (Chinedu)'), findsOneWidget);
+    expect(find.textContaining('Adaeze'), findsNothing);
+    Navigator.of(tester.element(find.byKey(const Key('call_target_option_0')))).pop();
+    await tester.pumpAndSettle();
+
+    // Once trip starts (inProgress): switches to dropoffContact and unlocks drop-off call
+    final inProgressTrip = ActiveTrip(
+      tripId: 'recv_1',
+      status: TripStatus.inProgress,
+      customerId: 'booker_uid',
+      customerName: 'Adaeze Booker',
+      customerPhone: '+2348011122233',
+      serviceType: 'receive_item',
+      counterpartyUserId: 'sender_uid',
+      counterpartyPhone: '+2348099988877',
+      pickupContact: pickup,
+      dropoffContact: dropoff,
+      pickupName: 'Chinedu Okafor',
+      pickupPhone: '+2348099988877',
+      dropoffName: 'Adaeze Booker',
+      dropoffPhone: '+2348011122233',
+      pickupAddress: '12 Allen Ave, Ikeja',
+      dropoffAddress: '5 Ikosi Road, Ketu',
+      fareAmount: 3500,
+      fareFormatted: '₦3,500',
+    );
+
+    await tester.pumpWidget(
+      makeTestableWidget(
+        DriverActiveTripCard(
+          trip: inProgressTrip,
+          streakService: fakeStreak,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Adaeze'), findsOneWidget);
+    expect(find.text('+2348011122233'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('driver_inapp_call_icon')));
+    await tester.pumpAndSettle();
+    expect(find.text('Call Drop-off (Adaeze)'), findsOneWidget);
+    expect(find.text('Call Pickup (Chinedu)'), findsOneWidget);
+  });
+
+  testWidgets(
+      'DriverActiveTripCard hides phone number and shows in-app message when phoneMasked is true',
+      (tester) async {
+    final fakeStreak = _FakeStreakService();
+    final maskedTrip = ActiveTrip(
+      tripId: 'mask_1',
+      status: TripStatus.driverAccepted,
+      customerId: 'cust_mask',
+      customerName: 'Tunde Bello',
+      customerPhone: '080****1234',
+      phoneMasked: true,
+      pickupContact: const TripContact(
+        uid: 'cust_mask',
+        name: 'Tunde Bello',
+        phone: '080****1234',
+      ),
+      pickupAddress: '32 Olafiranye St',
+      dropoffAddress: '5 Ikosi Road',
+      fareAmount: 2500,
+      fareFormatted: '₦2,500',
+      serviceType: 'ride',
+    );
+
+    await tester.pumpWidget(
+      makeTestableWidget(
+        DriverActiveTripCard(
+          trip: maskedTrip,
+          streakService: fakeStreak,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('driver_stage_contact_phone_text')), findsNothing);
+    expect(find.byKey(const Key('driver_stage_contact_phone_masked_text')), findsOneWidget);
+  });
 }

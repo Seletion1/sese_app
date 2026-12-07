@@ -163,6 +163,39 @@ TripStatus tripStatusFromString(String? raw) {
   return TripStatus.unknown;
 }
 
+/// Normalized contact snapshot stored on `trips/{tripId}.pickupContact` and
+/// `trips/{tripId}.dropoffContact` for stage-aware driver identity and calls.
+class TripContact {
+  final String uid;
+  final String name;
+  final String phone;
+  final String photoUrl;
+
+  const TripContact({
+    this.uid = '',
+    this.name = '',
+    this.phone = '',
+    this.photoUrl = '',
+  });
+
+  factory TripContact.fromMap(Map<String, dynamic> map) {
+    return TripContact(
+      uid: (map['uid'] ?? '').toString().trim(),
+      name: (map['name'] ?? map['fullName'] ?? '').toString().trim(),
+      phone: (map['phone'] ?? map['phoneNumber'] ?? '').toString().trim(),
+      photoUrl: (map['photoUrl'] ??
+              map['photoURL'] ??
+              map['profileImageUrl'] ??
+              map['avatarUrl'] ??
+              '')
+          .toString()
+          .trim(),
+    );
+  }
+
+  bool get isEmpty => uid.isEmpty && name.isEmpty && phone.isEmpty;
+}
+
 /// Snapshot of the driver assigned to a trip.
 class DriverInfo {
   final String driverId;
@@ -170,6 +203,7 @@ class DriverInfo {
   final String photoUrl;
   final double rating;
   final String phone;
+  final bool phoneMasked;
   final String plateNumber;
   final String vehicleModel;
   final String vehicleColor;
@@ -181,6 +215,7 @@ class DriverInfo {
     this.photoUrl = '',
     this.rating = 0.0,
     required this.phone,
+    this.phoneMasked = false,
     this.vehicleModel = '',
     this.plateNumber = '',
     this.vehicleColor = '',
@@ -201,6 +236,7 @@ class DriverInfo {
           .toString(),
       rating: safeNum(map['rating'])?.toDouble() ?? 0.0,
       phone: (map['phone'] ?? map['phoneNumber'] ?? map['phoneNumberE164'] ?? '').toString(),
+      phoneMasked: map['phoneMasked'] == true,
       plateNumber: (map['plateNumber'] ?? map['licensePlate'] ?? '').toString(),
       vehicleModel: (map['vehicleModel'] ?? map['model'] ?? '').toString(),
       vehicleColor: (map['vehicleColor'] ?? map['color'] ?? '').toString(),
@@ -247,6 +283,14 @@ class ActiveTrip {
   /// registered SeSe user, enabling 3-way sender + recipient + driver live view.
   final String recipientUid;
 
+  /// Linked peer user ID on Request Address / 3-way trips.
+  final String counterpartyUserId;
+  final String counterpartyPhone;
+
+  /// Explicit pickup and drop-off contact snapshots `{ uid, name, phone, photoUrl }`.
+  final TripContact? pickupContact;
+  final TripContact? dropoffContact;
+
   /// All registered customer-side UIDs linked to this trip (booker + sender +
   /// recipient). Never includes the driver.
   final List<String> participantUids;
@@ -255,16 +299,73 @@ class ActiveTrip {
   /// (not the original booker).
   bool isLinkedParticipant(String? uid) {
     if (uid == null || uid.isEmpty) return false;
-    return participantUids.contains(uid) && customerId != uid;
+    return (participantUids.contains(uid) || counterpartyUserId == uid) &&
+        customerId != uid;
   }
 
   /// Human-readable role label for a linked 3-way participant.
   String linkedRoleLabel(String? uid) {
     if (uid == null || uid.isEmpty) return 'Participant';
+    if (serviceType == 'receive_item') {
+      if (counterpartyUserId == uid || (senderUid.isNotEmpty && senderUid == uid)) {
+        return 'Sender';
+      }
+      if (customerId == uid) return 'Receiver';
+    }
     if (recipientUid.isNotEmpty && recipientUid == uid) return 'Recipient';
     if (senderUid.isNotEmpty && senderUid == uid) return 'Sender';
     return 'Recipient';
   }
+
+  /// Stage-aware Pickup contact (never falls back to booker photo/name on `receive_item`).
+  TripContact get effectivePickupContact {
+    if (pickupContact != null && !pickupContact!.isEmpty) {
+      return pickupContact!;
+    }
+    final isReceive = serviceType == 'receive_item';
+    if (isReceive) {
+      final resolvedUid = senderUid.isNotEmpty ? senderUid : counterpartyUserId;
+      return TripContact(
+        uid: resolvedUid,
+        name: pickupName.isNotEmpty ? pickupName : 'Pickup Contact',
+        phone: pickupPhone,
+        photoUrl: '',
+      );
+    }
+    return TripContact(
+      uid: customerId,
+      name: pickupName.isNotEmpty ? pickupName : customerName,
+      phone: pickupPhone.isNotEmpty ? pickupPhone : customerPhone,
+      photoUrl: customerPhotoUrl,
+    );
+  }
+
+  /// Stage-aware Drop-off contact (booker on `receive_item`, recipient on `send_item`/`ride`).
+  TripContact get effectiveDropoffContact {
+    if (dropoffContact != null && !dropoffContact!.isEmpty) {
+      return dropoffContact!;
+    }
+    final isReceive = serviceType == 'receive_item';
+    if (isReceive) {
+      return TripContact(
+        uid: customerId,
+        name: dropoffName.isNotEmpty ? dropoffName : customerName,
+        phone: dropoffPhone.isNotEmpty ? dropoffPhone : customerPhone,
+        photoUrl: customerPhotoUrl,
+      );
+    }
+    final resolvedUid = recipientUid.isNotEmpty ? recipientUid : counterpartyUserId;
+    final hasSeparateDropoff = dropoffName.isNotEmpty || dropoffPhone.isNotEmpty;
+    return TripContact(
+      uid: hasSeparateDropoff ? resolvedUid : customerId,
+      name: dropoffName.isNotEmpty ? dropoffName : customerName,
+      phone: dropoffPhone.isNotEmpty ? dropoffPhone : customerPhone,
+      photoUrl: hasSeparateDropoff ? '' : customerPhotoUrl,
+    );
+  }
+
+  TripContact activeStageContact(bool isDropoffStage) =>
+      isDropoffStage ? effectiveDropoffContact : effectivePickupContact;
 
   final double pickupLat;
   final double pickupLng;
@@ -681,6 +782,10 @@ class ActiveTrip {
     this.serviceType = 'ride',
     this.senderUid = '',
     this.recipientUid = '',
+    this.counterpartyUserId = '',
+    this.counterpartyPhone = '',
+    this.pickupContact,
+    this.dropoffContact,
     this.participantUids = const [],
     this.pickupLat = 0,
     this.pickupLng = 0,
@@ -1107,16 +1212,24 @@ class ActiveTrip {
       serviceType: (map['serviceType'] ?? 'ride').toString(),
       senderUid: (map['senderUid'] ?? '').toString(),
       recipientUid: (map['recipientUid'] ?? '').toString(),
+      counterpartyUserId: (map['counterpartyUserId'] ?? '').toString(),
+      counterpartyPhone: (map['counterpartyPhone'] ?? '').toString(),
+      pickupContact: map['pickupContact'] is Map
+          ? TripContact.fromMap(Map<String, dynamic>.from(map['pickupContact'] as Map))
+          : null,
+      dropoffContact: map['dropoffContact'] is Map
+          ? TripContact.fromMap(Map<String, dynamic>.from(map['dropoffContact'] as Map))
+          : null,
       participantUids: stringList(map['participantUids']),
       pickupLat: numOf(pickup, 'lat'),
       pickupLng: numOf(pickup, 'lng'),
       pickupAddress: (pickup['address'] ?? '').toString(),
-      pickupName: (pickup['name'] ?? '').toString(),
+      pickupName: (pickup['name'] ?? map['pickupName'] ?? '').toString(),
       pickupPhone: ((pickup['phone'] ?? map['pickupPhone']) ?? '').toString(),
       dropoffLat: numOf(dropoff, 'lat'),
       dropoffLng: numOf(dropoff, 'lng'),
       dropoffAddress: (dropoff['address'] ?? '').toString(),
-      dropoffName: (dropoff['name'] ?? '').toString(),
+      dropoffName: (dropoff['name'] ?? map['dropoffName'] ?? '').toString(),
       dropoffPhone: ((dropoff['phone'] ?? map['dropoffPhone']) ?? '')
           .toString(),
       phoneMasked: map['phoneMasked'] == true,
@@ -1133,6 +1246,7 @@ class ActiveTrip {
                   driverId: map['driverId'].toString().trim(),
                   fullName: (map['driverName'] ?? 'Driver').toString(),
                   phone: (map['driverPhone'] ?? '').toString(),
+                  phoneMasked: map['phoneMasked'] == true,
                   plateNumber: (map['vehiclePlate'] ?? map['plateNumber'] ?? '').toString(),
                 )
               : null),

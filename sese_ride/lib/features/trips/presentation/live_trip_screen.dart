@@ -2443,7 +2443,6 @@ class _AcceptedDriverSheet extends StatefulWidget {
 }
 
 class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
-  bool _hidePhones = false;
   Timer? _arrivalCountdownTimer;
   late final DraggableScrollableController _sheetController =
       DraggableScrollableController();
@@ -2462,9 +2461,6 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
     super.initState();
     widget.interactionController?.attachSheetController(_sheetController);
     _startArrivalCountdownTimer();
-    PrivacyMasking.hidePhonesEnabled().then((v) {
-      if (mounted) setState(() => _hidePhones = v);
-    });
     // If drop-off confirmation is pending on load, auto-expand so card is immediately prominent
     final isApprovalPending = widget.trip.isDropoffApprovalPending ||
         widget.trip.status == TripStatus.pendingCustomerApproval ||
@@ -2836,9 +2832,16 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
     return true;
   }
 
+  bool get _isDriverPhoneMasked =>
+      widget.trip.phoneMasked ||
+      widget.driver.phoneMasked ||
+      !_isCallableNumber(widget.driver.phone);
+
   Future<void> _makeDirectPhoneCall(BuildContext context) async {
     final phone = widget.driver.phone;
-    if (_isCallableNumber(phone) && AppCallService.isDialable(phone)) {
+    if (!_isDriverPhoneMasked &&
+        _isCallableNumber(phone) &&
+        AppCallService.isDialable(phone)) {
       final ok = await AppCallService.makeCall(phone);
       if (!ok && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2907,7 +2910,7 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
   }
 
   void _openTripChat(BuildContext context) {
-    final bool hideDriverPhone = _hidePhones || !_isCallableNumber(widget.driver.phone);
+    final bool hideDriverPhone = _isDriverPhoneMasked;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TripChatScreen(
@@ -2917,7 +2920,9 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
           peerName: widget.driver.fullName.isEmpty
               ? 'Driver'
               : widget.driver.fullName,
-          peerPhone: widget.driver.phone,
+          peerPhone: hideDriverPhone && widget.driver.phone.isNotEmpty
+              ? PrivacyMasking.maskPhone(widget.driver.phone)
+              : widget.driver.phone,
           hidePhones: hideDriverPhone,
         ),
       ),
@@ -3191,6 +3196,52 @@ class _AcceptedDriverSheetState extends State<_AcceptedDriverSheet> {
                                   _buildCustomerMatchingCountdown(context, isDark),
                                 ],
                               ),
+                              if (!_isDriverPhoneMasked &&
+                                  driver.phone.trim().isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.phone_outlined,
+                                      size: 12,
+                                      color: isDark
+                                          ? Colors.grey.shade400
+                                          : Colors.grey.shade600,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        driver.phone.trim(),
+                                        key: const Key('customer_driver_phone_text'),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: isDark
+                                              ? Colors.grey.shade400
+                                              : Colors.grey.shade600,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ] else if (_isDriverPhoneMasked) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Number hidden • In-App Call & Chat only',
+                                  key: const Key('customer_driver_phone_masked_text'),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: isDark
+                                        ? Colors.grey.shade400
+                                        : Colors.grey.shade600,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
                             ],
                           ),
                         ),

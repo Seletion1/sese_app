@@ -4,7 +4,14 @@ import { onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { guardedOnCall } from "./accountGuard";
 import { computeFares } from "./pricing";
-import { advanceSequentialDispatch, getDispatchTuning } from "./trips";
+import {
+  advanceSequentialDispatch,
+  buildTripContact,
+  getDispatchTuning,
+  hidePhonesEnabled,
+  maskPhone,
+  resolveAndSyncUserPhotoUrl,
+} from "./trips";
 
 const db = () => admin.firestore();
 
@@ -67,7 +74,10 @@ async function resolveRegisteredUidByPhone(rawPhone: string): Promise<string | n
   const queries = [
     db().collection("users").where("phoneNumberE164", "==", e164).limit(1).get(),
     db().collection("users").where("phoneNumber", "==", local).limit(1).get(),
+    db().collection("users").where("phoneNumber", "==", e164).limit(1).get(),
     db().collection("users").where("phoneNumber", "==", norm).limit(1).get(),
+    db().collection("users").where("phone", "==", local).limit(1).get(),
+    db().collection("users").where("phone", "==", e164).limit(1).get(),
   ];
   const snaps = await Promise.all(queries);
   for (const s of snaps) {
@@ -478,15 +488,17 @@ export const onPinRequestAccepted = onDocumentUpdated(
       durationMins,
     });
 
-    // Check initiator negative wallet balance
+    // Check initiator negative wallet balance + phone privacy + counterparty match
     const initiatorId = String(after.initiatorId ?? "");
     let recoveredDebt = 0;
+    let initUserData: Record<string, unknown> = {};
     try {
       const [uSnap, wSnap] = await Promise.all([
         db().collection("users").doc(initiatorId).get(),
         db().collection("wallets").doc(initiatorId).get(),
       ]);
-      const uDebt = Math.max(0, Number(uSnap.data()?.outstandingNegativeBalance ?? 0));
+      initUserData = (uSnap.data() ?? {}) as Record<string, unknown>;
+      const uDebt = Math.max(0, Number(initUserData.outstandingNegativeBalance ?? 0));
       const wData = wSnap.data() ?? {};
       const mainBal =
         typeof wData.mainWalletBalance === "number"
@@ -497,6 +509,69 @@ export const onPinRequestAccepted = onDocumentUpdated(
       const wDebt = mainBal < 0 ? Math.abs(mainBal) : 0;
       recoveredDebt = Math.max(uDebt, wDebt);
     } catch (_) {}
+
+    const rawCounterpartyCandidate = String(
+      after.targetUserId ?? after.acceptedByUid ?? ""
+    ).trim();
+    const resolvedCounterparty =
+      rawCounterpartyCandidate && rawCounterpartyCandidate !== initiatorId
+        ? rawCounterpartyCandidate
+        : await resolveRegisteredUidByPhone(String(after.targetPhone ?? ""));
+    const counterpartyUserId =
+      resolvedCounterparty && resolvedCounterparty !== initiatorId
+        ? resolvedCounterparty
+        : null;
+
+    const [hidePhone, customerPhotoUrl] = await Promise.all([
+      hidePhonesEnabled(initiatorId),
+      resolveAndSyncUserPhotoUrl(
+        initiatorId,
+        initUserData,
+        String(after.initiatorName ?? "Customer")
+      ),
+    ]);
+
+    const [pickupContact, dropoffContact] = await Promise.all([
+      isReceive
+        ? buildTripContact({
+            uid: counterpartyUserId,
+            fallbackName: pickupName || "Pickup Contact",
+            fallbackPhone: pickupPhone,
+            hidePhone,
+            preferFallbackName: Boolean(pickupName),
+          })
+        : buildTripContact({
+            uid: initiatorId,
+            fallbackName: pickupName || String(after.initiatorName ?? "Customer"),
+            fallbackPhone: pickupPhone,
+            fallbackPhotoUrl: customerPhotoUrl,
+            hidePhone,
+          }),
+      isReceive
+        ? buildTripContact({
+            uid: initiatorId,
+            fallbackName: dropoffName || String(after.initiatorName ?? "Customer"),
+            fallbackPhone: dropoffPhone,
+            fallbackPhotoUrl: customerPhotoUrl,
+            hidePhone,
+          })
+        : buildTripContact({
+            uid: counterpartyUserId,
+            fallbackName: dropoffName || "Drop-off Contact",
+            fallbackPhone: dropoffPhone,
+            hidePhone,
+            preferFallbackName: Boolean(dropoffName),
+          }),
+    ]);
+
+    const rawInitiatorPhone = String(after.initiatorPhone ?? "").trim();
+    const safeCustomerPhone =
+      hidePhone && rawInitiatorPhone ? maskPhone(rawInitiatorPhone) : rawInitiatorPhone;
+    const rawTargetPhone = String(after.targetPhone ?? "").trim();
+    const safeCounterpartyPhone =
+      hidePhone && rawTargetPhone ? maskPhone(rawTargetPhone) : rawTargetPhone;
+    const safePickupPhone = pickupContact.phone;
+    const safeDropoffPhone = dropoffContact.phone;
 
     const vehicleBaseFares: Record<string, number> = {};
     const vehicleTotalFares: Record<string, number> = {};
@@ -522,16 +597,26 @@ export const onPinRequestAccepted = onDocumentUpdated(
     const collectAt = payerRole === "receiver" ? "dropoff" : "pickup";
 
     const participantUids = Array.from(
-      new Set([initiatorId, ...(after.targetUserId ? [String(after.targetUserId)] : [])])
+      new Set([initiatorId, ...(counterpartyUserId ? [counterpartyUserId] : [])])
     );
+
+    if (counterpartyUserId && after.targetUserId !== counterpartyUserId) {
+      await reqRef.update({ targetUserId: counterpartyUserId }).catch(() => {});
+    }
 
     const tripDoc: Record<string, any> = {
       customerId: initiatorId,
-      senderUid: isReceive && after.targetUserId ? String(after.targetUserId) : initiatorId,
-      ...(after.targetUserId && !isReceive ? { recipientUid: String(after.targetUserId) } : {}),
+      senderUid: isReceive && counterpartyUserId ? counterpartyUserId : initiatorId,
+      ...(counterpartyUserId && !isReceive ? { recipientUid: counterpartyUserId } : {}),
+      ...(counterpartyUserId ? { counterpartyUserId } : {}),
+      ...(safeCounterpartyPhone ? { counterpartyPhone: safeCounterpartyPhone } : {}),
       participantUids,
+      pickupContact,
+      dropoffContact,
+      phoneMasked: hidePhone,
       customerName: String(after.initiatorName ?? "Customer"),
-      customerPhone: String(after.initiatorPhone ?? ""),
+      ...(customerPhotoUrl ? { customerPhotoUrl } : {}),
+      customerPhone: safeCustomerPhone,
       pickupAddress,
       dropoffAddress,
       pickupLat: Number(pickupCoords.lat),
@@ -542,18 +627,20 @@ export const onPinRequestAccepted = onDocumentUpdated(
         lat: Number(pickupCoords.lat),
         lng: Number(pickupCoords.lng),
         address: pickupAddress,
-        name: pickupName,
-        phone: pickupPhone,
+        name: pickupContact.name,
+        phone: safePickupPhone,
       },
       dropoff: {
         lat: Number(dropoffCoords.lat),
         lng: Number(dropoffCoords.lng),
         address: dropoffAddress,
-        name: dropoffName,
-        phone: dropoffPhone,
+        name: dropoffContact.name,
+        phone: safeDropoffPhone,
       },
-      pickupPhone,
-      dropoffPhone,
+      pickupName: pickupContact.name,
+      dropoffName: dropoffContact.name,
+      pickupPhone: safePickupPhone,
+      dropoffPhone: safeDropoffPhone,
       serviceType,
       status: "SEARCHING_DRIVER",
       broadcastReady: true,
@@ -629,9 +716,9 @@ export const onPinRequestAccepted = onDocumentUpdated(
       { type: "pin_request_broadcasted", tripId: tripRef.id, requestId }
     );
 
-    if (after.targetUserId && String(after.targetUserId) !== initiatorId) {
+    if (counterpartyUserId && counterpartyUserId !== initiatorId) {
       await sendUserFcmPush(
-        String(after.targetUserId),
+        counterpartyUserId,
         "Location Shared — Driver Search Started",
         `We're matching a nearby driver now. Expected fare: ${fareSummary} (Cash).`,
         { type: "pin_request_broadcasted", tripId: tripRef.id, requestId }

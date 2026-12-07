@@ -253,6 +253,7 @@ class FirestoreTripRepository implements TripRepository {
               continue;
             }
             if (trip.customerId == userId ||
+                trip.counterpartyUserId == userId ||
                 trip.participantUids.contains(userId)) {
               byId[trip.tripId] = trip;
             }
@@ -325,6 +326,7 @@ class FirestoreTripRepository implements TripRepository {
             // 1. Strict role isolation: customer-booked trips and linked
             // customer-side deliveries MUST NEVER leak into Driver Trips History.
             if (trip.customerId == userId ||
+                trip.counterpartyUserId == userId ||
                 trip.participantUids.contains(userId)) {
               continue;
             }
