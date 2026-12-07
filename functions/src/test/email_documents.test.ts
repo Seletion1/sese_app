@@ -4,13 +4,19 @@ import {
   generateTripReceiptPdf,
   generateDriverWeeklyPdf,
   generateCustomerWeeklyPdf,
+  resolvePositiveFare,
+  formatServiceType,
+  formatVehicleCategory,
+  formatPaymentMethod,
+  formatDistanceAndDuration,
 } from "../pdfDocuments";
 import {
   renderTripReceiptHtml,
   renderDriverWeeklyHtml,
   renderCustomerWeeklyHtml,
+  getSeseInlineLogoAttachment,
   SESE_WATERMARK_URL,
-  SESE_EMBLEM_URL,
+  SESE_LOGO_CID,
 } from "../emailHtmlDocuments";
 import {
   getCompletedWeekWindowUtc,
@@ -70,10 +76,62 @@ describe("Automated Branded 1-Page PDF Suite & Multi-Timezone Weekly Math", () =
     // Driver privacy: First Name + Driver ID present; last name & private info absent
     assert.ok(pdfText.includes("John (ID: SD0042)"), "Must show driver first name + ID");
     assert.ok(!pdfText.includes("SecretLastName"), "Must NEVER expose driver last name");
-    // Corporate privacy: NO street address & NO corporate phone number
+    // Corporate privacy & clean header/footer: NO street address, NO phone, NO RC Number, NO CAMA, NO internal policy box
     assert.ok(!pdfText.includes("Isiaka Jimoh"), "Must NEVER include office street address");
     assert.ok(!pdfText.includes("Tel:"), "Must NEVER include corporate phone number");
-    assert.ok(pdfText.includes("RC Number: 9991126"), "Must include RC number");
+    assert.ok(!pdfText.includes("9991126"), "Must NEVER include RC number");
+    assert.ok(!pdfText.includes("CAMA"), "Must NEVER include CAMA legal text");
+    assert.ok(!pdfText.includes("privacy policy"), "Must NEVER include internal privacy policy box");
+    assert.ok(pdfText.includes("SeSe"), "Must include SeSe emblem/watermark wordmark");
+  });
+
+  it("resolves non-zero fares across canonical fields and sanitizes raw enums and missing duration", async () => {
+    assert.equal(resolvePositiveFare({ finalFare: 0, acceptedBidAmount: 4200, fare: 3800 }), 4200);
+    assert.equal(resolvePositiveFare({ finalFare: 0, agreedFare: 0, estimatedFare: 2500 }), 2500);
+    assert.equal(resolvePositiveFare({ amountPaid: 1850 }), 1850);
+    assert.equal(resolvePositiveFare({ finalFare: 0, fare: 0 }), 0);
+
+    assert.equal(formatServiceType("send_item"), "Send Item");
+    assert.equal(formatServiceType("receive_item"), "Receive Item");
+    assert.equal(formatServiceType("book_ride"), "Ride");
+    assert.equal(formatVehicleCategory("motorcycle"), "Motorcycle");
+    assert.equal(formatVehicleCategory("tricycle"), "Tricycle");
+    assert.equal(formatPaymentMethod("cash"), "Cash");
+    assert.equal(formatPaymentMethod("wallet"), "Wallet");
+    assert.equal(formatDistanceAndDuration(19.2, undefined), "19.2 km");
+    assert.equal(formatDistanceAndDuration(19.2, 0), "19.2 km");
+    assert.equal(formatDistanceAndDuration(19.2, 27), "19.2 km • 27 mins");
+
+    const pdf = await generateTripReceiptPdf({
+      tripId: "TRIP00001",
+      tripRef: "SESE-LTSJGXPM",
+      completedAtLabel: "07 Dec 2026, 12:44 am",
+      timezoneLabel: "Africa/Lagos",
+      currencyCode: "NGN",
+      currencySymbol: "₦",
+      customerFirstName: "Micheal",
+      customerLastName: "Bamiduro",
+      customerId: "SC0001",
+      customerPhoneNumber: "+2348161561592",
+      customerEmail: "customer@example.com",
+      driverFirstName: "SeSe",
+      driverId: "SD0002",
+      serviceType: "send_item",
+      vehicleCategory: "motorcycle",
+      pickupAddress: "Ikorodu, Lagos",
+      dropoffAddress: "Ojota, Lagos",
+      distanceKm: 19.2,
+      durationMin: undefined,
+      totalFare: 4500,
+      paymentMethod: "cash",
+    });
+    const pdfText = extractPdfPlainText(pdf.buffer);
+    assert.ok(pdfText.includes("NGN 4,500.00"), "Must render real non-zero fare");
+    assert.ok(pdfText.includes("Send Item (Motorcycle)"), "Must humanize service & vehicle");
+    assert.ok(pdfText.includes("Payment Method: Cash"), "Must humanize payment method");
+    assert.ok(!pdfText.includes("send_item"), "Must NEVER leak raw send_item");
+    assert.ok(!pdfText.includes("19.2 km  •  —"), "Must NEVER render trailing dash");
+    assert.ok(pdfText.includes("19.2 km"), "Must render clean distance only when duration missing");
   });
 
   it("generates a strictly 1-page Driver Weekly Statement PDF with 7-day Monday-Sunday breakdown", async () => {
@@ -251,17 +309,26 @@ describe("Automated Branded 1-Page PDF Suite & Multi-Timezone Weekly Math", () =
       "Your receipt is shown below and attached as a 1-page PDF."
     );
 
+    const logoAtt = getSeseInlineLogoAttachment();
+    assert.ok(logoAtt !== null, "Inline CID logo attachment must be loadable");
+    assert.equal(logoAtt?.contentId, SESE_LOGO_CID);
+
     assert.ok(tripHtml.includes("SESE"), "Must include brand lead");
     assert.ok(tripHtml.includes("TECHNOLOGY LTD"), "Must include company name");
-    assert.ok(tripHtml.includes("RC Number: 9991126"), "Must include RC pill");
+    assert.ok(!tripHtml.includes("9991126"), "Must NEVER include RC number in HTML");
+    assert.ok(!tripHtml.includes("CAMA"), "Must NEVER include CAMA legal line in HTML");
+    assert.ok(!tripHtml.includes("Your receipt is shown below"), "Must NEVER render top intro paragraph");
+    assert.ok(!tripHtml.includes("1-page official A4 PDF copy"), "Must NEVER include bottom PDF explanation");
     assert.ok(tripHtml.includes(SESE_WATERMARK_URL), "Must include centered watermark URL");
-    assert.ok(tripHtml.includes(SESE_EMBLEM_URL), "Must include header emblem URL");
+    assert.ok(tripHtml.includes(`cid:${SESE_LOGO_CID}`), "Must embed header emblem via inline CID");
     assert.ok(tripHtml.includes("VERIFIED COMPLETED TRIP"), "Must include verified badge");
     assert.ok(tripHtml.includes("John (ID: SD0042)"), "Must show driver first name + ID");
     assert.ok(!tripHtml.includes("SecretLastName"), "Must NEVER expose driver last name in HTML");
     assert.ok(!tripHtml.includes("Isiaka Jimoh"), "Must NEVER include corporate street address");
     assert.ok(!tripHtml.includes("Tel:"), "Must NEVER include corporate phone number");
-    assert.ok(tripHtml.includes("1-page official A4 PDF copy"), "Must note attached PDF copy");
+    // Ensure document renders strictly ONCE
+    const titleMatches = tripHtml.match(/OFFICIAL TRIP RECEIPT &amp; VERIFICATION CERTIFICATE/g) ?? [];
+    assert.equal(titleMatches.length, 1, "HTML receipt MUST render strictly once");
 
     const driverHtml = renderDriverWeeklyHtml({
       statementRef: "SESE-DRV-2026-12-01-SD0042",

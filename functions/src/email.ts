@@ -149,6 +149,8 @@ export async function getResendApiKey(): Promise<string> {
 export interface SendEmailAttachment {
   filename: string;
   content: Buffer | string;
+  contentType?: string;
+  contentId?: string;
 }
 
 export interface SendEmailOptions {
@@ -185,15 +187,23 @@ export async function sendEmailViaResend(options: SendEmailOptions) {
     ...(options.replyTo?.trim() ? { replyTo: options.replyTo.trim() } : {}),
     ...(options.attachments && options.attachments.length > 0
       ? {
-          attachments: options.attachments.map((att) => ({
-            filename: att.filename,
-            content: Buffer.isBuffer(att.content)
-              ? att.content.toString("base64")
-              : att.content,
-            ...(att.filename.toLowerCase().endsWith(".pdf")
-              ? { contentType: "application/pdf" }
-              : {}),
-          })),
+          attachments: options.attachments.map((att) => {
+            const inferredType =
+              att.contentType ??
+              (att.filename.toLowerCase().endsWith(".pdf")
+                ? "application/pdf"
+                : att.filename.toLowerCase().endsWith(".png")
+                  ? "image/png"
+                  : undefined);
+            return {
+              filename: att.filename,
+              content: Buffer.isBuffer(att.content)
+                ? att.content.toString("base64")
+                : att.content,
+              ...(inferredType ? { contentType: inferredType } : {}),
+              ...(att.contentId ? { inlineContentId: att.contentId } : {}),
+            };
+          }),
         }
       : {}),
   };

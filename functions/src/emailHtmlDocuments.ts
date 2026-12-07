@@ -1,29 +1,66 @@
+import * as fs from "fs";
+import * as path from "path";
+import { SendEmailAttachment } from "./email";
 import {
   CustomerWeeklyPdfData,
   DEFAULT_EMAIL_DOCUMENT_CONFIG,
   DriverWeeklyPdfData,
   EmailDocumentTemplateConfig,
   TripReceiptPdfData,
+  formatDistanceAndDuration,
   formatEmailMoney,
+  formatPaymentMethod,
+  formatServiceType,
+  formatVehicleCategory,
 } from "./pdfDocuments";
 
 /**
- * Email-safe responsive HTML document renderers matching the 1-page A4 PDF
+ * Email-safe responsive HTML document renderers unified with the 1-page A4 PDF
  * suite (`pdfDocuments.ts`) for SESE TECHNOLOGY LTD.
  *
  * Design guarantees:
  * - Table-based layout (`max-width: 640px`) with inline CSS for Gmail, Apple Mail, and Outlook
- * - Unified corporate cream-gold header (#FFFBEB), RC Number pill, gold divider rule
+ * - Clean minimal cream-gold header (#FFFBEB) with inline CID circular SeSe emblem (`cid:sese_logo`)
+ * - NO RC Number, NO CAMA legal text, NO top intro paragraph, NO bottom PDF explanation
  * - Strict Privacy: NEVER includes any physical street address or corporate phone number
- * - Centered circular SeSe logo watermark (~13% opacity pre-composited PNG over HTTPS + VML fallback)
+ * - Centered circular SeSe emblem + wordmark watermark (10%–12% opacity) behind body content
  * - Customer Trip Receipt displays ONLY Driver First Name + Driver ID (never last name/phone/email/NIN)
- * - Paired with the attached 1-page A4 PDF so recipients can read inline immediately OR download/print
+ * - Strictly renders ONCE per email payload
  */
 
 export const SESE_WATERMARK_URL =
   "https://sesetech.com/assets/sese-watermark.png";
 export const SESE_EMBLEM_URL =
   "https://sesetech.com/assets/sese-emblem.png";
+export const SESE_LOGO_CID = "sese_logo";
+
+let cachedLogoBuffer: Buffer | null = null;
+
+/**
+ * Loads the official circular gold SeSe emblem PNG as an inline CID Resend
+ * attachment (`cid:sese_logo`) so every email client renders the header logo crisply.
+ */
+export function getSeseInlineLogoAttachment(): SendEmailAttachment | null {
+  if (!cachedLogoBuffer) {
+    const candidates = [
+      path.resolve(__dirname, "../assets/sese-emblem.png"),
+      path.resolve(__dirname, "../../public/assets/sese-emblem.png"),
+    ];
+    for (const filePath of candidates) {
+      if (fs.existsSync(filePath)) {
+        cachedLogoBuffer = fs.readFileSync(filePath);
+        break;
+      }
+    }
+  }
+  if (!cachedLogoBuffer) return null;
+  return {
+    filename: "sese-emblem.png",
+    content: cachedLogoBuffer,
+    contentType: "image/png",
+    contentId: SESE_LOGO_CID,
+  };
+}
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? "")
@@ -58,40 +95,25 @@ function splitCompanyBrand(companyName: string): {
 
 function renderCorporateHeaderHtml(tpl: EmailDocumentTemplateConfig): string {
   const { lead, rest } = splitCompanyBrand(tpl.companyName);
-  const rcText = escapeHtml(tpl.rcNumber || "RC Number: 9991126");
   const senderEmail = escapeHtml(tpl.senderEmail || "noreply@sesetech.com");
   const replyToEmail = escapeHtml(tpl.replyToEmail || "support@sesetech.com");
   const website = escapeHtml(tpl.website || "www.sesetech.com");
 
   return `
   <tr>
-    <td style="background-color:#FFFBEB;padding:18px 22px 14px 22px;border-bottom:3px solid #D4A017;">
+    <td style="background-color:#FFFBEB;padding:16px 22px 14px 22px;border-bottom:3px solid #D4A017;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
         <tr>
-          <td width="60" valign="middle" style="padding-right:12px;">
-            <table role="presentation" width="52" height="52" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border-radius:50%;border:2px solid #D4A017;background-color:#FFFDF5;">
-              <tr>
-                <td align="center" valign="middle" style="text-align:center;vertical-align:middle;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:800;color:#C2850A;line-height:1;">
-                  <img src="${SESE_EMBLEM_URL}" width="48" height="48" alt="SeSe" style="display:block;border:0;outline:none;text-decoration:none;border-radius:50%;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:800;color:#C2850A;line-height:48px;text-align:center;" />
-                </td>
-              </tr>
-            </table>
+          <td width="56" valign="middle" style="width:56px;padding-right:12px;">
+            <img src="cid:${SESE_LOGO_CID}" width="46" height="46" alt="SeSe" style="display:block;width:46px;height:46px;border:0;outline:none;text-decoration:none;border-radius:50%;" />
           </td>
           <td valign="middle" style="font-family:Arial,Helvetica,sans-serif;">
-            <div style="font-size:18px;font-weight:800;letter-spacing:0.3px;line-height:1.2;color:#111827;">
+            <div style="font-size:17px;font-weight:800;letter-spacing:0.3px;line-height:1.2;color:#111827;white-space:nowrap;">
               <span style="color:#D4A017;">${escapeHtml(lead)}</span>${escapeHtml(rest)}
-            </div>
-            <div style="font-size:11px;font-weight:700;color:#374151;margin-top:3px;line-height:1.3;">
-              Incorporated under the Companies and Allied Matters Act (CAMA), 2020
             </div>
             <div style="font-size:10.5px;color:#4B5563;margin-top:4px;line-height:1.4;">
               Email: ${senderEmail} &nbsp;|&nbsp; Support: ${replyToEmail} &nbsp;|&nbsp; Web: ${website}
             </div>
-          </td>
-          <td align="right" valign="top" style="padding-left:8px;white-space:nowrap;">
-            <span style="display:inline-block;background-color:#FEF3C7;border:1px solid #F3D37A;border-radius:999px;padding:5px 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;color:#C2850A;white-space:nowrap;">
-              ${rcText}
-            </span>
           </td>
         </tr>
       </table>
@@ -104,20 +126,14 @@ function renderCorporateFooterHtml(
   footerNote: string
 ): string {
   const company = escapeHtml(tpl.companyName || "SESE TECHNOLOGY LTD");
-  const rcShort = escapeHtml(
-    (tpl.rcNumber || "RC Number: 9991126").replace(/^RC\s*Number:\s*/i, "RC: ")
-  );
   const tagline = escapeHtml(tpl.tagline || "Connect. Simply. Seamlessly.");
   const website = escapeHtml(tpl.website || "www.sesetech.com");
 
   return `
   <tr>
     <td style="padding:14px 22px 12px 22px;background-color:#FFFFFF;border-top:1px solid #E5E7EB;">
-      <p style="margin:0 0 8px 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.5;color:#4B5563;text-align:center;">
+      <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.5;color:#4B5563;text-align:center;">
         ${escapeHtml(footerNote)}
-      </p>
-      <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;line-height:1.4;color:#6B7280;text-align:center;">
-        A 1-page official A4 PDF copy of this statement is also attached for downloading, printing, or forwarding.
       </p>
     </td>
   </tr>
@@ -126,7 +142,7 @@ function renderCorporateFooterHtml(
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
         <tr>
           <td align="left" style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#C2850A;">
-            ${company} &bull; ${rcShort} &bull; Official Automated Statement
+            ${company} &bull; Official Automated Statement
           </td>
           <td align="right" style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#4B5563;">
             ${tagline} &bull; ${website}
@@ -140,22 +156,10 @@ function renderCorporateFooterHtml(
 function wrapDocumentShell(params: {
   tpl: EmailDocumentTemplateConfig;
   preheader: string;
-  introText?: string;
   bodyInnerHtml: string;
   footerNote: string;
 }): string {
-  const { tpl, preheader, introText, bodyInnerHtml, footerNote } = params;
-  const introBlock =
-    introText && introText.trim().length > 0
-      ? `
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;margin:0 auto 12px auto;">
-        <tr>
-          <td style="font-family:Arial,Helvetica,sans-serif;font-size:13.5px;line-height:1.55;color:#374151;padding:0 4px;">
-            ${escapeHtml(introText.trim())}
-          </td>
-        </tr>
-      </table>`
-      : "";
+  const { tpl, preheader, bodyInnerHtml, footerNote } = params;
 
   return `<!DOCTYPE html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -171,7 +175,6 @@ function wrapDocumentShell(params: {
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3F4F6;padding:18px 10px;">
     <tr>
       <td align="center">
-        ${introBlock}
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;width:100%;background-color:#FFFFFF;border:1px solid #F3D37A;border-radius:12px;overflow:hidden;border-collapse:separate;">
           ${renderCorporateHeaderHtml(tpl)}
           <tr>
@@ -236,7 +239,7 @@ function renderKeyValueRows(rows: Array<[string, string]>): string {
 export function renderTripReceiptHtml(
   data: TripReceiptPdfData,
   configOverride?: Partial<EmailDocumentTemplateConfig>,
-  introText?: string
+  _introText?: string
 ): string {
   const tpl = mergeConfig(configOverride);
 
@@ -253,6 +256,10 @@ export function renderTripReceiptHtml(
   const safeDriverFirstName =
     (data.driverFirstName || "Driver").trim().split(/\s+/)[0] || "Driver";
   const driverAttribution = `${safeDriverFirstName} (ID: ${data.driverId || "N/A"})`;
+
+  const serviceLabel = formatServiceType(data.serviceType);
+  const vehicleLabel = formatVehicleCategory(data.vehicleCategory);
+  const paymentLabel = formatPaymentMethod(data.paymentMethod);
 
   const totalFareFormatted = formatEmailMoney(
     data.totalFare,
@@ -282,30 +289,27 @@ export function renderTripReceiptHtml(
     "Completion Time",
     `${data.completedAtLabel} (${data.timezoneLabel})`,
   ]);
-  if (typeof data.distanceKm === "number" || typeof data.durationMin === "number") {
-    const parts: string[] = [];
-    if (typeof data.distanceKm === "number") {
-      parts.push(`${data.distanceKm.toFixed(1)} km`);
-    }
-    if (typeof data.durationMin === "number") {
-      parts.push(`${Math.round(data.durationMin)} mins`);
-    }
-    routeRows.push(["Distance & Duration", parts.join(" • ")]);
+  const distDurLabel = formatDistanceAndDuration(
+    data.distanceKm,
+    data.durationMin
+  );
+  if (distDurLabel !== "—") {
+    routeRows.push(["Distance & Duration", distDurLabel]);
   }
 
   const bodyInnerHtml = `
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin-bottom:10px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin-bottom:10px;border-bottom:1px solid #E5E7EB;padding-bottom:8px;">
       <tr>
-        <td align="left" style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#374151;">
+        <td align="left" style="padding-bottom:8px;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;font-weight:700;color:#374151;">
           REF: ${escapeHtml(data.tripRef)}
         </td>
-        <td align="right" style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#4B5563;">
+        <td align="right" style="padding-bottom:8px;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#4B5563;">
           Completed: ${escapeHtml(data.completedAtLabel)} (${escapeHtml(data.timezoneLabel)})
         </td>
       </tr>
     </table>
 
-    <div style="text-align:center;margin:6px 0 14px 0;">
+    <div style="text-align:center;margin:8px 0 14px 0;">
       <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:800;color:#111827;letter-spacing:0.2px;">
         ${escapeHtml(tpl.tripReceiptTitle)}
       </div>
@@ -316,6 +320,21 @@ export function renderTripReceiptHtml(
       </div>
     </div>
 
+    ${renderSectionHeading("Trip & Fare Summary")}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background-color:rgba(254,252,232,0.82);border:1px solid #F3D37A;border-left:4px solid #F59E0B;border-radius:6px;">
+      <tr>
+        <td valign="middle" style="padding:12px 14px;font-family:Arial,Helvetica,sans-serif;">
+          <div style="font-size:9.5px;font-weight:700;color:#C2850A;text-transform:uppercase;letter-spacing:0.4px;">Total Fare Paid</div>
+          <div style="font-size:20px;font-weight:800;color:#111827;margin-top:3px;">${escapeHtml(totalFareFormatted)}</div>
+          ${crossBorderSubtitle ? `<div style="font-size:10px;font-weight:700;color:#78350F;margin-top:2px;">(${escapeHtml(crossBorderSubtitle)})</div>` : ""}
+        </td>
+        <td align="right" valign="middle" style="padding:12px 14px;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.5;color:#4B5563;">
+          <div>Payment Method: <strong style="color:#111827;">${escapeHtml(paymentLabel)}</strong></div>
+          <div>Service: <strong style="color:#111827;">${escapeHtml(serviceLabel)} (${escapeHtml(vehicleLabel)})</strong></div>
+        </td>
+      </tr>
+    </table>
+
     ${renderSectionHeading("Customer Details")}
     ${renderKeyValueRows([
       ["Customer Full Name", customerFullName || "SeSe Customer"],
@@ -324,32 +343,11 @@ export function renderTripReceiptHtml(
       ["Email Address", data.customerEmail || "—"],
     ])}
 
-    ${renderSectionHeading("Trip & Fare Summary")}
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px;">
-      <tr>
-        <td width="32%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:10px 10px;">
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9.5px;font-weight:700;color:#4B5563;text-transform:uppercase;">Service Type</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:800;color:#111827;margin-top:4px;">${escapeHtml(data.serviceType || "Ride")}</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#4B5563;margin-top:2px;">${escapeHtml(data.vehicleCategory || "Standard")}</div>
-        </td>
-        <td width="32%" valign="top" style="background-color:rgba(255,251,235,0.82);border:1px solid #E5E7EB;border-radius:8px;padding:10px 10px;">
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9.5px;font-weight:700;color:#4B5563;text-transform:uppercase;">Payment Method</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:800;color:#111827;margin-top:4px;">${escapeHtml(data.paymentMethod || "Wallet / Cash")}</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;color:#065F46;font-weight:700;margin-top:2px;">Paid &amp; Verified</div>
-        </td>
-        <td width="36%" valign="top" style="background-color:rgba(254,243,199,0.9);border:1.5px solid #D4A017;border-radius:8px;padding:10px 10px;">
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:9.5px;font-weight:700;color:#92400E;text-transform:uppercase;">Total Fare Paid</div>
-          <div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:800;color:#C2850A;margin-top:4px;">${escapeHtml(totalFareFormatted)}</div>
-          ${crossBorderSubtitle ? `<div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;font-weight:700;color:#78350F;margin-top:3px;">(${escapeHtml(crossBorderSubtitle)})</div>` : ""}
-        </td>
-      </tr>
-    </table>
-
     ${renderSectionHeading("Route & Timestamps")}
     ${renderKeyValueRows(routeRows)}
 
     ${renderSectionHeading("Driver Attribution")}
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background-color:rgba(255,251,235,0.82);border:1px solid #F3D37A;border-radius:8px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background-color:rgba(255,251,235,0.75);border:1px solid #F3D37A;border-radius:8px;">
       <tr>
         <td style="padding:10px 12px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111827;">
           <strong>Completed by Driver:</strong> ${escapeHtml(driverAttribution)}
@@ -361,7 +359,6 @@ export function renderTripReceiptHtml(
   return wrapDocumentShell({
     tpl,
     preheader: `Official SeSe Trip Receipt (${data.tripRef}) — Total Paid: ${totalFareFormatted}`,
-    introText,
     bodyInnerHtml,
     footerNote: tpl.tripReceiptFooterNote,
   });
@@ -373,7 +370,7 @@ export function renderTripReceiptHtml(
 export function renderDriverWeeklyHtml(
   data: DriverWeeklyPdfData,
   configOverride?: Partial<EmailDocumentTemplateConfig>,
-  introText?: string
+  _introText?: string
 ): string {
   const tpl = mergeConfig(configOverride);
   const fmt = (n: number) =>
@@ -419,7 +416,7 @@ export function renderDriverWeeklyHtml(
     ${renderKeyValueRows([
       ["Driver Full Name", data.driverFullName || "SeSe Driver"],
       ["Driver ID", data.driverId || "N/A"],
-      ["Vehicle / Plate", `${data.vehicleType || "Vehicle"} (${data.plateNumber || "—"})`],
+      ["Vehicle / Plate", `${formatVehicleCategory(data.vehicleType)} (${data.plateNumber || "—"})`],
       ["Current Rating & Status", ratingLabel],
     ])}
 
@@ -485,7 +482,6 @@ export function renderDriverWeeklyHtml(
   return wrapDocumentShell({
     tpl,
     preheader: `Weekly SeSe Driver Statement (${data.weekRangeLabel}) — Net Take-Home: ${fmt(data.netEarnings)}`,
-    introText,
     bodyInnerHtml,
     footerNote: tpl.driverWeeklyFooterNote,
   });
@@ -497,7 +493,7 @@ export function renderDriverWeeklyHtml(
 export function renderCustomerWeeklyHtml(
   data: CustomerWeeklyPdfData,
   configOverride?: Partial<EmailDocumentTemplateConfig>,
-  introText?: string
+  _introText?: string
 ): string {
   const tpl = mergeConfig(configOverride);
   const fmt = (n: number) =>
@@ -589,7 +585,6 @@ export function renderCustomerWeeklyHtml(
   return wrapDocumentShell({
     tpl,
     preheader: `Weekly SeSe Ride Summary (${data.weekRangeLabel}) — ${data.completedTrips} Completed Trips • ${fmt(data.totalSpent)}`,
-    introText,
     bodyInnerHtml,
     footerNote: tpl.customerWeeklyFooterNote,
   });

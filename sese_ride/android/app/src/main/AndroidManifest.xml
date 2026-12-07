@@ -67,6 +67,7 @@
         android:label="sese_ride"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true">
         <!-- Default notification channel for FCM background notifications -->

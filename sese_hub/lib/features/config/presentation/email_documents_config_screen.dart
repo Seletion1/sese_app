@@ -31,7 +31,6 @@ class _EmailDocumentsConfigScreenState
   final _senderEmailCtrl = TextEditingController(text: 'noreply@sesetech.com');
   final _replyToCtrl = TextEditingController(text: 'support@sesetech.com');
   final _companyNameCtrl = TextEditingController(text: 'SESE TECHNOLOGY LTD');
-  final _rcNumberCtrl = TextEditingController(text: 'RC Number: 9991126');
   final _websiteCtrl = TextEditingController(text: 'www.sesetech.com');
   final _taglineCtrl =
       TextEditingController(text: 'Connect. Simply. Seamlessly.');
@@ -43,9 +42,6 @@ class _EmailDocumentsConfigScreenState
   final _tripBadgeCtrl = TextEditingController(text: 'VERIFIED COMPLETED TRIP');
   final _tripSubjectCtrl = TextEditingController(
       text: 'Your SeSe Ride Trip Receipt — {{tripRef}} (Verified Completed)');
-  final _tripBodyCtrl = TextEditingController(
-      text:
-          'Thank you for riding with SeSe Ride. Your official completed trip receipt and verification certificate is displayed below, and a downloadable 1-page PDF copy is also attached for your records.');
   final _tripFooterCtrl = TextEditingController(
       text:
           'This receipt certifies that the trip above was completed on the SeSe Ride platform. For billing inquiries, reply to support@sesetech.com.');
@@ -57,9 +53,6 @@ class _EmailDocumentsConfigScreenState
   final _driverSubjectCtrl = TextEditingController(
       text:
           'Your Weekly SeSe Driver Statement ({{weekRange}}) — Net Earned: {{netEarnings}}');
-  final _driverBodyCtrl = TextEditingController(
-      text:
-          'Here is your weekly SeSe Ride driver earnings, platform commission, and performance statement for {{weekRange}}. Your full statement is displayed below, with a 1-page PDF copy attached.');
   final _driverFooterCtrl = TextEditingController(
       text:
           'Figures reflect completed trips in your local Monday–Sunday cycle. Commission rates follow active SeSe Hub regional settings.');
@@ -71,9 +64,6 @@ class _EmailDocumentsConfigScreenState
   final _customerSubjectCtrl = TextEditingController(
       text:
           'Your Weekly SeSe Ride Summary ({{weekRange}}) — {{completedTrips}} Completed Trips');
-  final _customerBodyCtrl = TextEditingController(
-      text:
-          'Here is your weekly SeSe Ride trip and spend summary for {{weekRange}}. Your full statement is shown below, and a 1-page branded PDF copy is attached.');
   final _customerFooterCtrl = TextEditingController(
       text:
           'Summary covers your completed and cancelled trips during your local Monday–Sunday cycle. Reply to support@sesetech.com for assistance.');
@@ -100,21 +90,17 @@ class _EmailDocumentsConfigScreenState
       _senderEmailCtrl,
       _replyToCtrl,
       _companyNameCtrl,
-      _rcNumberCtrl,
       _websiteCtrl,
       _taglineCtrl,
       _tripTitleCtrl,
       _tripBadgeCtrl,
       _tripSubjectCtrl,
-      _tripBodyCtrl,
       _tripFooterCtrl,
       _driverTitleCtrl,
       _driverSubjectCtrl,
-      _driverBodyCtrl,
       _driverFooterCtrl,
       _customerTitleCtrl,
       _customerSubjectCtrl,
-      _customerBodyCtrl,
       _customerFooterCtrl,
       _testRecipientCtrl,
     ]) {
@@ -147,7 +133,6 @@ class _EmailDocumentsConfigScreenState
         _senderEmailCtrl.text = s('senderEmail', _senderEmailCtrl.text);
         _replyToCtrl.text = s('replyToEmail', _replyToCtrl.text);
         _companyNameCtrl.text = s('companyName', _companyNameCtrl.text);
-        _rcNumberCtrl.text = s('rcNumber', _rcNumberCtrl.text);
         _websiteCtrl.text = s('website', _websiteCtrl.text);
         _taglineCtrl.text = s('tagline', _taglineCtrl.text);
 
@@ -155,15 +140,12 @@ class _EmailDocumentsConfigScreenState
         _tripTitleCtrl.text = s('tripReceiptTitle', _tripTitleCtrl.text);
         _tripBadgeCtrl.text = s('tripReceiptBadge', _tripBadgeCtrl.text);
         _tripSubjectCtrl.text = s('tripReceiptSubject', _tripSubjectCtrl.text);
-        _tripBodyCtrl.text = s('tripReceiptEmailBody', _tripBodyCtrl.text);
         _tripFooterCtrl.text = s('tripReceiptFooterNote', _tripFooterCtrl.text);
 
         _driverWeeklyEnabled = data['driverWeeklyEnabled'] != false;
         _driverTitleCtrl.text = s('driverWeeklyTitle', _driverTitleCtrl.text);
         _driverSubjectCtrl.text =
             s('driverWeeklySubject', _driverSubjectCtrl.text);
-        _driverBodyCtrl.text =
-            s('driverWeeklyEmailBody', _driverBodyCtrl.text);
         _driverFooterCtrl.text =
             s('driverWeeklyFooterNote', _driverFooterCtrl.text);
 
@@ -172,8 +154,6 @@ class _EmailDocumentsConfigScreenState
             s('customerWeeklyTitle', _customerTitleCtrl.text);
         _customerSubjectCtrl.text =
             s('customerWeeklySubject', _customerSubjectCtrl.text);
-        _customerBodyCtrl.text =
-            s('customerWeeklyEmailBody', _customerBodyCtrl.text);
         _customerFooterCtrl.text =
             s('customerWeeklyFooterNote', _customerFooterCtrl.text);
       }
@@ -241,24 +221,24 @@ class _EmailDocumentsConfigScreenState
         'senderEmail': _senderEmailCtrl.text.trim(),
         'replyToEmail': _replyToCtrl.text.trim(),
         'companyName': _companyNameCtrl.text.trim(),
-        'rcNumber': _rcNumberCtrl.text.trim(),
+        'rcNumber': '',
         'website': _websiteCtrl.text.trim(),
         'tagline': _taglineCtrl.text.trim(),
         'tripReceiptEnabled': _tripReceiptEnabled,
         'tripReceiptTitle': _tripTitleCtrl.text.trim(),
         'tripReceiptBadge': _tripBadgeCtrl.text.trim(),
         'tripReceiptSubject': _tripSubjectCtrl.text.trim(),
-        'tripReceiptEmailBody': _tripBodyCtrl.text.trim(),
+        'tripReceiptEmailBody': '',
         'tripReceiptFooterNote': _tripFooterCtrl.text.trim(),
         'driverWeeklyEnabled': _driverWeeklyEnabled,
         'driverWeeklyTitle': _driverTitleCtrl.text.trim(),
         'driverWeeklySubject': _driverSubjectCtrl.text.trim(),
-        'driverWeeklyEmailBody': _driverBodyCtrl.text.trim(),
+        'driverWeeklyEmailBody': '',
         'driverWeeklyFooterNote': _driverFooterCtrl.text.trim(),
         'customerWeeklyEnabled': _customerWeeklyEnabled,
         'customerWeeklyTitle': _customerTitleCtrl.text.trim(),
         'customerWeeklySubject': _customerSubjectCtrl.text.trim(),
-        'customerWeeklyEmailBody': _customerBodyCtrl.text.trim(),
+        'customerWeeklyEmailBody': '',
         'customerWeeklyFooterNote': _customerFooterCtrl.text.trim(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -463,13 +443,12 @@ class _EmailDocumentsConfigScreenState
                   context,
                   title: 'Global Sender & Corporate Branding',
                   subtitle:
-                      'No street address or phone number is ever printed on PDFs.',
+                      'Clean header: SeSe emblem, company name, email & website only.',
                   children: [
                     _field('Sender Name', _senderNameCtrl),
                     _field('Sender Email (From)', _senderEmailCtrl),
                     _field('Reply-To Support Email', _replyToCtrl),
                     _field('Company Legal Name', _companyNameCtrl),
-                    _field('RC Number Badge', _rcNumberCtrl),
                     _field('Website', _websiteCtrl),
                     _field('Footer Tagline', _taglineCtrl),
                   ],
@@ -487,11 +466,10 @@ class _EmailDocumentsConfigScreenState
                     onChanged: (v) => setState(() => _tripReceiptEnabled = v),
                   ),
                   children: [
-                    _field('PDF Document Title', _tripTitleCtrl),
+                    _field('Document Title', _tripTitleCtrl),
                     _field('Verification Badge', _tripBadgeCtrl),
                     _field('Email Subject', _tripSubjectCtrl),
-                    _field('Email Intro Body', _tripBodyCtrl, maxLines: 3),
-                    _field('PDF Footer Note', _tripFooterCtrl, maxLines: 2),
+                    _field('Footer Note', _tripFooterCtrl, maxLines: 2),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -507,10 +485,9 @@ class _EmailDocumentsConfigScreenState
                     onChanged: (v) => setState(() => _driverWeeklyEnabled = v),
                   ),
                   children: [
-                    _field('PDF Document Title', _driverTitleCtrl),
+                    _field('Document Title', _driverTitleCtrl),
                     _field('Email Subject', _driverSubjectCtrl),
-                    _field('Email Intro Body', _driverBodyCtrl, maxLines: 3),
-                    _field('PDF Footer Note', _driverFooterCtrl, maxLines: 2),
+                    _field('Footer Note', _driverFooterCtrl, maxLines: 2),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -527,10 +504,9 @@ class _EmailDocumentsConfigScreenState
                         setState(() => _customerWeeklyEnabled = v),
                   ),
                   children: [
-                    _field('PDF Document Title', _customerTitleCtrl),
+                    _field('Document Title', _customerTitleCtrl),
                     _field('Email Subject', _customerSubjectCtrl),
-                    _field('Email Intro Body', _customerBodyCtrl, maxLines: 3),
-                    _field('PDF Footer Note', _customerFooterCtrl, maxLines: 2),
+                    _field('Footer Note', _customerFooterCtrl, maxLines: 2),
                   ],
                 ),
                 const SizedBox(height: 20),
@@ -573,77 +549,53 @@ class _EmailDocumentsConfigScreenState
           Container(
             color: const Color(0xFFFFFBEB),
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: AppColors.seseGold, width: 2.5),
-                        color: Colors.white,
-                      ),
-                      alignment: Alignment.center,
-                      child: const Text(
-                        'SeSe',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFFC2850A),
-                        ),
-                      ),
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.seseGold, width: 2.5),
+                    color: Colors.white,
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'SeSe',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFFC2850A),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _companyNameCtrl.text.trim(),
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF111827),
-                            ),
-                          ),
-                          const Text(
-                            'Incorporated under the Companies and Allied Matters Act (CAMA), 2020',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              color: Color(0xFF374151),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF3C7),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFF3D37A)),
-                      ),
-                      child: Text(
-                        _rcNumberCtrl.text.trim(),
-                        style: const TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFFC2850A),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Email: ${_senderEmailCtrl.text.trim()}  |  Support: ${_replyToCtrl.text.trim()}  |  Web: ${_websiteCtrl.text.trim()}',
-                  style: const TextStyle(fontSize: 9.5, color: Color(0xFF4B5563)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _companyNameCtrl.text.trim(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF111827),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Email: ${_senderEmailCtrl.text.trim()}  |  Support: ${_replyToCtrl.text.trim()}  |  Web: ${_websiteCtrl.text.trim()}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          color: Color(0xFF4B5563),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -654,7 +606,7 @@ class _EmailDocumentsConfigScreenState
             children: [
               IgnorePointer(
                 child: Opacity(
-                  opacity: 0.13,
+                  opacity: 0.11,
                   child: Container(
                     width: 112,
                     height: 112,
@@ -712,39 +664,68 @@ class _EmailDocumentsConfigScreenState
                       ),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _miniPreviewKpi(
-                            'SERVICE',
-                            'Ride • Comfort',
-                            highlighted: false,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEFCE8).withValues(alpha: 0.8),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFF3D37A)),
+                      ),
+                      child: const Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'TOTAL FARE PAID',
+                                style: TextStyle(
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFC2850A),
+                                ),
+                              ),
+                              Text(
+                                '₦6,500.00',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF111827),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _miniPreviewKpi(
-                            'PAYMENT',
-                            'Wallet • Paid',
-                            highlighted: false,
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                'Payment Method: Wallet',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: Color(0xFF4B5563),
+                                ),
+                              ),
+                              Text(
+                                'Service: Ride (Comfort Car)',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: Color(0xFF4B5563),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _miniPreviewKpi(
-                            'TOTAL PAID',
-                            '₦6,500.00',
-                            highlighted: true,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      '${_taglineCtrl.text.trim()} • Inline Email HTML + Attached 1-Page A4 PDF (13% Watermark)',
+                      '${_companyNameCtrl.text.trim()} • Official Automated Statement  |  ${_taglineCtrl.text.trim()} • ${_websiteCtrl.text.trim()}',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 9.5,
+                        fontSize: 9,
                         color: Color(0xFF6B7280),
                       ),
                     ),
@@ -752,55 +733,6 @@ class _EmailDocumentsConfigScreenState
                 ),
               ),
             ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _miniPreviewKpi(
-    String label,
-    String value, {
-    required bool highlighted,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: highlighted
-            ? const Color(0xFFFEF3C7).withValues(alpha: 0.9)
-            : const Color(0xFFFFFBEB).withValues(alpha: 0.8),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: highlighted
-              ? const Color(0xFFD4A017)
-              : const Color(0xFFE5E7EB),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 8,
-              fontWeight: FontWeight.w700,
-              color: highlighted
-                  ? const Color(0xFF92400E)
-                  : const Color(0xFF4B5563),
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-              color: highlighted
-                  ? const Color(0xFFC2850A)
-                  : const Color(0xFF111827),
-            ),
           ),
         ],
       ),

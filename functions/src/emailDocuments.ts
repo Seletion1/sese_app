@@ -3,7 +3,11 @@ import { onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { HttpsError } from "firebase-functions/v2/https";
 import { hubAdminOnCall } from "./accountGuard";
-import { maskFirst4Last4, sendEmailViaResend } from "./email";
+import {
+  maskFirst4Last4,
+  SendEmailAttachment,
+  sendEmailViaResend,
+} from "./email";
 import { assertHubStaffOrAdmin } from "./verification";
 import {
   DEFAULT_EMAIL_DOCUMENT_CONFIG,
@@ -14,15 +18,31 @@ import {
   DriverWeeklyPdfData,
   CustomerWeeklyPdfData,
   formatEmailMoney,
+  formatPaymentMethod,
+  formatServiceType,
+  formatVehicleCategory,
   generateTripReceiptPdf,
   generateDriverWeeklyPdf,
   generateCustomerWeeklyPdf,
+  resolvePositiveFare,
 } from "./pdfDocuments";
 import {
+  getSeseInlineLogoAttachment,
   renderTripReceiptHtml,
   renderDriverWeeklyHtml,
   renderCustomerWeeklyHtml,
 } from "./emailHtmlDocuments";
+
+function buildEmailAttachments(
+  pdfFilename: string,
+  pdfBuffer: Buffer
+): SendEmailAttachment[] {
+  const inlineLogo = getSeseInlineLogoAttachment();
+  return [
+    ...(inlineLogo ? [inlineLogo] : []),
+    { filename: pdfFilename, content: pdfBuffer, contentType: "application/pdf" },
+  ];
+}
 
 const db = () => admin.firestore();
 
@@ -635,9 +655,7 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
       );
       const currencyCode = String(after.currencyCode ?? "NGN").toUpperCase();
       const currencySymbol = String(after.currencySymbol ?? "₦");
-      const totalFare = Number(
-        after.finalFare ?? after.agreedFare ?? after.fare ?? 0
-      );
+      const totalFare = resolvePositiveFare(after);
       const completedAtDate =
         toDateSafe(after.completedAt) ??
         toDateSafe(after.updatedAt) ??
@@ -667,8 +685,19 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
 
       const startedAtDate =
         toDateSafe(after.startedAt) ??
+        toDateSafe(after.pickupTime) ??
         toDateSafe(after.acceptedAt) ??
         toDateSafe(after.createdAt);
+
+      const rawDurationMin =
+        typeof after.durationMin === "number" && after.durationMin > 0
+          ? after.durationMin
+          : startedAtDate
+            ? Math.round(
+                (completedAtDate.getTime() - startedAtDate.getTime()) / 60000
+              )
+            : 0;
+      const resolvedDurationMin = rawDurationMin > 0 ? rawDurationMin : undefined;
 
       const receiptData: TripReceiptPdfData = {
         tripId,
@@ -693,20 +722,19 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         customerEmail,
         driverFirstName,
         driverId: driverDisplayId,
-        serviceType: String(after.serviceType ?? "Ride"),
-        vehicleCategory: String(after.vehicleCategory ?? "Standard"),
+        serviceType: formatServiceType(after.serviceType),
+        vehicleCategory: formatVehicleCategory(after.vehicleCategory),
         pickupAddress: String(after.pickup?.address ?? after.pickupAddress ?? "—"),
         dropoffAddress: String(
           after.dropoff?.address ?? after.dropoffAddress ?? "—"
         ),
         distanceKm:
-          typeof after.distanceKm === "number" ? after.distanceKm : undefined,
-        durationMin:
-          typeof after.durationMin === "number"
-            ? after.durationMin
+          typeof after.distanceKm === "number" && after.distanceKm > 0
+            ? after.distanceKm
             : undefined,
+        durationMin: resolvedDurationMin,
         totalFare,
-        paymentMethod: String(after.paymentMethod ?? "Wallet / Cash"),
+        paymentMethod: formatPaymentMethod(after.paymentMethod),
         buyerCurrencyCode:
           typeof after.buyerCurrencyCode === "string"
             ? after.buyerCurrencyCode.toUpperCase()
@@ -731,23 +759,17 @@ export const onTripCompletedSendReceipt = onDocumentUpdated(
         tripRef: shortRef,
         totalFare: formatEmailMoney(totalFare, currencyCode, currencySymbol),
       });
-      const bodyText = renderTemplateString(tpl.tripReceiptEmailBody, {
-        tripRef: shortRef,
-        totalFare: formatEmailMoney(totalFare, currencyCode, currencySymbol),
-      });
 
       await sendEmailViaResend({
         from: `${tpl.senderName} <${tpl.senderEmail}>`,
         replyTo: tpl.replyToEmail,
         to: customerEmail,
         subject,
-        html: renderTripReceiptHtml(receiptData, tpl, bodyText),
-        attachments: [
-          {
-            filename: `SeSe_Trip_Receipt_${shortRef}.pdf`,
-            content: pdf.buffer,
-          },
-        ],
+        html: renderTripReceiptHtml(receiptData, tpl),
+        attachments: buildEmailAttachments(
+          `SeSe_Trip_Receipt_${shortRef}.pdf`,
+          pdf.buffer
+        ),
       });
 
       await tripRef.update({
@@ -852,7 +874,7 @@ export const sendWeeklyActivityStatements = onSchedule(
             if (!ts || ts < window.startUtc || ts > window.endUtc) continue;
             if (t.currencyCode) currencyCode = String(t.currencyCode).toUpperCase();
             if (t.currencySymbol) currencySymbol = String(t.currencySymbol);
-            const fare = Number(t.finalFare ?? t.agreedFare ?? t.fare ?? 0);
+            const fare = resolvePositiveFare(t);
             const commission = Number(t.platformCommission ?? t.commissionAmount ?? 0);
             const net =
               typeof t.driverNetEarnings === "number"
@@ -902,11 +924,6 @@ export const sendWeeklyActivityStatements = onSchedule(
           const pdf = await generateDriverWeeklyPdf(driverWeeklyData, tpl);
 
           const netLabel = formatEmailMoney(agg.netEarnings, currencyCode, currencySymbol);
-          const driverIntro = renderTemplateString(tpl.driverWeeklyEmailBody, {
-            weekRange: window.weekRangeLabel,
-            netEarnings: netLabel,
-            completedTrips: agg.completedTrips,
-          });
           await sendEmailViaResend({
             from: `${tpl.senderName} <${tpl.senderEmail}>`,
             replyTo: tpl.replyToEmail,
@@ -916,13 +933,11 @@ export const sendWeeklyActivityStatements = onSchedule(
               netEarnings: netLabel,
               completedTrips: agg.completedTrips,
             }),
-            html: renderDriverWeeklyHtml(driverWeeklyData, tpl, driverIntro),
-            attachments: [
-              {
-                filename: `SeSe_Driver_Weekly_${window.weekKey}.pdf`,
-                content: pdf.buffer,
-              },
-            ],
+            html: renderDriverWeeklyHtml(driverWeeklyData, tpl),
+            attachments: buildEmailAttachments(
+              `SeSe_Driver_Weekly_${window.weekKey}.pdf`,
+              pdf.buffer
+            ),
           });
 
           await logRef.set({
@@ -979,7 +994,7 @@ export const sendWeeklyActivityStatements = onSchedule(
             if (!ts || ts < window.startUtc || ts > window.endUtc) continue;
             if (t.currencyCode) currencyCode = String(t.currencyCode).toUpperCase();
             if (t.currencySymbol) currencySymbol = String(t.currencySymbol);
-            const fare = Number(t.finalFare ?? t.agreedFare ?? t.fare ?? 0);
+            const fare = resolvePositiveFare(t);
             windowTrips.push({
               status: String(t.status ?? ""),
               completedAt: toDateSafe(t.completedAt),
@@ -1014,11 +1029,6 @@ export const sendWeeklyActivityStatements = onSchedule(
           const pdf = await generateCustomerWeeklyPdf(customerWeeklyData, tpl);
 
           const spendLabel = formatEmailMoney(agg.totalSpent, currencyCode, currencySymbol);
-          const customerIntro = renderTemplateString(tpl.customerWeeklyEmailBody, {
-            weekRange: window.weekRangeLabel,
-            completedTrips: agg.completedTrips,
-            totalSpent: spendLabel,
-          });
           await sendEmailViaResend({
             from: `${tpl.senderName} <${tpl.senderEmail}>`,
             replyTo: tpl.replyToEmail,
@@ -1028,13 +1038,11 @@ export const sendWeeklyActivityStatements = onSchedule(
               completedTrips: agg.completedTrips,
               totalSpent: spendLabel,
             }),
-            html: renderCustomerWeeklyHtml(customerWeeklyData, tpl, customerIntro),
-            attachments: [
-              {
-                filename: `SeSe_Customer_Weekly_${window.weekKey}.pdf`,
-                content: pdf.buffer,
-              },
-            ],
+            html: renderCustomerWeeklyHtml(customerWeeklyData, tpl),
+            attachments: buildEmailAttachments(
+              `SeSe_Customer_Weekly_${window.weekKey}.pdf`,
+              pdf.buffer
+            ),
           });
 
           await logRef.set({
@@ -1220,10 +1228,11 @@ export const sendTestEmailDocument = hubAdminOnCall<{
       replyTo: tpl.replyToEmail,
       to: recipientEmail,
       subject: `[TEST] ${renderTemplateString(tpl.tripReceiptSubject, { tripRef: "SESE-TEST1234" })}`,
-      html: renderTripReceiptHtml(testReceiptData, tpl, tpl.tripReceiptEmailBody),
-      attachments: [
-        { filename: "SeSe_Test_Trip_Receipt.pdf", content: pdf.buffer },
-      ],
+      html: renderTripReceiptHtml(testReceiptData, tpl),
+      attachments: buildEmailAttachments(
+        "SeSe_Test_Trip_Receipt.pdf",
+        pdf.buffer
+      ),
     });
     return { success: true, type, pageCount: pdf.pageCount, to: recipientEmail };
   }
@@ -1264,16 +1273,11 @@ export const sendTestEmailDocument = hubAdminOnCall<{
       replyTo: tpl.replyToEmail,
       to: recipientEmail,
       subject: `[TEST] ${renderTemplateString(tpl.driverWeeklySubject, { weekRange: window.weekRangeLabel, netEarnings: "₦123,250.00" })}`,
-      html: renderDriverWeeklyHtml(
-        testDriverData,
-        tpl,
-        renderTemplateString(tpl.driverWeeklyEmailBody, {
-          weekRange: window.weekRangeLabel,
-        })
+      html: renderDriverWeeklyHtml(testDriverData, tpl),
+      attachments: buildEmailAttachments(
+        "SeSe_Test_Driver_Weekly_Statement.pdf",
+        pdf.buffer
       ),
-      attachments: [
-        { filename: "SeSe_Test_Driver_Weekly_Statement.pdf", content: pdf.buffer },
-      ],
     });
     return { success: true, type, pageCount: pdf.pageCount, to: recipientEmail };
   }
@@ -1309,16 +1313,11 @@ export const sendTestEmailDocument = hubAdminOnCall<{
     replyTo: tpl.replyToEmail,
     to: recipientEmail,
     subject: `[TEST] ${renderTemplateString(tpl.customerWeeklySubject, { weekRange: window.weekRangeLabel, completedTrips: 6 })}`,
-    html: renderCustomerWeeklyHtml(
-      testCustomerData,
-      tpl,
-      renderTemplateString(tpl.customerWeeklyEmailBody, {
-        weekRange: window.weekRangeLabel,
-      })
+    html: renderCustomerWeeklyHtml(testCustomerData, tpl),
+    attachments: buildEmailAttachments(
+      "SeSe_Test_Customer_Weekly_Summary.pdf",
+      pdf.buffer
     ),
-    attachments: [
-      { filename: "SeSe_Test_Customer_Weekly_Summary.pdf", content: pdf.buffer },
-    ],
   });
   return { success: true, type, pageCount: pdf.pageCount, to: recipientEmail };
 });
