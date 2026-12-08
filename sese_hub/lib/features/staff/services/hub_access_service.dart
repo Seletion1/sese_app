@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -176,8 +178,10 @@ const Map<String, String> hubModuleCatalog = {
 /// Permissions a non-Super staffer may retain on write. `staff_manage`
 /// never lands on Admin/Agent records, even if a stale client offers it.
 List<String> filterPermissionsForRole(UserRole role, List<String> permissions) {
-  final known =
-      permissions.where(hubModuleCatalog.containsKey).toSet();
+  final known = permissions
+      .where((p) =>
+          hubModuleCatalog.containsKey(p) || hubSectionCodes.contains(p))
+      .toSet();
   if (role == UserRole.superRole) return known.toList();
   return known.where((p) => p != permStaffManage).toList();
 }
@@ -291,10 +295,15 @@ class HubStaffRecord {
   final List<String> assignedPermissions;
   final String assignedBy;
   final bool active;
+  final String status;
   final String sequentialId;
 
   /// Normalized jurisdiction scope (`global` or e.g. `NG`).
   final String countryScope;
+
+  bool get isRevoked =>
+      status == 'revoked' || roleRaw.toLowerCase().trim() == 'revoked';
+  bool get isSuspended => status == 'suspended';
 
   const HubStaffRecord({
     required this.email,
@@ -303,6 +312,7 @@ class HubStaffRecord {
     this.assignedPermissions = const [],
     this.assignedBy = '',
     this.active = true,
+    this.status = 'active',
     this.sequentialId = '',
     this.countryScope = countryScopeGlobal,
   });
@@ -310,7 +320,11 @@ class HubStaffRecord {
   factory HubStaffRecord.fromMap(Map<String, dynamic> map) {
     final rawScopes = map['scopes'];
     final rawPerms = map['assignedPermissions'];
-    final rawStatus = (map['status'] ?? 'active').toString().toLowerCase().trim();
+    final rawStatus = (map['status'] ?? '').toString().toLowerCase().trim();
+    final activeFlag = map['active'] == true;
+    final resolvedStatus = rawStatus.isNotEmpty
+        ? rawStatus
+        : (activeFlag ? 'active' : 'inactive');
     return HubStaffRecord(
       email: (map['email'] ?? '').toString(),
       roleRaw: (map['role'] ?? '').toString(),
@@ -321,10 +335,11 @@ class HubStaffRecord {
           ? rawPerms.map((e) => e.toString()).toList()
           : const [],
       assignedBy: (map['assignedBy'] ?? '').toString(),
-      active: map['active'] == true &&
-          rawStatus != 'revoked' &&
-          rawStatus != 'suspended' &&
-          rawStatus != 'inactive',
+      active: activeFlag &&
+          resolvedStatus != 'revoked' &&
+          resolvedStatus != 'suspended' &&
+          resolvedStatus != 'inactive',
+      status: resolvedStatus,
       sequentialId: (map['sequentialId'] ?? '').toString(),
       countryScope: normalizeCountryScope(
         (map['countryScope'] ?? map['country_scope'] ?? map['country'])
@@ -340,6 +355,7 @@ class HubStaffRecord {
         'assignedPermissions': assignedPermissions,
         'assignedBy': assignedBy,
         'active': active,
+        'status': status,
         'sequentialId': sequentialId,
         'countryScope': countryScope,
       };
@@ -370,6 +386,8 @@ class HubAccessResult {
   /// Failure detail when [status] is [HubAccessStatus.verificationError].
   final Object? error;
 
+  final bool revoked;
+
   final UserRole role;
   final bool isOwner;
   final HubStaffRecord? record;
@@ -394,14 +412,18 @@ class HubAccessResult {
     this.assignedPermissions = const [],
     this.countryScope = countryScopeGlobal,
     this.error,
+    this.revoked = false,
   });
 
-  const HubAccessResult.unqualified()
-      : this._(
-          status: HubAccessStatus.notRegistered,
-          role: UserRole.customer,
-          isOwner: false,
-        );
+  const HubAccessResult.unqualified({
+    this.revoked = false,
+    this.record,
+  })  : status = HubAccessStatus.notRegistered,
+        role = UserRole.customer,
+        isOwner = false,
+        assignedPermissions = const [],
+        countryScope = countryScopeGlobal,
+        error = null;
 
   const HubAccessResult.verificationError(Object error)
       : this._(
@@ -523,9 +545,10 @@ class HubAccessService {
             return const HubAccessResult.unqualified();
           }
           final idToken = await user.getIdTokenResult(true);
-          if (idToken.claims?['admin'] == true ||
-              idToken.claims?['role'] == 'SUPER_ADMIN' ||
-              idToken.claims?['role'] == 'super_admin') {
+          if (isPrimaryOwnerEmail(clean) &&
+              (idToken.claims?['admin'] == true ||
+                  idToken.claims?['role'] == 'SUPER_ADMIN' ||
+                  idToken.claims?['role'] == 'super_admin')) {
             final res = HubAccessResult.qualified(
               role: UserRole.superRole,
               isOwner: true,
@@ -619,9 +642,12 @@ class HubAccessService {
           final record = HubStaffRecord.fromMap(snap.data()!);
           if (!record.active) {
             debugPrint(
-                'HubAccessService.checkAccess: "$docId" is inactive -> not registered.');
+                'HubAccessService.checkAccess: "$docId" is inactive (${record.status}) -> not registered.');
             LocalCacheService.instance.remove(cacheKey);
-            return const HubAccessResult.unqualified();
+            return HubAccessResult.unqualified(
+              revoked: record.isRevoked || record.isSuspended,
+              record: record,
+            );
           }
           final role = parseHubStaffRole(record.roleRaw);
           if (role == null) {
@@ -629,7 +655,10 @@ class HubAccessService {
                 'HubAccessService.checkAccess: "$docId" has unknown role '
                 '"${record.roleRaw}" -> not registered.');
             LocalCacheService.instance.remove(cacheKey);
-            return const HubAccessResult.unqualified();
+            return HubAccessResult.unqualified(
+              revoked: record.isRevoked,
+              record: record,
+            );
           }
           return HubAccessResult.qualified(
             role: role,
@@ -662,28 +691,125 @@ class HubAccessService {
     return const HubAccessResult.unqualified();
   }
 
+  /// Real-time stream of access state for [email].
+  ///
+  /// Starts with [checkAccess], then subscribes to `hub_staff/{email}`
+  /// snapshots so permission/tier changes update the UI live and any
+  /// suspension, revocation, or document deletion locks the session within
+  /// ~1 second without requiring an app restart.
+  Stream<HubAccessResult> watchAccess({required String email}) {
+    late final StreamController<HubAccessResult> controller;
+    StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? sub;
+    var cancelled = false;
+
+    controller = StreamController<HubAccessResult>(
+      onListen: () async {
+        final initial = await checkAccess(email: email);
+        if (cancelled) return;
+        controller.add(initial);
+
+        final clean = email.trim();
+        if (clean.isEmpty || isPrimaryOwnerEmail(clean)) {
+          return;
+        }
+        final db = _db;
+        if (db == null) {
+          return;
+        }
+
+        final docId = clean.toLowerCase();
+        final cacheKey = 'hub_access_$docId';
+
+        sub = db.collection('hub_staff').doc(docId).snapshots().listen(
+          (snap) {
+            if (cancelled) return;
+            if (!snap.exists || snap.data() == null) {
+              LocalCacheService.instance.remove(cacheKey);
+              controller.add(const HubAccessResult.unqualified(revoked: true));
+              return;
+            }
+            final record = HubStaffRecord.fromMap(snap.data()!);
+            if (!record.active) {
+              LocalCacheService.instance.remove(cacheKey);
+              controller.add(
+                HubAccessResult.unqualified(
+                  revoked: true,
+                  record: record,
+                ),
+              );
+              return;
+            }
+            final role = parseHubStaffRole(record.roleRaw);
+            if (role == null) {
+              LocalCacheService.instance.remove(cacheKey);
+              controller.add(
+                HubAccessResult.unqualified(
+                  revoked: true,
+                  record: record,
+                ),
+              );
+              return;
+            }
+            controller.add(
+              HubAccessResult.qualified(
+                role: role,
+                isOwner: false,
+                record: record,
+                assignedPermissions: record.assignedPermissions,
+                countryScope: record.countryScope,
+              ),
+            );
+          },
+          onError: (Object err) {
+            debugPrint(
+                'HubAccessService.watchAccess error for "$docId": $err');
+          },
+        );
+      },
+      onCancel: () async {
+        cancelled = true;
+        await sub?.cancel();
+      },
+    );
+
+    return controller.stream;
+  }
+
+  String _assertSuperActor({
+    required String actorEmail,
+    required bool callerIsSuperAdmin,
+    String? targetEmail,
+  }) {
+    final cleanActor = actorEmail.trim().toLowerCase();
+    if (!isPrimaryOwnerEmail(cleanActor) && !callerIsSuperAdmin) {
+      throw StateError(
+        'Only Super Admins can manage staff access and permissions.',
+      );
+    }
+    if (targetEmail != null &&
+        targetEmail.trim().toLowerCase() == cleanActor) {
+      throw StateError(
+        'Self-modification and self-revocation are protected. '
+        'Ask another Super Admin to update your account.',
+      );
+    }
+    return cleanActor;
+  }
+
   /// Pre-provisions (or re-provisions) a staff member under
   /// `hub_staff/{candidateEmail}` with an explicit module list.
-  ///
-  /// Exclusive authority: throws [StateError] unless [provisionerEmail] is
-  /// exactly [primaryOwnerEmail] — even Super-role holders are refused.
-  /// `firestore.rules` enforces the same constraint server-side.
-  /// `staff_manage` is stripped for non-Super roles (Super Admin only),
-  /// even if a stale client offers it.
-  /// [countryScope] is `global` or an ISO country code (`NG`, …) bounding
-  /// the staffer's data jurisdiction (see [HubStaffRecord.countryScope]).
   Future<void> provisionStaff({
     required String provisionerEmail,
     required String candidateEmail,
     required UserRole role,
     required List<String> assignedPermissions,
     String countryScope = countryScopeGlobal,
+    bool callerIsSuperAdmin = false,
   }) async {
-    if (!isPrimaryOwnerEmail(provisionerEmail)) {
-      throw StateError(
-        'Only the primary owner ($primaryOwnerEmail) can provision staff.',
-      );
-    }
+    final cleanProvisioner = _assertSuperActor(
+      actorEmail: provisionerEmail,
+      callerIsSuperAdmin: callerIsSuperAdmin,
+    );
     final candidate = candidateEmail.trim().toLowerCase();
     if (candidate.isEmpty || !candidate.contains('@')) {
       throw ArgumentError('Enter a valid Gmail address for the candidate.');
@@ -705,12 +831,118 @@ class HubAccessService {
         'role': hubStaffRoleName(role),
         'assignedPermissions': validPermissions,
         'countryScope': normalizeCountryScope(countryScope),
-        'assignedBy': primaryOwnerEmail,
+        'assignedBy': cleanProvisioner,
+        'updatedBy': cleanProvisioner,
         'active': true,
+        'status': 'active',
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       },
       SetOptions(merge: true),
     );
+  }
+
+  /// Updates an existing staff member's tier, permissions, and country scope.
+  /// Immutable audit logging to `admin_audit_logs` runs server-side via the
+  /// `onHubStaffUpdated` Firestore trigger.
+  Future<void> updateStaffAccess({
+    required String actorEmail,
+    required String targetEmail,
+    required UserRole role,
+    required List<String> assignedPermissions,
+    String countryScope = countryScopeGlobal,
+    bool callerIsSuperAdmin = false,
+  }) async {
+    final cleanActor = _assertSuperActor(
+      actorEmail: actorEmail,
+      callerIsSuperAdmin: callerIsSuperAdmin,
+      targetEmail: targetEmail,
+    );
+    final target = targetEmail.trim().toLowerCase();
+    if (target.isEmpty || !target.contains('@')) {
+      throw ArgumentError('Invalid staff email address.');
+    }
+    if (role != UserRole.agent &&
+        role != UserRole.admin &&
+        role != UserRole.superRole) {
+      throw ArgumentError('Staff role must be Agent, Admin, or Super.');
+    }
+    final db = _db;
+    if (db == null) {
+      throw StateError('Firestore is unavailable. Check your connection.');
+    }
+    final validPermissions = role == UserRole.superRole
+        ? filterPermissionsForRole(
+            role,
+            {...hubModuleCatalog.keys, ...assignedPermissions}.toList(),
+          )
+        : filterPermissionsForRole(role, assignedPermissions);
+
+    await db.collection('hub_staff').doc(target).update({
+      'email': target,
+      'role': hubStaffRoleName(role),
+      'assignedPermissions': validPermissions,
+      'countryScope': normalizeCountryScope(countryScope),
+      'active': true,
+      'status': 'active',
+      'updatedBy': cleanActor,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Temporarily suspends or reactivates a staff member while preserving
+  /// their `SHxxxx` history and permissions.
+  Future<void> setStaffSuspended({
+    required String actorEmail,
+    required String targetEmail,
+    required bool suspended,
+    bool callerIsSuperAdmin = false,
+  }) async {
+    final cleanActor = _assertSuperActor(
+      actorEmail: actorEmail,
+      callerIsSuperAdmin: callerIsSuperAdmin,
+      targetEmail: targetEmail,
+    );
+    final target = targetEmail.trim().toLowerCase();
+    final db = _db;
+    if (db == null) {
+      throw StateError('Firestore is unavailable. Check your connection.');
+    }
+    await db.collection('hub_staff').doc(target).update({
+      'email': target,
+      'active': !suspended,
+      'status': suspended ? 'suspended' : 'active',
+      'updatedBy': cleanActor,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Permanently revokes a staff member's access (soft-revoke preserving
+  /// `sequentialId` and audit history).
+  Future<void> revokeStaffAccess({
+    required String actorEmail,
+    required String targetEmail,
+    bool callerIsSuperAdmin = false,
+  }) async {
+    final cleanActor = _assertSuperActor(
+      actorEmail: actorEmail,
+      callerIsSuperAdmin: callerIsSuperAdmin,
+      targetEmail: targetEmail,
+    );
+    final target = targetEmail.trim().toLowerCase();
+    final db = _db;
+    if (db == null) {
+      throw StateError('Firestore is unavailable. Check your connection.');
+    }
+    await db.collection('hub_staff').doc(target).update({
+      'email': target,
+      'role': 'revoked',
+      'active': false,
+      'status': 'revoked',
+      'assignedPermissions': const <String>[],
+      'scopes': const <String>[],
+      'updatedBy': cleanActor,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 }

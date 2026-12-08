@@ -1208,15 +1208,58 @@ service cloud.firestore {
             )
           );
     }
+    function isActiveHubSuperStaff() {
+      return isAuthenticated() && request.auth.token.email != null &&
+        (
+          (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('role', '') == 'Super' &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('active', true) == true &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('status', 'active') == 'active') ||
+          (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)) &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('role', '') == 'Super' &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('active', true) == true &&
+           get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email)).data.get('status', 'active') == 'active')
+        );
+    }
+
+    function isHubSuperAdmin() {
+      return isPrimaryHubOwner() || isActiveHubSuperStaff();
+    }
+
     match /hub_staff/{staffEmail} {
-      allow read: if isPrimaryHubOwner() ||
+      // Super Admins (primary owners or active 'Super' staff) may read all staff;
+      // other authenticated staff may only read their own record (for live permission/revocation sync).
+      allow read: if isHubSuperAdmin() ||
         (isAuthenticated() && request.auth.token.email != null &&
          request.auth.token.email.lower() == staffEmail.lower());
-      allow create, update: if isPrimaryHubOwner() &&
+      allow create: if isHubSuperAdmin() &&
         request.resource.data.email.lower() == staffEmail.lower() &&
         request.resource.data.role in ['Super', 'Admin', 'Agent'] &&
         isHubStaffSequentialIdSafe();
-      allow delete: if isPrimaryHubOwner();
+      // Only active Super Admins may edit permissions, suspend, or revoke access,
+      // and a Super Admin cannot downgrade, suspend, or revoke their own record.
+      allow update: if isHubSuperAdmin() &&
+        request.resource.data.email.lower() == staffEmail.lower() &&
+        isHubStaffSequentialIdSafe() &&
+        (
+          request.resource.data.role in ['Super', 'Admin', 'Agent'] ||
+          (
+            request.resource.data.role == 'revoked' &&
+            request.resource.data.get('active', true) == false &&
+            request.resource.data.get('status', '') == 'revoked'
+          )
+        ) &&
+        (
+          request.auth.token.email.lower() != staffEmail.lower() ||
+          (
+            request.resource.data.role == resource.data.role &&
+            request.resource.data.get('active', true) == true &&
+            request.resource.data.get('status', 'active') == 'active'
+          )
+        );
+      allow delete: if isHubSuperAdmin() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() != staffEmail.lower();
     }
 
     // Rider accessibility preferences are private to the authenticated rider.

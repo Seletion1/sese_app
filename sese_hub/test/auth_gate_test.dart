@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sese_core/sese_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sese_hub/main.dart';
 import 'package:sese_hub/features/auth/login_page.dart';
 import 'package:sese_hub/features/staff/services/hub_access_service.dart';
@@ -34,6 +35,16 @@ class _StubAccessService extends HubAccessService {
   @override
   Future<HubAccessResult> checkAccess({required String email}) async =>
       _result;
+}
+
+/// HubAccessService double with a controllable real-time access stream.
+class _StreamingAccessService extends HubAccessService {
+  _StreamingAccessService(this._stream);
+
+  final Stream<HubAccessResult> _stream;
+
+  @override
+  Stream<HubAccessResult> watchAccess({required String email}) => _stream;
 }
 
 AppUser _staffUser() => AppUser(
@@ -160,5 +171,53 @@ void main() {
     expect(auth.signOutCalls, 0);
 
     await controller.close();
+  });
+
+  testWidgets(
+      'live watchAccess updates visible tabs immediately and locks out on mid-session revocation',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final authController = StreamController<AppUser?>.broadcast();
+    final accessController = StreamController<HubAccessResult>.broadcast();
+    final auth = _FakeAuthRepository(authController.stream);
+    final access = _StreamingAccessService(accessController.stream);
+
+    await tester.pumpWidget(
+      MyApp(authRepository: auth, accessService: access),
+    );
+    authController.add(_staffUser());
+    await tester.pump();
+
+    // Initially qualified with only Fleet & Security.
+    accessController.add(const HubAccessResult.qualified(
+      role: UserRole.admin,
+      isOwner: false,
+      assignedPermissions: [permFleetVerify],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Fleet & Security'), findsOneWidget);
+    expect(find.text('Support Inbox'), findsNothing);
+    expect(auth.signOutCalls, 0);
+
+    // Live grant update adds Support Inbox without app restart.
+    accessController.add(const HubAccessResult.qualified(
+      role: UserRole.admin,
+      isOwner: false,
+      assignedPermissions: [permFleetVerify, permSupportChat],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Support Inbox'), findsOneWidget);
+
+    // Live revocation immediately locks the session out and shows notice.
+    accessController.add(const HubAccessResult.unqualified(revoked: true));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Access Revoked — Contact Super Admin'), findsOneWidget);
+    expect(auth.signOutCalls, 1);
+
+    await authController.close();
+    await accessController.close();
   });
 }

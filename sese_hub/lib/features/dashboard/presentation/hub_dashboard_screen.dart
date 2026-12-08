@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -124,6 +125,28 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
         );
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant HubDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final permsChanged =
+        !listEquals(oldWidget.permissions, widget.permissions);
+    if (oldWidget.staffRole != widget.staffRole ||
+        oldWidget.isOwner != widget.isOwner ||
+        oldWidget.countryScope != widget.countryScope ||
+        permsChanged) {
+      // Live RBAC update: drop cached screens so visible tabs and internal
+      // section/action gates reflect updated roles & permissions immediately.
+      _screenCache.clear();
+      final validTabs = _allTabs;
+      _recentTabs.removeWhere((t) => !validTabs.contains(t));
+      if (!validTabs.contains(_activeTab)) {
+        _activeTab = validTabs.contains(HubTab.profile)
+            ? HubTab.profile
+            : validTabs.first;
+      }
+    }
   }
 
   Future<void> _syncPushSubscriptions() async {
@@ -313,6 +336,8 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
       case HubTab.staff:
         return StaffManagementScreen(
           staffEmail: widget.user?.email ?? '',
+          isSuperAdmin:
+              widget.isOwner || widget.staffRole == UserRole.superRole,
         );
       case HubTab.ratings:
         return LowRatingReviewsScreen(
@@ -593,25 +618,38 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
             children: [
               // 1. Horizontally Scrollable Section Buttons
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final t in moduleTabs)
-                        _HubSectionButton(
-                          key: Key('hub_nav_${t.name}'),
-                          tab: t,
-                          isSelected: _activeTab == t,
-                          icon: _buildTabIcon(t, selected: _activeTab == t),
-                          label: _labelFor(t),
-                          onTap: () => _onTabSelected(t),
-                        ),
-                    ],
-                  ),
+                child: LayoutBuilder(
+                  builder: (context, navConstraints) {
+                    const horizontalPad = 4.0;
+                    final innerWidth =
+                        (navConstraints.maxWidth - horizontalPad * 2)
+                            .clamp(120.0, double.infinity);
+                    final visibleSlots =
+                        moduleTabs.length >= 3 ? 3 : moduleTabs.length.clamp(1, 3);
+                    final maxSlotWidth =
+                        (innerWidth / visibleSlots).clamp(80.0, 148.0);
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: horizontalPad, vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final t in moduleTabs)
+                            _HubSectionButton(
+                              key: Key('hub_nav_${t.name}'),
+                              tab: t,
+                              isSelected: _activeTab == t,
+                              icon: _buildTabIcon(t, selected: _activeTab == t),
+                              label: _labelFor(t),
+                              maxWidth: maxSlotWidth,
+                              onTap: () => _onTabSelected(t),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ),
 
@@ -624,7 +662,7 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
 
               // 2. Stationary / Pinned Profile Button (does NOT scroll)
               SizedBox(
-                width: 76,
+                width: 68,
                 child: _HubPinnedProfileButton(
                   key: const Key('hub_nav_more'),
                   user: widget.user,
@@ -693,6 +731,7 @@ class _HubSectionButton extends StatelessWidget {
   final bool isSelected;
   final Widget icon;
   final String label;
+  final double? maxWidth;
   final VoidCallback onTap;
 
   const _HubSectionButton({
@@ -701,6 +740,7 @@ class _HubSectionButton extends StatelessWidget {
     required this.isSelected,
     required this.icon,
     required this.label,
+    this.maxWidth,
     required this.onTap,
   });
 
@@ -710,6 +750,54 @@ class _HubSectionButton extends StatelessWidget {
     final scheme = theme.colorScheme;
     final primaryColor = scheme.primary;
 
+    final card = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
+      decoration: BoxDecoration(
+        color: isSelected
+            ? primaryColor.withValues(alpha: 0.14)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        border: isSelected
+            ? Border.all(
+                color: primaryColor.withValues(alpha: 0.35),
+                width: 1.2,
+              )
+            : null,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? primaryColor.withValues(alpha: 0.18)
+                  : Colors.transparent,
+              shape: BoxShape.circle,
+            ),
+            child: icon,
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 10.0,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? primaryColor : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Semantics(
       button: true,
       selected: isSelected,
@@ -717,50 +805,12 @@ class _HubSectionButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-          margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? primaryColor.withValues(alpha: 0.14)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-            border: isSelected
-                ? Border.all(
-                    color: primaryColor.withValues(alpha: 0.35),
-                    width: 1.2,
-                  )
-                : null,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? primaryColor.withValues(alpha: 0.18)
-                      : Colors.transparent,
-                  shape: BoxShape.circle,
-                ),
-                child: icon,
+        child: maxWidth == null
+            ? card
+            : ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth!),
+                child: card,
               ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  color: isSelected ? primaryColor : scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

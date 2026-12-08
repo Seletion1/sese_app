@@ -166,8 +166,10 @@ class _AuthGate extends StatefulWidget {
 class _AuthGateState extends State<_AuthGate> {
   late final AuthRepository _authRepo;
   late final HubAccessService _access;
-  final Map<String, Future<HubAccessResult>> _checks = {};
+  final Map<String, Stream<HubAccessResult>> _accessStreams = {};
+  final Set<String> _wasQualifiedFor = {};
   final Set<String> _signedOutFor = {};
+  bool _revokedLockoutActive = false;
   late Stream<AppUser?> _authStream;
 
   @override
@@ -178,18 +180,18 @@ class _AuthGateState extends State<_AuthGate> {
     _authStream = _authRepo.authStateChanges;
   }
 
-  Future<HubAccessResult> _check(String email) {
+  Stream<HubAccessResult> _watch(String email) {
     final key = email.trim().toLowerCase();
-    return _checks.putIfAbsent(
+    return _accessStreams.putIfAbsent(
       key,
-      () => _access.checkAccess(email: email),
+      () => _access.watchAccess(email: email),
     );
   }
 
-  /// Drops the cached hub_staff check for [email] so the next build re-runs
-  /// the qualification read (used after a transient verification error).
+  /// Drops the cached hub_staff stream for [email] so the next build re-runs
+  /// the qualification stream (used after a transient verification error).
   void _retryAccessCheck(String email) {
-    setState(() => _checks.remove(email.trim().toLowerCase()));
+    setState(() => _accessStreams.remove(email.trim().toLowerCase()));
   }
 
   /// Re-subscribes to the auth stream so a failed profile fetch (which the
@@ -199,14 +201,29 @@ class _AuthGateState extends State<_AuthGate> {
     setState(() => _authStream = _authRepo.authStateChanges);
   }
 
-  void _signOutOnce(String email, String reason) {
+  void _signOutOnce(String email, String reason, {bool revoked = false}) {
     final key = email.trim().toLowerCase();
+    if (revoked) {
+      _revokedLockoutActive = true;
+    }
     if (_signedOutFor.add(key)) {
       debugPrint('sese_hub auth gate: signing out "$key" — $reason');
+      if (key.isNotEmpty) {
+        LocalCacheService.instance.remove('hub_access_$key');
+      }
       // ignore: discarded_futures
       HubRoutePersistence.clearSavedNavigation();
       _authRepo.signOut();
     }
+  }
+
+  void _dismissRevokedNotice() {
+    setState(() {
+      _revokedLockoutActive = false;
+      _accessStreams.clear();
+      _wasQualifiedFor.clear();
+      _signedOutFor.clear();
+    });
   }
 
   /// True when Firebase Auth still holds a signed-in user even though the
@@ -246,6 +263,13 @@ class _AuthGateState extends State<_AuthGate> {
         final user = snapshot.data;
 
         if (user == null) {
+          if (_revokedLockoutActive) {
+            return _NoRoleAssigned(
+              auth: _authRepo,
+              revoked: true,
+              onDismissRevoked: _dismissRevokedNotice,
+            );
+          }
           // Race guard: the repository maps a failed profile fetch to `null`
           // even while a Firebase session is still active. Keep the staffer
           // on a retry screen instead of instantly routing back to Login.
@@ -266,10 +290,13 @@ class _AuthGateState extends State<_AuthGate> {
           // Genuine sign-out: drop per-email caches so the next sign-in
           // re-runs the hub_staff check instead of replaying a stale
           // rejection (or a stale grant).
-          if (_checks.isNotEmpty || _signedOutFor.isNotEmpty) {
+          if (_accessStreams.isNotEmpty ||
+              _signedOutFor.isNotEmpty ||
+              _wasQualifiedFor.isNotEmpty) {
             debugPrint(
-                'sese_hub auth gate: session ended; clearing cached access checks.');
-            _checks.clear();
+                'sese_hub auth gate: session ended; clearing cached access streams.');
+            _accessStreams.clear();
+            _wasQualifiedFor.clear();
             _signedOutFor.clear();
           }
           return LoginPage(auth: _authRepo);
@@ -281,8 +308,9 @@ class _AuthGateState extends State<_AuthGate> {
           return _NoRoleAssigned(auth: _authRepo);
         }
 
-        return FutureBuilder<HubAccessResult>(
-          future: _check(email),
+        final key = email.trim().toLowerCase();
+        return StreamBuilder<HubAccessResult>(
+          stream: _watch(email),
           builder: (context, accessSnap) {
             if (accessSnap.connectionState == ConnectionState.waiting &&
                 !accessSnap.hasData) {
@@ -322,6 +350,7 @@ class _AuthGateState extends State<_AuthGate> {
                   result.role == UserRole.superRole ||
                   result.assignedPermissions.isNotEmpty;
               if (hasAccess) {
+                _wasQualifiedFor.add(key);
                 return HubDashboardScreen(
                   configService: SystemConfigService(),
                   user: user,
@@ -331,12 +360,34 @@ class _AuthGateState extends State<_AuthGate> {
                   countryScope: result.countryScope,
                 );
               }
-              _signOutOnce(email,
-                  'the hub_staff record grants no module permissions');
-              return _NoRoleAssigned(auth: _authRepo);
+              final wasActiveSession = _wasQualifiedFor.contains(key);
+              _signOutOnce(
+                email,
+                'the hub_staff record grants no module permissions',
+                revoked: wasActiveSession,
+              );
+              return _NoRoleAssigned(
+                auth: _authRepo,
+                revoked: wasActiveSession,
+                onDismissRevoked:
+                    wasActiveSession ? _dismissRevokedNotice : null,
+              );
             }
-            _signOutOnce(email, 'no active hub_staff record exists for this email');
-            return _NoRoleAssigned(auth: _authRepo);
+            final isRevokedTransition =
+                result.revoked || _wasQualifiedFor.contains(key);
+            _signOutOnce(
+              email,
+              isRevokedTransition
+                  ? 'hub_staff access revoked or suspended'
+                  : 'no active hub_staff record exists for this email',
+              revoked: isRevokedTransition,
+            );
+            return _NoRoleAssigned(
+              auth: _authRepo,
+              revoked: isRevokedTransition,
+              onDismissRevoked:
+                  isRevokedTransition ? _dismissRevokedNotice : null,
+            );
           },
         );
       },
@@ -461,12 +512,18 @@ class _VerificationFailedNotice extends StatelessWidget {
   }
 }
 
-/// No-role block screen for emails missing from `hub_staff` or holding
-/// no active permissions. Shows only the standard message and a way out.
+/// No-role / revoked block screen for emails missing from `hub_staff`,
+/// holding no active permissions, or revoked/suspended mid-session.
 class _NoRoleAssigned extends StatelessWidget {
   final AuthRepository auth;
+  final bool revoked;
+  final VoidCallback? onDismissRevoked;
 
-  const _NoRoleAssigned({required this.auth});
+  const _NoRoleAssigned({
+    required this.auth,
+    this.revoked = false,
+    this.onDismissRevoked,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -479,16 +536,22 @@ class _NoRoleAssigned extends StatelessWidget {
             children: [
               const Icon(Icons.lock_outlined, size: 64, color: Colors.red),
               const SizedBox(height: 16),
-              const Text(
-                hubAccessDeniedMessage,
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              Text(
+                revoked
+                    ? 'Access Revoked — Contact Super Admin'
+                    : hubAccessDeniedMessage,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
               FilledButton.icon(
                 icon: const Icon(Icons.logout),
-                label: const Text('Sign Out'),
-                onPressed: () => auth.signOut(),
+                label: Text(revoked ? 'Return to Sign In' : 'Sign Out'),
+                onPressed: () {
+                  auth.signOut();
+                  onDismissRevoked?.call();
+                },
               ),
             ],
           ),

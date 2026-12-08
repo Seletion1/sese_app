@@ -124,13 +124,27 @@ function _isHubStaffActive(data: Record<string, unknown> | undefined): boolean {
  * Trigger: onHubStaffCreated
  *
  * Assigns an official sequential Staff ID (`SH0001`, `SH0002`, ...) when a new
- * `hub_staff/{staffId}` record is created.
+ * `hub_staff/{staffId}` record is created, and records an audit entry.
  */
 export const onHubStaffCreated = onDocumentCreated(
   "hub_staff/{staffId}",
   async (event) => {
     const staffId = event.params.staffId;
     const data = event.data?.data();
+    if (!data) return;
+
+    const actorEmail = String(data.updatedBy ?? data.assignedBy ?? "").trim().toLowerCase();
+    const actorUid = String(data.updatedByUid ?? data.assignedByUid ?? "hub_staff_trigger").trim();
+    const perms = Array.isArray(data.assignedPermissions) ? data.assignedPermissions : [];
+    writeOperationalAuditLog({
+      actorUid,
+      actorEmail,
+      action: "staff_provisioned",
+      targetCollection: "hub_staff",
+      targetDocId: staffId,
+      reason: `role=${String(data.role ?? "")} status=${String(data.status ?? "active")} scope=${String(data.countryScope ?? "global")} perms=${perms.length}`,
+    }).catch((err) => console.warn(`onHubStaffCreated audit log failed for ${staffId}:`, err));
+
     if (!_isHubStaffActive(data)) return;
     try {
       await _assignSequentialId(staffId, "staff");
@@ -140,21 +154,75 @@ export const onHubStaffCreated = onDocumentCreated(
   }
 );
 
+function _sameStringList(a: unknown, b: unknown): boolean {
+  const listA = Array.isArray(a) ? a.map((v) => String(v)).sort() : [];
+  const listB = Array.isArray(b) ? b.map((v) => String(v)).sort() : [];
+  if (listA.length !== listB.length) return false;
+  return listA.every((val, i) => val === listB[i]);
+}
+
 /**
  * Trigger: onHubStaffUpdated
  *
- * Backfills `SH...` sequential Staff ID if an active hub staff document lacks one.
+ * 1. Writes an immutable entry to `admin_audit_logs` whenever staff role,
+ *    active/status state, permissions, or countryScope changes.
+ * 2. Backfills `SH...` sequential Staff ID if an active hub staff document lacks one.
  */
 export const onHubStaffUpdated = onDocumentUpdated(
   "hub_staff/{staffId}",
   async (event) => {
+    const before = event.data?.before.data();
     const after = event.data?.after.data();
-    if (!after || !_isHubStaffActive(after)) return;
+    if (!after) return;
+
+    const staffId = event.params.staffId;
+    const prevRole = String(before?.role ?? "");
+    const nextRole = String(after.role ?? "");
+    const prevActive = before?.active !== false;
+    const nextActive = after.active !== false;
+    const prevStatus = String(before?.status ?? (prevActive ? "active" : "inactive")).toLowerCase();
+    const nextStatus = String(after.status ?? (nextActive ? "active" : "inactive")).toLowerCase();
+    const prevScope = String(before?.countryScope ?? "global");
+    const nextScope = String(after.countryScope ?? "global");
+    const permsChanged =
+      !_sameStringList(before?.assignedPermissions, after.assignedPermissions) ||
+      !_sameStringList(before?.scopes, after.scopes);
+
+    if (
+      before &&
+      (prevRole !== nextRole ||
+        prevActive !== nextActive ||
+        prevStatus !== nextStatus ||
+        prevScope !== nextScope ||
+        permsChanged)
+    ) {
+      let action = "staff_permissions_updated";
+      if (nextRole === "revoked" || nextStatus === "revoked") {
+        action = "staff_access_revoked";
+      } else if (!nextActive || nextStatus === "suspended") {
+        action = "staff_access_suspended";
+      } else if ((!prevActive || prevStatus === "suspended" || prevStatus === "revoked") && nextActive) {
+        action = "staff_access_reactivated";
+      }
+
+      const actorEmail = String(after.updatedBy ?? after.assignedBy ?? "").trim().toLowerCase();
+      const actorUid = String(after.updatedByUid ?? after.assignedByUid ?? "hub_staff_trigger").trim();
+      const perms = Array.isArray(after.assignedPermissions) ? after.assignedPermissions : [];
+      writeOperationalAuditLog({
+        actorUid,
+        actorEmail,
+        action,
+        targetCollection: "hub_staff",
+        targetDocId: staffId,
+        reason: `role=${prevRole}->${nextRole} status=${prevStatus}->${nextStatus} scope=${nextScope} perms=${perms.length}`,
+      }).catch((err) => console.warn(`onHubStaffUpdated audit log failed for ${staffId}:`, err));
+    }
+
+    if (!_isHubStaffActive(after)) return;
 
     const existingSeq = String(after.sequentialId ?? "").trim();
     if (existingSeq.startsWith("SH")) return;
 
-    const staffId = event.params.staffId;
     try {
       await _assignSequentialId(staffId, "staff");
     } catch (err) {

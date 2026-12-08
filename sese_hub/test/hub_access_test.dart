@@ -204,4 +204,84 @@ void main() {
           isFalse);
     });
   });
+
+  group('Super-Admin staff mutation & self-protection guards', () {
+    test('retains fine-grained sub-section codes in filterPermissionsForRole',
+        () {
+      expect(
+        filterPermissionsForRole(UserRole.admin,
+            [permDynamicConfig, secConfigPricing, permStaffManage, 'invalid']),
+        unorderedEquals([permDynamicConfig, secConfigPricing]),
+      );
+    });
+
+    test('parses revoked and suspended status on HubStaffRecord cleanly', () {
+      final revoked = HubStaffRecord.fromMap({
+        'email': 'ex@example.com',
+        'role': 'revoked',
+        'active': false,
+        'status': 'revoked',
+        'sequentialId': 'SH0003',
+      });
+      expect(revoked.active, isFalse);
+      expect(revoked.isRevoked, isTrue);
+      expect(revoked.sequentialId, 'SH0003');
+
+      final suspended = HubStaffRecord.fromMap({
+        'email': 'paused@example.com',
+        'role': 'Admin',
+        'active': false,
+        'status': 'suspended',
+      });
+      expect(suspended.active, isFalse);
+      expect(suspended.isSuspended, isTrue);
+      expect(suspended.isRevoked, isFalse);
+    });
+
+    test('non-super actors and self-modification/self-revocation are rejected',
+        () async {
+      final service = HubAccessService();
+
+      expect(
+        () => service.updateStaffAccess(
+          actorEmail: 'subadmin@example.com',
+          callerIsSuperAdmin: false,
+          targetEmail: 'other@example.com',
+          role: UserRole.admin,
+          assignedPermissions: const [permSupportChat],
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(
+        () => service.updateStaffAccess(
+          actorEmail: 'bamiduromichael2@gmail.com',
+          callerIsSuperAdmin: true,
+          targetEmail: 'BAMIDUROmichael2@GMAIL.COM',
+          role: UserRole.admin,
+          assignedPermissions: const [permSupportChat],
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(
+        () => service.setStaffSuspended(
+          actorEmail: 'super@example.com',
+          callerIsSuperAdmin: true,
+          targetEmail: 'super@example.com',
+          suspended: true,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(
+        () => service.revokeStaffAccess(
+          actorEmail: 'super@example.com',
+          callerIsSuperAdmin: true,
+          targetEmail: 'SUPER@example.com',
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
 }

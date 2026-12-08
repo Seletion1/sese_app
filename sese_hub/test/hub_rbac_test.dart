@@ -182,5 +182,139 @@ void main() {
       // Settings screen should now be pushed on top
       expect(find.byType(HubSettingsScreen), findsOneWidget);
     });
+
+    testWidgets('User Onboarding tab fits inside 360px phone nav bar without clipping',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await pumpShell(tester, role: UserRole.superRole, isOwner: true);
+
+      final onboardingFinder = find.text('User Onboarding');
+      expect(onboardingFinder, findsOneWidget);
+
+      // The entire User Onboarding button rect must stay strictly within the
+      // visible nav bar (left of the pinned Profile divider).
+      final buttonRect = tester.getRect(
+        find.byKey(const Key('hub_nav_onboarding')),
+      );
+      final moreRect = tester.getRect(find.byKey(const Key('hub_nav_more')));
+      expect(buttonRect.right, lessThanOrEqualTo(moreRect.left));
+    });
+  });
+
+  group('Super-Admin Staff Management card & EditStaffAccessSheet', () {
+    testWidgets('self staff card displays You (Protected) and is non-tappable',
+        (tester) async {
+      var tapped = false;
+      const selfRecord = HubStaffRecord(
+        email: 'owner@sesetech.com',
+        roleRaw: 'Super',
+        sequentialId: 'SH0001',
+        assignedPermissions: [permStaffManage, permActiveRides],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StaffRecordCard(
+              record: selfRecord,
+              isSelf: true,
+              canManage: false,
+              onTap: () => tapped = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('You (Protected)'), findsOneWidget);
+      expect(find.text('Manage'), findsNothing);
+      expect(tapped, isFalse);
+    });
+
+    testWidgets('other staff card displays Manage indicator and status badge',
+        (tester) async {
+      var tapped = false;
+      const otherRecord = HubStaffRecord(
+        email: 'bossoulouis2@gmail.com',
+        roleRaw: 'Admin',
+        sequentialId: 'SH0003',
+        status: 'suspended',
+        active: false,
+        assignedPermissions: [permSupportChat, permActiveRides],
+        assignedBy: 'bamiduromichael2@gmail.com',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StaffRecordCard(
+              record: otherRecord,
+              isSelf: false,
+              canManage: true,
+              onTap: () => tapped = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Manage'), findsOneWidget);
+      expect(find.text('SUSPENDED'), findsOneWidget);
+      await tester.tap(find.text('bossoulouis2@gmail.com'));
+      expect(tapped, isTrue);
+    });
+
+    testWidgets('EditStaffAccessSheet prompts confirmation on Super Admin promotion & permanent revoke',
+        (tester) async {
+      const record = HubStaffRecord(
+        email: 'bossoulouis2@gmail.com',
+        roleRaw: 'Admin',
+        sequentialId: 'SH0003',
+        assignedPermissions: [permSupportChat],
+        assignedBy: 'bamiduromichael2@gmail.com',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: EditStaffAccessSheet(
+              actorEmail: 'bamiduromichael2@gmail.com',
+              isSuperAdmin: true,
+              record: record,
+              accessService: HubAccessService(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Edit Staff Access & Permissions'), findsOneWidget);
+      expect(find.text('SH0003'), findsOneWidget);
+      expect(find.text('Save Updated Access'), findsOneWidget);
+      expect(find.text('Suspend Access'), findsOneWidget);
+      expect(find.text('Revoke Admin Access Permanently'), findsOneWidget);
+
+      // Promoting from Scoped Sub-Admin -> Super Admin triggers confirmation dialog.
+      await tester.tap(find.text('Super Admin'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Save Updated Access'));
+      await tester.tap(find.text('Save Updated Access'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Promote to Super Admin?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Tapping Revoke Admin Access Permanently triggers confirmation dialog.
+      await tester.ensureVisible(find.text('Revoke Admin Access Permanently'));
+      await tester.tap(find.text('Revoke Admin Access Permanently'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Revoke Admin Access Permanently?'), findsOneWidget);
+      expect(find.text('Confirm Revoke'), findsOneWidget);
+    });
   });
 }
