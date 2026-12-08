@@ -4,6 +4,8 @@ import {
   DEFAULT_AI_VERIFICATION_CONFIG,
   detectPendingSubmission,
   enforceAiVerificationGuardrails,
+  extractFirebaseStorageRef,
+  formatVerifierTag,
   AiModelRawOutput,
 } from "../aiVerification";
 
@@ -183,5 +185,64 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
     assert.ok(renewalSub);
     assert.equal(renewalSub!.kind, "document_renewal");
     assert.deepEqual(renewalSub!.renewalKeys, ["driver_license"]);
+
+    // Escalated pending_human_review must NOT re-trigger AI pipeline
+    const escalatedDriver = detectPendingSubmission("drivers", "drv_esc", {
+      verificationStatus: "pending_human_review",
+      profileStatus: "pending_human_review",
+      firstName: "John",
+      lastName: "Doe",
+      selfieUrl: "https://example.com/selfie.jpg",
+      idFrontUrl: "https://example.com/id.jpg",
+    });
+    assert.equal(escalatedDriver, null);
+  });
+
+  it("handles fresh driver Step 2 identity submission without vehicle docs, extracts Storage URLs, and formats verifiedBy tag", () => {
+    const driverStep2 = detectPendingSubmission("drivers", "drv_fresh", {
+      verificationStatus: "pending",
+      firstName: "Tunde",
+      lastName: "Bakare",
+      dateOfBirth: "1994-03-15",
+      selfieUrl: "gs://sese-ride.firebasestorage.app/driver_kyc/drv_fresh/selfie.jpg",
+      idFrontUrl:
+        "https://firebasestorage.googleapis.com/v0/b/sese-ride.firebasestorage.app/o/driver_kyc%2Fdrv_fresh%2Fid.jpg?alt=media&token=abc",
+    });
+    assert.ok(driverStep2);
+    assert.equal(driverStep2!.hasVehicleEvidence, false);
+
+    // Driver Step 2 without a vehicle should AUTO_APPROVE identity even if vehicleAndPlateMatch wasn't evaluated
+    const modelNoVehicle = makePassingModelOutput();
+    modelNoVehicle.checks!.vehicleAndPlateMatch = {
+      passed: false,
+      confidence: 0,
+      note: "No vehicle registered yet",
+    };
+    const report = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "initial_kyc",
+      isDriver: true,
+      hasVehicleEvidence: false,
+      modelOutput: modelNoVehicle,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-08",
+      submissionHash: driverStep2!.submissionHash,
+    });
+    assert.equal(report.decision, "AUTO_APPROVE");
+    assert.equal(formatVerifierTag(report.model), "ai_gemini_3_5_flash_lite");
+
+    assert.deepEqual(
+      extractFirebaseStorageRef(
+        "gs://sese-ride.firebasestorage.app/driver_kyc/drv_fresh/selfie.jpg"
+      ),
+      { bucket: "sese-ride.firebasestorage.app", path: "driver_kyc/drv_fresh/selfie.jpg" }
+    );
+    assert.deepEqual(
+      extractFirebaseStorageRef(
+        "https://firebasestorage.googleapis.com/v0/b/sese-ride.firebasestorage.app/o/driver_kyc%2Fdrv_fresh%2Fid.jpg?alt=media&token=abc"
+      ),
+      { bucket: "sese-ride.firebasestorage.app", path: "driver_kyc/drv_fresh/id.jpg" }
+    );
   });
 });

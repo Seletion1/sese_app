@@ -1,9 +1,11 @@
 import * as admin from "firebase-admin";
 import * as crypto from "crypto";
 import { onDocumentWritten } from "firebase-functions/v2/firestore";
+import { HttpsError } from "firebase-functions/v2/https";
 import { hubAdminOnCall } from "./accountGuard";
 import { writeOperationalAuditLog } from "./auditLogs";
 import { maskFirst4Last4 } from "./email";
+import { isPlatformOwnerEmail } from "./hubBootstrap";
 import { assertHubStaffOrAdmin } from "./verification";
 
 const db = () => admin.firestore();
@@ -22,7 +24,7 @@ export interface AiVerificationConfig {
   autoApproveEnabled: boolean;
   confidenceThreshold: number; // default 0.90
   checkConfidenceThreshold: number; // default 0.85
-  model: string; // default "gemini-2.5-flash"
+  model: string; // default "gemini-3.5-flash-lite"
   useVertexFallback: boolean;
 }
 
@@ -30,7 +32,50 @@ export const DEFAULT_AI_VERIFICATION_CONFIG: AiVerificationConfig = {
   autoApproveEnabled: true,
   confidenceThreshold: 0.9,
   checkConfidenceThreshold: 0.85,
-  model: "gemini-2.5-flash",
+  model: "gemini-3.5-flash-lite",
+  useVertexFallback: true,
+};
+
+export const DEFAULT_KYC_SYSTEM_PROMPT = [
+  "You are SeSe Technology Ltd's automated first-pass KYC & vehicle document verification engine.",
+  "STRICT RULE: You may ONLY output decision 'AUTO_APPROVE' or 'ESCALATE_TO_HUMAN'. You are strictly forbidden from rejecting any user.",
+  "Only output 'AUTO_APPROVE' if EVERY relevant check is 100% clear, authentic, sharp, uncropped, non-expired (expiry > today, or no printed expiry such as Nigerian NIN slips), and matches the typed profile fields with >= 0.90 overall confidence.",
+  "If ANY detail is blurry, glare-obscured, cropped, mismatched (even minor spelling differences), missing, suspicious, or expired, output 'ESCALATE_TO_HUMAN' and list concrete, helpful humanReviewReasons.",
+].join("\n");
+
+export const DEFAULT_SUPPORT_SYSTEM_PROMPT = [
+  "You are the SeSe AI Support Assistant for SeSe Ride (Nigeria ride-hailing, package delivery, and dispatch platform).",
+  "Respond politely, concisely (1-4 short sentences), and in plain helpful language matching the user's language.",
+  "STRICT GROUNDING RULES:",
+  "1. Rely ONLY on the live platform rules and user/trip context provided below.",
+  "2. Never invent fares, top-up limits, fees, or policies that contradict live hub settings.",
+  "3. Distinguish Customer Mode (direct trip payment: cash or Paystack online) from Driver Mode (non-withdrawable Sese Credits used for commission settlement).",
+  "4. If the user asks to speak with a human agent or reports an accident, injury, theft/fraud, safety incident, suspended account, or unresolved payment/refund dispute, set needsHuman: true and explain you are connecting them to a human SeSe support agent.",
+].join("\n");
+
+export interface UnifiedAiSettings {
+  useSharedApiKey: boolean;
+  supportAiEnabled: boolean;
+  supportModelId: string;
+  supportSystemPrompt: string;
+  kycAiEnabled: boolean;
+  kycModelId: string;
+  kycSystemPrompt: string;
+  confidenceThreshold: number;
+  checkConfidenceThreshold: number;
+  useVertexFallback: boolean;
+}
+
+export const DEFAULT_UNIFIED_AI_SETTINGS: UnifiedAiSettings = {
+  useSharedApiKey: true,
+  supportAiEnabled: true,
+  supportModelId: "gemini-3.5-flash-lite",
+  supportSystemPrompt: DEFAULT_SUPPORT_SYSTEM_PROMPT,
+  kycAiEnabled: true,
+  kycModelId: "gemini-3.5-flash-lite",
+  kycSystemPrompt: DEFAULT_KYC_SYSTEM_PROMPT,
+  confidenceThreshold: 0.9,
+  checkConfidenceThreshold: 0.85,
   useVertexFallback: true,
 };
 
@@ -84,6 +129,7 @@ export interface DetectedSubmission {
   fields: Record<string, string>;
   imageEntries: Array<{ label: string; url: string; required: boolean }>;
   submittedExpiryDates: Array<{ label: string; isoDate: string }>;
+  hasVehicleEvidence?: boolean;
   renewalKeys?: string[];
 }
 
@@ -207,15 +253,24 @@ export function detectPendingSubmission(
     (pendingRenewalKeys.length > 0 ||
       String(data.documentRenewalStatus ?? "").toLowerCase() === "pending_review");
 
-  // 3. Initial / Resubmitted KYC
+  // 3. Initial / Resubmitted KYC (exclude 'pending_human_review' so AI does not re-loop after escalation)
   const verificationStatus = String(data.verificationStatus ?? "").toLowerCase();
   const customerStatus = String(data.customerVerificationStatus ?? "").toLowerCase();
   const profileStatus = String(data.profileStatus ?? "").toLowerCase();
 
+  const isAlreadyHumanEscalated =
+    verificationStatus === "pending_human_review" ||
+    customerStatus === "pending_human_review" ||
+    profileStatus === "pending_human_review";
+
   const hasInitialKycPending =
-    verificationStatus === "pending_review" ||
-    (collection === "users" && customerStatus === "pending_review") ||
-    (collection === "drivers" && profileStatus === "pending_verification");
+    !isAlreadyHumanEscalated &&
+    (verificationStatus === "pending_review" ||
+      (collection === "users" && customerStatus === "pending_review") ||
+      (collection === "drivers" &&
+        (profileStatus === "pending_verification" ||
+          (verificationStatus === "pending" &&
+            Boolean(data.idFrontUrl || data.selfieUrl || data.kycData)))));
 
   let kind: SubmissionKind | null = null;
   if (hasInitialKycPending) {
@@ -322,7 +377,10 @@ export function detectPendingSubmission(
     pushImg("Government ID / NIN / License Front", idFrontUrl, kind === "initial_kyc");
     pushImg("Government ID Back", idBackUrl, false);
 
-    pushExp("ID / Driver License Expiry", data.idExpiryDate ?? data.licenseExpiry);
+    pushExp(
+      "ID / Driver License Expiry",
+      data.idExpiryDate ?? kyc.idExpiryDate ?? data.licenseExpiry
+    );
     pushExp("Driver Insurance Expiry", data.insuranceExpiry);
     pushExp("Driver Inspection Expiry", data.inspectionExpiry);
 
@@ -364,6 +422,10 @@ export function detectPendingSubmission(
     renewalKeys: pendingRenewalKeys,
   });
 
+  const hasVehicleEvidence =
+    collection === "drivers" &&
+    (vehicleDocs.length > 0 || Boolean(mergedFields.plateNumber));
+
   return {
     kind,
     collection,
@@ -372,6 +434,7 @@ export function detectPendingSubmission(
     fields: mergedFields,
     imageEntries,
     submittedExpiryDates,
+    hasVehicleEvidence,
     renewalKeys: pendingRenewalKeys,
   };
 }
@@ -388,6 +451,7 @@ export function enforceAiVerificationGuardrails(params: {
   config: AiVerificationConfig;
   submissionKind: SubmissionKind;
   isDriver: boolean;
+  hasVehicleEvidence?: boolean;
   modelOutput: AiModelRawOutput | null;
   missingOrUnreadableImages: string[];
   submittedExpiryDates: Array<{ label: string; isoDate: string }>;
@@ -399,6 +463,7 @@ export function enforceAiVerificationGuardrails(params: {
     config,
     submissionKind,
     isDriver,
+    hasVehicleEvidence = true,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates,
@@ -475,7 +540,7 @@ export function enforceAiVerificationGuardrails(params: {
     const requiredCheckKeys: Array<keyof Omit<AiVerificationChecks, "notExpired">> =
       submissionKind === "document_renewal"
         ? ["documentLegibilityAndAuthenticity"]
-        : isDriver
+        : isDriver && hasVehicleEvidence
           ? [
               "faceMatch",
               "nameMatch",
@@ -547,76 +612,443 @@ export function enforceAiVerificationGuardrails(params: {
 }
 
 // =============================================================================
-// CONFIG & SECRET ACCESSORS
+// UNIFIED HUB AI CONTROL CENTER CONFIG & SECRET ACCESSORS
 // =============================================================================
 
-export async function getAiVerificationConfig(): Promise<AiVerificationConfig> {
-  try {
-    const snap = await db().doc("system_config/ai_verification").get();
-    if (snap.exists && snap.data()) {
-      const d = snap.data()!;
-      return {
-        autoApproveEnabled:
-          typeof d.autoApproveEnabled === "boolean"
-            ? d.autoApproveEnabled
-            : DEFAULT_AI_VERIFICATION_CONFIG.autoApproveEnabled,
-        confidenceThreshold:
-          typeof d.confidenceThreshold === "number" &&
-          Number.isFinite(d.confidenceThreshold)
-            ? Math.max(0.8, Math.min(0.99, d.confidenceThreshold))
-            : DEFAULT_AI_VERIFICATION_CONFIG.confidenceThreshold,
-        checkConfidenceThreshold:
-          typeof d.checkConfidenceThreshold === "number" &&
-          Number.isFinite(d.checkConfidenceThreshold)
-            ? Math.max(0.75, Math.min(0.99, d.checkConfidenceThreshold))
-            : DEFAULT_AI_VERIFICATION_CONFIG.checkConfidenceThreshold,
-        model:
-          typeof d.model === "string" && d.model.trim()
-            ? d.model.trim()
-            : DEFAULT_AI_VERIFICATION_CONFIG.model,
-        useVertexFallback:
-          typeof d.useVertexFallback === "boolean"
-            ? d.useVertexFallback
-            : DEFAULT_AI_VERIFICATION_CONFIG.useVertexFallback,
-      };
-    }
-  } catch (err) {
-    console.warn("getAiVerificationConfig fallback to defaults:", err);
+const ALLOWED_AI_MODELS = new Set([
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+]);
+
+export async function assertSuperAdmin(
+  auth: { uid: string; token?: Record<string, any> } | undefined | null
+): Promise<void> {
+  if (!auth?.uid) {
+    throw new HttpsError(
+      "permission-denied",
+      "Only Super Admins can access AI Control Center settings."
+    );
   }
-  return { ...DEFAULT_AI_VERIFICATION_CONFIG };
+  const tok = (auth.token ?? {}) as Record<string, unknown>;
+  const email = String(tok.email ?? "").trim().toLowerCase();
+  const firebaseInfo = (tok.firebase ?? {}) as Record<string, any>;
+  const isGoogle = firebaseInfo.sign_in_provider === "google.com";
+  const emailVerified = tok.email_verified === true || isGoogle;
+
+  if (
+    emailVerified &&
+    (isPlatformOwnerEmail(email) ||
+      (process.env.OWNER_EMAIL &&
+        email === process.env.OWNER_EMAIL.trim().toLowerCase()))
+  ) {
+    return;
+  }
+
+  const role = String(tok.role ?? tok.adminRole ?? "").toUpperCase();
+  if (
+    tok.superAdmin === true ||
+    tok.isSuperAdmin === true ||
+    role === "SUPER_ADMIN" ||
+    role === "ROLE_SUPER_ADMIN" ||
+    role === "SUPER"
+  ) {
+    return;
+  }
+
+  if (email && emailVerified) {
+    try {
+      const snap = await db().collection("hub_staff").doc(email).get();
+      const s = snap.exists ? snap.data() : undefined;
+      const staffRole = String(s?.role ?? "").trim().toLowerCase();
+      const staffStatus = String(s?.status ?? "active").trim().toLowerCase();
+      if (
+        snap.exists &&
+        s?.active === true &&
+        staffStatus !== "revoked" &&
+        staffStatus !== "suspended" &&
+        staffStatus !== "inactive" &&
+        (staffRole === "super" || staffRole === "owner" || staffRole === "super_admin")
+      ) {
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  throw new HttpsError(
+    "permission-denied",
+    "Restricted to Super Admins only."
+  );
 }
 
-async function getGeminiApiKey(): Promise<string> {
+export async function getUnifiedAiSettings(): Promise<UnifiedAiSettings> {
   try {
-    const snap = await db().doc("secure_secrets/ai_verification_config").get();
+    const [settingsSnap, legacySnap] = await Promise.all([
+      db().doc("system_config/ai_settings").get(),
+      db().doc("system_config/ai_verification").get(),
+    ]);
+    const s = (settingsSnap.exists ? settingsSnap.data() : {}) as Record<string, unknown>;
+    const leg = (legacySnap.exists ? legacySnap.data() : {}) as Record<string, unknown>;
+
+    const resolveModel = (raw: unknown, fb: string): string => {
+      const m = typeof raw === "string" ? raw.trim() : "";
+      return m && ALLOWED_AI_MODELS.has(m) ? m : fb;
+    };
+
+    const rawKycPrompt =
+      typeof s.kycSystemPrompt === "string" && s.kycSystemPrompt.trim()
+        ? s.kycSystemPrompt.trim()
+        : DEFAULT_KYC_SYSTEM_PROMPT;
+    const rawSupportPrompt =
+      typeof s.supportSystemPrompt === "string" && s.supportSystemPrompt.trim()
+        ? s.supportSystemPrompt.trim()
+        : DEFAULT_SUPPORT_SYSTEM_PROMPT;
+
+    const kycEnabled =
+      typeof s.kycAiEnabled === "boolean"
+        ? s.kycAiEnabled
+        : typeof leg.autoApproveEnabled === "boolean"
+          ? leg.autoApproveEnabled
+          : DEFAULT_UNIFIED_AI_SETTINGS.kycAiEnabled;
+
+    return {
+      useSharedApiKey:
+        typeof s.useSharedApiKey === "boolean"
+          ? s.useSharedApiKey
+          : DEFAULT_UNIFIED_AI_SETTINGS.useSharedApiKey,
+      supportAiEnabled:
+        typeof s.supportAiEnabled === "boolean"
+          ? s.supportAiEnabled
+          : DEFAULT_UNIFIED_AI_SETTINGS.supportAiEnabled,
+      supportModelId: resolveModel(
+        s.supportModelId,
+        DEFAULT_UNIFIED_AI_SETTINGS.supportModelId
+      ),
+      supportSystemPrompt: rawSupportPrompt,
+      kycAiEnabled: kycEnabled,
+      kycModelId: resolveModel(
+        s.kycModelId ?? leg.model,
+        DEFAULT_UNIFIED_AI_SETTINGS.kycModelId
+      ),
+      kycSystemPrompt: rawKycPrompt,
+      confidenceThreshold:
+        typeof s.confidenceThreshold === "number" &&
+        Number.isFinite(s.confidenceThreshold)
+          ? Math.max(0.8, Math.min(0.99, s.confidenceThreshold))
+          : typeof leg.confidenceThreshold === "number" &&
+              Number.isFinite(leg.confidenceThreshold)
+            ? Math.max(0.8, Math.min(0.99, leg.confidenceThreshold))
+            : DEFAULT_UNIFIED_AI_SETTINGS.confidenceThreshold,
+      checkConfidenceThreshold:
+        typeof s.checkConfidenceThreshold === "number" &&
+        Number.isFinite(s.checkConfidenceThreshold)
+          ? Math.max(0.75, Math.min(0.99, s.checkConfidenceThreshold))
+          : typeof leg.checkConfidenceThreshold === "number" &&
+              Number.isFinite(leg.checkConfidenceThreshold)
+            ? Math.max(0.75, Math.min(0.99, leg.checkConfidenceThreshold))
+            : DEFAULT_UNIFIED_AI_SETTINGS.checkConfidenceThreshold,
+      useVertexFallback:
+        typeof s.useVertexFallback === "boolean"
+          ? s.useVertexFallback
+          : typeof leg.useVertexFallback === "boolean"
+            ? leg.useVertexFallback
+            : DEFAULT_UNIFIED_AI_SETTINGS.useVertexFallback,
+    };
+  } catch (err) {
+    console.warn("getUnifiedAiSettings fallback to defaults:", err);
+    return { ...DEFAULT_UNIFIED_AI_SETTINGS };
+  }
+}
+
+export async function getAiVerificationConfig(): Promise<AiVerificationConfig> {
+  const unified = await getUnifiedAiSettings();
+  return {
+    autoApproveEnabled: unified.kycAiEnabled,
+    confidenceThreshold: unified.confidenceThreshold,
+    checkConfidenceThreshold: unified.checkConfidenceThreshold,
+    model: unified.kycModelId,
+    useVertexFallback: unified.useVertexFallback,
+  };
+}
+
+/**
+ * Resolves the Gemini API key dynamically from `system_config/ai_settings`:
+ * - If `useSharedApiKey` is true -> uses `sharedGeminiApiKey`.
+ * - If `useSharedApiKey` is false -> uses `supportGeminiApiKey` or `kycGeminiApiKey`.
+ * - Falls back to legacy `secure_secrets/ai_verification_config` (KYC) or `process.env.GEMINI_API_KEY`
+ *   ONLY if the Hub config key is completely blank.
+ */
+export async function resolveGeminiApiKeyForService(
+  service: "kyc" | "support"
+): Promise<string> {
+  try {
+    const snap = await db().doc("system_config/ai_settings").get();
     if (snap.exists) {
-      const raw = snap.data()?.geminiApiKey;
-      if (isValidRawApiKey(raw)) return raw.trim();
+      const d = snap.data() ?? {};
+      const useShared = d.useSharedApiKey !== false;
+      const candidate = useShared
+        ? d.sharedGeminiApiKey
+        : service === "support"
+          ? d.supportGeminiApiKey
+          : d.kycGeminiApiKey;
+      if (isValidRawApiKey(candidate)) {
+        return candidate.trim();
+      }
     }
   } catch (err) {
-    console.warn("getGeminiApiKey secret read failed:", err);
+    console.warn(`resolveGeminiApiKeyForService(${service}) ai_settings read failed:`, err);
   }
+
+  if (service === "kyc") {
+    try {
+      const legacySecret = await db().doc("secure_secrets/ai_verification_config").get();
+      const raw = legacySecret.data()?.geminiApiKey;
+      if (isValidRawApiKey(raw)) return raw.trim();
+    } catch (err) {
+      console.warn("legacy secure_secrets/ai_verification_config read failed:", err);
+    }
+  }
+
   const envKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENAI_API_KEY ?? "";
   return isValidRawApiKey(envKey) ? envKey.trim() : "";
 }
 
 // =============================================================================
-// HUB ADMIN CALLABLES (MASKED SECRET VAULT + KILL-SWITCH)
+// HUB ADMIN CALLABLES (AI CONTROL CENTER + MASKED KEY PREVIEWS)
 // =============================================================================
 
-export const getAiVerificationConfigStatus = hubAdminOnCall(async (request) => {
-  await assertHubStaffOrAdmin(request.auth);
-  const [config, secretSnap] = await Promise.all([
-    getAiVerificationConfig(),
+export const getAiControlCenterConfig = hubAdminOnCall(async (request) => {
+  await assertSuperAdmin(request.auth);
+  const [settings, settingsSnap, legacySecretSnap] = await Promise.all([
+    getUnifiedAiSettings(),
+    db().doc("system_config/ai_settings").get(),
     db().doc("secure_secrets/ai_verification_config").get(),
   ]);
 
-  const secretData = secretSnap.exists ? secretSnap.data() ?? {} : {};
-  const rawKey = String(secretData.geminiApiKey ?? "").trim();
-  const configured = isValidRawApiKey(rawKey);
+  const rawDoc = (settingsSnap.exists ? settingsSnap.data() : {}) as Record<string, unknown>;
+  const legacyRaw = String(legacySecretSnap.data()?.geminiApiKey ?? "").trim();
+
+  const previewOf = (fieldName: string, maskedFieldName: string, fallbackKey = "") => {
+    const raw = String(rawDoc[fieldName] ?? "").trim() || fallbackKey;
+    const configured = isValidRawApiKey(raw);
+    const preview = configured
+      ? maskFirst4Last4(raw)
+      : String(rawDoc[maskedFieldName] ?? "").trim();
+    return { configured, preview };
+  };
+
+  const shared = previewOf("sharedGeminiApiKey", "sharedGeminiApiKeyMasked", legacyRaw);
+  const support = previewOf("supportGeminiApiKey", "supportGeminiApiKeyMasked");
+  const kyc = previewOf("kycGeminiApiKey", "kycGeminiApiKeyMasked", legacyRaw);
+
+  return {
+    settings,
+    keys: {
+      sharedConfigured: shared.configured,
+      sharedKeyPreview: shared.preview,
+      supportConfigured: support.configured,
+      supportKeyPreview: support.preview,
+      kycConfigured: kyc.configured,
+      kycKeyPreview: kyc.preview,
+    },
+  };
+});
+
+export interface SaveAiControlCenterConfigData {
+  useSharedApiKey?: boolean;
+  sharedGeminiApiKey?: string;
+  clearSharedApiKey?: boolean;
+  supportAiEnabled?: boolean;
+  supportModelId?: string;
+  supportSystemPrompt?: string;
+  supportGeminiApiKey?: string;
+  clearSupportApiKey?: boolean;
+  kycAiEnabled?: boolean;
+  kycModelId?: string;
+  kycSystemPrompt?: string;
+  kycGeminiApiKey?: string;
+  clearKycApiKey?: boolean;
+  confidenceThreshold?: number;
+  checkConfidenceThreshold?: number;
+  useVertexFallback?: boolean;
+}
+
+export const saveAiControlCenterConfig =
+  hubAdminOnCall<SaveAiControlCenterConfigData>(async (request) => {
+    await assertSuperAdmin(request.auth);
+
+    const actorUid = request.auth?.uid ?? "";
+    const actorEmail = String(request.auth?.token.email ?? "").trim();
+    const data = request.data ?? {};
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    const current = await getUnifiedAiSettings();
+
+    const pickModel = (raw: unknown, fb: string): string => {
+      const m = typeof raw === "string" ? raw.trim() : "";
+      return m && ALLOWED_AI_MODELS.has(m) ? m : fb;
+    };
+
+    const nextSettings: UnifiedAiSettings = {
+      useSharedApiKey:
+        typeof data.useSharedApiKey === "boolean"
+          ? data.useSharedApiKey
+          : current.useSharedApiKey,
+      supportAiEnabled:
+        typeof data.supportAiEnabled === "boolean"
+          ? data.supportAiEnabled
+          : current.supportAiEnabled,
+      supportModelId: pickModel(data.supportModelId, current.supportModelId),
+      supportSystemPrompt:
+        typeof data.supportSystemPrompt === "string" && data.supportSystemPrompt.trim()
+          ? data.supportSystemPrompt.trim()
+          : current.supportSystemPrompt,
+      kycAiEnabled:
+        typeof data.kycAiEnabled === "boolean"
+          ? data.kycAiEnabled
+          : current.kycAiEnabled,
+      kycModelId: pickModel(data.kycModelId, current.kycModelId),
+      kycSystemPrompt:
+        typeof data.kycSystemPrompt === "string" && data.kycSystemPrompt.trim()
+          ? data.kycSystemPrompt.trim()
+          : current.kycSystemPrompt,
+      confidenceThreshold:
+        typeof data.confidenceThreshold === "number" &&
+        Number.isFinite(data.confidenceThreshold)
+          ? Math.max(0.8, Math.min(0.99, Number(data.confidenceThreshold.toFixed(2))))
+          : current.confidenceThreshold,
+      checkConfidenceThreshold:
+        typeof data.checkConfidenceThreshold === "number" &&
+        Number.isFinite(data.checkConfidenceThreshold)
+          ? Math.max(
+              0.75,
+              Math.min(0.99, Number(data.checkConfidenceThreshold.toFixed(2)))
+            )
+          : current.checkConfidenceThreshold,
+      useVertexFallback:
+        typeof data.useVertexFallback === "boolean"
+          ? data.useVertexFallback
+          : current.useVertexFallback,
+    };
+
+    const settingsWrite: Record<string, unknown> = {
+      ...nextSettings,
+      updatedAt: now,
+      updatedBy: actorEmail || actorUid,
+    };
+
+    const applyKeyWrite = (
+      rawKey: unknown,
+      clearFlag: unknown,
+      field: string,
+      maskedField: string,
+      configuredField: string
+    ) => {
+      if (clearFlag === true) {
+        settingsWrite[field] = admin.firestore.FieldValue.delete();
+        settingsWrite[maskedField] = "";
+        settingsWrite[configuredField] = false;
+      } else if (isValidRawApiKey(rawKey)) {
+        const clean = rawKey.trim();
+        settingsWrite[field] = clean;
+        settingsWrite[maskedField] = maskFirst4Last4(clean);
+        settingsWrite[configuredField] = true;
+      }
+    };
+
+    applyKeyWrite(
+      data.sharedGeminiApiKey,
+      data.clearSharedApiKey,
+      "sharedGeminiApiKey",
+      "sharedGeminiApiKeyMasked",
+      "sharedKeyConfigured"
+    );
+    applyKeyWrite(
+      data.supportGeminiApiKey,
+      data.clearSupportApiKey,
+      "supportGeminiApiKey",
+      "supportGeminiApiKeyMasked",
+      "supportKeyConfigured"
+    );
+    applyKeyWrite(
+      data.kycGeminiApiKey,
+      data.clearKycApiKey,
+      "kycGeminiApiKey",
+      "kycGeminiApiKeyMasked",
+      "kycKeyConfigured"
+    );
+
+    await Promise.all([
+      db().doc("system_config/ai_settings").set(settingsWrite, { merge: true }),
+      db()
+        .doc("system_config/ai_verification")
+        .set(
+          {
+            autoApproveEnabled: nextSettings.kycAiEnabled,
+            confidenceThreshold: nextSettings.confidenceThreshold,
+            checkConfidenceThreshold: nextSettings.checkConfidenceThreshold,
+            model: nextSettings.kycModelId,
+            useVertexFallback: nextSettings.useVertexFallback,
+            updatedAt: now,
+            updatedBy: actorEmail || actorUid,
+          },
+          { merge: true }
+        ),
+    ]);
+
+    await writeOperationalAuditLog({
+      actorUid,
+      actorEmail,
+      action: "ai_control_center_config_updated",
+      targetCollection: "system_config",
+      targetDocId: "ai_settings",
+      reason: `sharedKey=${nextSettings.useSharedApiKey}, supportAi=${nextSettings.supportAiEnabled}(${nextSettings.supportModelId}), kycAi=${nextSettings.kycAiEnabled}(${nextSettings.kycModelId})`,
+    });
+
+    const latestSnap = await db().doc("system_config/ai_settings").get();
+    const latestData = (latestSnap.exists ? latestSnap.data() : {}) as Record<string, unknown>;
+    return {
+      success: true,
+      settings: nextSettings,
+      keys: {
+        sharedConfigured: isValidRawApiKey(latestData.sharedGeminiApiKey),
+        sharedKeyPreview: isValidRawApiKey(latestData.sharedGeminiApiKey)
+          ? maskFirst4Last4(String(latestData.sharedGeminiApiKey))
+          : "",
+        supportConfigured: isValidRawApiKey(latestData.supportGeminiApiKey),
+        supportKeyPreview: isValidRawApiKey(latestData.supportGeminiApiKey)
+          ? maskFirst4Last4(String(latestData.supportGeminiApiKey))
+          : "",
+        kycConfigured: isValidRawApiKey(latestData.kycGeminiApiKey),
+        kycKeyPreview: isValidRawApiKey(latestData.kycGeminiApiKey)
+          ? maskFirst4Last4(String(latestData.kycGeminiApiKey))
+          : "",
+      },
+    };
+  });
+
+export const getAiVerificationConfigStatus = hubAdminOnCall(async (request) => {
+  await assertHubStaffOrAdmin(request.auth);
+  const [config, settingsSnap, legacySecretSnap] = await Promise.all([
+    getAiVerificationConfig(),
+    db().doc("system_config/ai_settings").get(),
+    db().doc("secure_secrets/ai_verification_config").get(),
+  ]);
+
+  const settingsData = (settingsSnap.exists ? settingsSnap.data() : {}) as Record<string, unknown>;
+  const useShared = settingsData.useSharedApiKey !== false;
+  const hubKycRaw = String(
+    useShared ? settingsData.sharedGeminiApiKey ?? "" : settingsData.kycGeminiApiKey ?? ""
+  ).trim();
+  const legacyRaw = String(legacySecretSnap.data()?.geminiApiKey ?? "").trim();
+  const effectiveRaw = hubKycRaw || legacyRaw;
+  const configured = isValidRawApiKey(effectiveRaw);
   const keyPreview = configured
-    ? maskFirst4Last4(rawKey)
-    : String(secretData.geminiApiKeyMasked ?? "");
+    ? maskFirst4Last4(effectiveRaw)
+    : String(legacySecretSnap.data()?.geminiApiKeyMasked ?? "");
 
   return {
     configured,
@@ -645,9 +1077,8 @@ export const saveAiVerificationConfig =
     const now = admin.firestore.FieldValue.serverTimestamp();
 
     const current = await getAiVerificationConfig();
-    const allowedModels = new Set(["gemini-2.5-flash", "gemini-2.5-pro"]);
     const nextModel =
-      typeof data.model === "string" && allowedModels.has(data.model.trim())
+      typeof data.model === "string" && ALLOWED_AI_MODELS.has(data.model.trim())
         ? data.model.trim()
         : current.model;
 
@@ -676,16 +1107,32 @@ export const saveAiVerificationConfig =
           : current.useVertexFallback,
     };
 
-    await db()
-      .doc("system_config/ai_verification")
-      .set(
-        {
-          ...nextConfig,
-          updatedAt: now,
-          updatedBy: actorEmail || actorUid,
-        },
-        { merge: true }
-      );
+    await Promise.all([
+      db()
+        .doc("system_config/ai_verification")
+        .set(
+          {
+            ...nextConfig,
+            updatedAt: now,
+            updatedBy: actorEmail || actorUid,
+          },
+          { merge: true }
+        ),
+      db()
+        .doc("system_config/ai_settings")
+        .set(
+          {
+            kycAiEnabled: nextConfig.autoApproveEnabled,
+            kycModelId: nextConfig.model,
+            confidenceThreshold: nextConfig.confidenceThreshold,
+            checkConfidenceThreshold: nextConfig.checkConfidenceThreshold,
+            useVertexFallback: nextConfig.useVertexFallback,
+            updatedAt: now,
+            updatedBy: actorEmail || actorUid,
+          },
+          { merge: true }
+        ),
+    ]);
 
     let keyPreview: string | undefined;
     let configured: boolean | undefined;
@@ -752,73 +1199,117 @@ interface FetchedImage {
 
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
+async function downloadStorageObjectViaAdmin(
+  bucketName: string,
+  filePath: string
+): Promise<{ mimeType: string; base64Data: string } | null> {
+  try {
+    const [buf] = await admin.storage().bucket(bucketName).file(filePath).download();
+    if (!buf || buf.length === 0 || buf.length > MAX_IMAGE_BYTES) return null;
+    const lower = filePath.toLowerCase();
+    const mimeType = lower.endsWith(".png")
+      ? "image/png"
+      : lower.endsWith(".webp")
+        ? "image/webp"
+        : "image/jpeg";
+    return { mimeType, base64Data: buf.toString("base64") };
+  } catch {
+    return null;
+  }
+}
+
+export function extractFirebaseStorageRef(
+  url: string
+): { bucket: string; path: string } | null {
+  if (url.startsWith("gs://")) {
+    const withoutScheme = url.slice(5);
+    const slashIdx = withoutScheme.indexOf("/");
+    if (slashIdx <= 0) return null;
+    return {
+      bucket: withoutScheme.slice(0, slashIdx),
+      path: withoutScheme.slice(slashIdx + 1),
+    };
+  }
+  try {
+    const u = new URL(url);
+    if (u.hostname === "firebasestorage.googleapis.com") {
+      // /v0/b/<bucket>/o/<encodedPath>
+      const m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/);
+      if (m) {
+        return { bucket: decodeURIComponent(m[1]), path: decodeURIComponent(m[2]) };
+      }
+    }
+    if (u.hostname.endsWith(".firebasestorage.app")) {
+      const m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/);
+      if (m) {
+        return { bucket: decodeURIComponent(m[1]), path: decodeURIComponent(m[2]) };
+      }
+    }
+  } catch {
+    // not a URL
+  }
+  return null;
+}
+
 async function fetchImageAsBase64(url: string): Promise<{
   mimeType: string;
   base64Data: string;
 } | null> {
   if (!url) return null;
 
-  // Support gs:// paths via Firebase Admin Storage
-  if (url.startsWith("gs://")) {
-    const withoutScheme = url.slice(5);
-    const slashIdx = withoutScheme.indexOf("/");
-    if (slashIdx <= 0) return null;
-    const bucketName = withoutScheme.slice(0, slashIdx);
-    const filePath = withoutScheme.slice(slashIdx + 1);
-    const [buf] = await admin.storage().bucket(bucketName).file(filePath).download();
-    if (!buf || buf.length === 0 || buf.length > MAX_IMAGE_BYTES) return null;
-    const mimeType = filePath.toLowerCase().endsWith(".png")
-      ? "image/png"
-      : filePath.toLowerCase().endsWith(".webp")
-        ? "image/webp"
-        : "image/jpeg";
-    return { mimeType, base64Data: buf.toString("base64") };
+  const storageRef = extractFirebaseStorageRef(url);
+
+  // 1. Direct gs:// download via Firebase Admin SDK
+  if (url.startsWith("gs://") && storageRef) {
+    return downloadStorageObjectViaAdmin(storageRef.bucket, storageRef.path);
   }
 
-  // HTTPS fetch (works for Firebase Storage download URLs with tokens)
+  // 2. HTTPS fetch (with automatic Admin Storage fallback for Firebase Storage URLs)
   if (!url.startsWith("https://") && !url.startsWith("http://")) return null;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
     const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return null;
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_IMAGE_BYTES) {
-      return null;
+    if (res.ok) {
+      const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_IMAGE_BYTES) {
+        const contentType = (res.headers.get("content-type") || "image/jpeg")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        const mimeType = contentType.startsWith("image/")
+          ? contentType
+          : "image/jpeg";
+        return {
+          mimeType,
+          base64Data: Buffer.from(arrayBuf).toString("base64"),
+        };
+      }
     }
-    const contentType = (res.headers.get("content-type") || "image/jpeg")
-      .split(";")[0]
-      .trim()
-      .toLowerCase();
-    const mimeType = contentType.startsWith("image/")
-      ? contentType
-      : "image/jpeg";
-    return {
-      mimeType,
-      base64Data: Buffer.from(arrayBuf).toString("base64"),
-    };
   } catch {
-    return null;
+    // fall through to Admin Storage fallback if URL is a Firebase Storage object
   } finally {
     clearTimeout(timeout);
   }
+
+  if (storageRef) {
+    return downloadStorageObjectViaAdmin(storageRef.bucket, storageRef.path);
+  }
+  return null;
 }
 
 async function callGeminiMultimodal(params: {
   config: AiVerificationConfig;
+  kycSystemPrompt: string;
   submission: DetectedSubmission;
   images: FetchedImage[];
   todayIso: string;
 }): Promise<AiModelRawOutput> {
-  const { config, submission, images, todayIso } = params;
+  const { config, kycSystemPrompt, submission, images, todayIso } = params;
 
-  const systemPrompt = [
-    "You are SeSe Technology Ltd's automated first-pass KYC & vehicle document verification engine.",
-    "STRICT RULE: You may ONLY output decision 'AUTO_APPROVE' or 'ESCALATE_TO_HUMAN'. You are strictly forbidden from rejecting any user.",
-    "Only output 'AUTO_APPROVE' if EVERY relevant check is 100% clear, authentic, sharp, uncropped, non-expired (expiry > today), and matches the typed profile fields with >= 0.90 overall confidence.",
-    "If ANY detail is blurry, cropped, mismatched (even minor spelling differences), missing, suspicious, or expired, output 'ESCALATE_TO_HUMAN' and list concrete, helpful humanReviewReasons.",
+  const schemaContract = [
     `Today's UTC date is ${todayIso}.`,
-    "Return ONLY valid JSON matching this exact schema:",
+    "Return ONLY valid JSON matching this exact schema (no markdown fences):",
     JSON.stringify({
       decision: "AUTO_APPROVE | ESCALATE_TO_HUMAN",
       overallConfidence: 0.95,
@@ -834,10 +1325,16 @@ async function callGeminiMultimodal(params: {
     }),
   ].join("\n");
 
+  const fullPromptPrefix = [
+    kycSystemPrompt.trim() || DEFAULT_KYC_SYSTEM_PROMPT,
+    schemaContract,
+  ].join("\n\n");
+
   const userSummary = JSON.stringify(
     {
       submissionKind: submission.kind,
       accountType: submission.collection === "drivers" ? "driver" : "customer",
+      hasVehicleEvidence: Boolean(submission.hasVehicleEvidence),
       todayUtcDate: todayIso,
       submittedFields: submission.fields,
       submittedExpiryDates: submission.submittedExpiryDates,
@@ -848,7 +1345,7 @@ async function callGeminiMultimodal(params: {
   );
 
   const parts: Array<Record<string, unknown>> = [
-    { text: `${systemPrompt}\n\nSubmitted Profile & Document Data:\n${userSummary}` },
+    { text: `${fullPromptPrefix}\n\nSubmitted Profile & Document Data:\n${userSummary}` },
   ];
   for (const img of images) {
     parts.push({ text: `Image Label: ${img.label}` });
@@ -868,64 +1365,77 @@ async function callGeminiMultimodal(params: {
     },
   };
 
-  const apiKey = await getGeminiApiKey();
-  let endpoint = "";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
+  const apiKey = await resolveGeminiApiKeyForService("kyc");
+  const modelsToTry = Array.from(
+    new Set([config.model || "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash"])
+  );
 
-  if (apiKey) {
-    endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  } else if (config.useVertexFallback) {
-    const projectId =
-      process.env.GCLOUD_PROJECT ||
-      process.env.GCP_PROJECT ||
-      admin.app().options.projectId ||
-      "sese-ride";
-    const credential = admin.app().options.credential;
-    const tokenRes = credential ? await credential.getAccessToken() : null;
-    if (!tokenRes?.access_token) {
-      throw new Error(
-        "No Gemini API key configured and Vertex AI service account token unavailable."
-      );
-    }
-    headers["Authorization"] = `Bearer ${tokenRes.access_token}`;
-    endpoint = `https://us-central1-aiplatform.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/locations/us-central1/publishers/google/models/${encodeURIComponent(config.model)}:generateContent`;
-  } else {
-    throw new Error("Gemini API key not configured in SeSe Hub.");
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 180)}`);
-    }
-    const json = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
+  let lastError: Error | null = null;
+  for (const modelName of modelsToTry) {
+    let endpoint = "";
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
     };
-    const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    if (!rawText.trim()) {
-      throw new Error("Gemini returned empty response text.");
+
+    if (apiKey) {
+      endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    } else if (config.useVertexFallback) {
+      const projectId =
+        process.env.GCLOUD_PROJECT ||
+        process.env.GCP_PROJECT ||
+        admin.app().options.projectId ||
+        "sese-ride";
+      const credential = admin.app().options.credential;
+      const tokenRes = credential ? await credential.getAccessToken() : null;
+      if (!tokenRes?.access_token) {
+        throw new Error(
+          "No Gemini API key configured in SeSe Hub and Vertex AI service account token unavailable."
+        );
+      }
+      headers["Authorization"] = `Bearer ${tokenRes.access_token}`;
+      endpoint = `https://us-central1-aiplatform.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/locations/us-central1/publishers/google/models/${encodeURIComponent(modelName)}:generateContent`;
+    } else {
+      throw new Error("Gemini API key not configured in SeSe Hub.");
     }
-    const cleaned = rawText
-      .trim()
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/\s*```$/i, "");
-    return JSON.parse(cleaned) as AiModelRawOutput;
-  } finally {
-    clearTimeout(timeout);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        lastError = new Error(`Gemini (${modelName}) HTTP ${res.status}: ${errText.slice(0, 180)}`);
+        // Retry fallback model only on rate limit / unavailable model status
+        if (res.status === 429 || res.status === 404 || res.status === 503) {
+          continue;
+        }
+        throw lastError;
+      }
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      if (!rawText.trim()) {
+        throw new Error(`Gemini (${modelName}) returned empty response text.`);
+      }
+      const cleaned = rawText
+        .trim()
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/\s*```$/i, "");
+      return JSON.parse(cleaned) as AiModelRawOutput;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+  throw lastError ?? new Error("All Gemini KYC models failed.");
 }
 
 // =============================================================================
@@ -977,15 +1487,24 @@ async function notifyApprovedUser(params: {
   ]);
 }
 
-async function applyAutoApproval(params: {
+export function formatVerifierTag(modelId: string): string {
+  const clean = String(modelId ?? "").trim().toLowerCase();
+  if (!clean || clean === "gemini-3.5-flash-lite") {
+    return "ai_gemini_3_5_flash_lite";
+  }
+  return `ai_${clean.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`;
+}
+
+export async function applyAutoApproval(params: {
   submission: DetectedSubmission;
   afterData: Record<string, unknown>;
   report: AiReviewReport;
 }): Promise<void> {
   const { submission, afterData, report } = params;
-  const { collection, uid, kind, submissionHash } = submission;
+  const { collection, uid, kind, submissionHash, hasVehicleEvidence } = submission;
   const now = admin.firestore.FieldValue.serverTimestamp();
   const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+  const verifierTag = formatVerifierTag(report.model);
 
   const userRef = db().collection("users").doc(uid);
   const driverRef = db().collection("drivers").doc(uid);
@@ -1004,8 +1523,9 @@ async function applyAutoApproval(params: {
         complianceBlockedReason: "",
         rejectionReason: "",
         kycRejectionReason: "",
-        verifiedBy: "ai_auto_verifier",
-        reviewedBy: "ai_auto_verifier",
+        aiEscalationReason: "",
+        verifiedBy: verifierTag,
+        reviewedBy: verifierTag,
         reviewedAt: now,
         verificationReviewedAt: now,
         aiReviewReport: storedReport,
@@ -1024,20 +1544,23 @@ async function applyAutoApproval(params: {
       await userRef.set(payload, { merge: true });
     } else {
       const pendingPhoto = String(afterData.pendingPhotoUrl ?? "").trim();
+      const approveVehicleToo =
+        hasVehicleEvidence === true || afterData.isVehicleVerified === true;
       const payload: Record<string, unknown> = {
         verificationStatus: "approved",
         profileStatus: "approved",
         isPendingReview: false,
         isProfileVerified: true,
-        isVehicleVerified: true,
-        canGoOnline: true,
+        isVehicleVerified: approveVehicleToo,
+        canGoOnline: approveVehicleToo,
         isActive: true,
         complianceBlocked: false,
         complianceBlockedReason: "",
         rejectionReason: "",
         profileRejectionReason: "",
-        verifiedBy: "ai_auto_verifier",
-        reviewedBy: "ai_auto_verifier",
+        aiEscalationReason: "",
+        verifiedBy: verifierTag,
+        reviewedBy: verifierTag,
         reviewedAt: now,
         profileApprovedAt: now,
         aiReviewReport: storedReport,
@@ -1088,8 +1611,9 @@ async function applyAutoApproval(params: {
       hasPendingProfileUpdate: false,
       pendingUpdateStatus: "approved",
       profileUpdateRejectionReason: "",
-      verifiedBy: "ai_auto_verifier",
-      reviewedBy: "ai_auto_verifier",
+      aiEscalationReason: "",
+      verifiedBy: verifierTag,
+      reviewedBy: verifierTag,
       reviewedAt: now,
       aiReviewReport: storedReport,
       aiReviewSummary: report.aiReviewSummary,
@@ -1117,8 +1641,9 @@ async function applyAutoApproval(params: {
       compliancePaused: false,
       gracePeriodExpiresAt: null,
       graceDayUsedForCurrentExpiry: false,
-      verifiedBy: "ai_auto_verifier",
-      reviewedBy: "ai_auto_verifier",
+      aiEscalationReason: "",
+      verifiedBy: verifierTag,
+      reviewedBy: verifierTag,
       reviewedAt: now,
       aiReviewReport: storedReport,
       aiReviewSummary: report.aiReviewSummary,
@@ -1174,7 +1699,7 @@ async function applyAutoApproval(params: {
   }
 
   await writeOperationalAuditLog({
-    actorUid: "ai_auto_verifier",
+    actorUid: verifierTag,
     actorEmail: "ai_auto_verifier@sesetech.com",
     action: "ai_auto_approved",
     targetCollection: collection,
@@ -1185,28 +1710,44 @@ async function applyAutoApproval(params: {
   await notifyApprovedUser({ collection, uid, submissionKind: kind });
 }
 
-async function applyHumanEscalation(params: {
+export async function applyHumanEscalation(params: {
   submission: DetectedSubmission;
   report: AiReviewReport;
 }): Promise<void> {
   const { submission, report } = params;
-  const { collection, uid, submissionHash } = submission;
+  const { collection, uid, kind, submissionHash } = submission;
   const now = admin.firestore.FieldValue.serverTimestamp();
   const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+  const escalationReason =
+    report.humanReviewReasons.join(" | ") ||
+    "Submission requires manual human verification in SeSe Hub.";
 
-  // NEVER auto-reject: keep status in pending_review and attach structured AI findings
-  await db()
-    .collection(collection)
-    .doc(uid)
-    .set(
-      {
-        aiReviewReport: storedReport,
-        aiReviewSummary: report.aiReviewSummary,
-        aiCheckSubmissionHash: submissionHash,
-        aiCheckedAt: now,
-      },
-      { merge: true }
-    );
+  // NEVER auto-reject: route submission explicitly to `pending_human_review`
+  // with a clear human-readable `aiEscalationReason` for Hub staff.
+  const escalationPayload: Record<string, unknown> = {
+    aiEscalationReason: escalationReason,
+    aiReviewReport: storedReport,
+    aiReviewSummary: report.aiReviewSummary,
+    aiCheckSubmissionHash: submissionHash,
+    aiCheckedAt: now,
+    updatedAt: now,
+  };
+
+  if (kind === "initial_kyc") {
+    escalationPayload.verificationStatus = "pending_human_review";
+    escalationPayload.isPendingReview = true;
+    if (collection === "users") {
+      escalationPayload.customerVerificationStatus = "pending_human_review";
+    } else {
+      escalationPayload.profileStatus = "pending_human_review";
+    }
+  } else if (kind === "document_renewal") {
+    escalationPayload.documentRenewalStatus = "pending_human_review";
+  } else if (kind === "profile_update") {
+    escalationPayload.pendingUpdateStatus = "pending_human_review";
+  }
+
+  await db().collection(collection).doc(uid).set(escalationPayload, { merge: true });
 }
 
 // =============================================================================
@@ -1249,15 +1790,23 @@ async function handleVerificationWrite(
     return;
   }
 
-  const config = await getAiVerificationConfig();
+  const unifiedSettings = await getUnifiedAiSettings();
+  const config: AiVerificationConfig = {
+    autoApproveEnabled: unifiedSettings.kycAiEnabled,
+    confidenceThreshold: unifiedSettings.confidenceThreshold,
+    checkConfidenceThreshold: unifiedSettings.checkConfidenceThreshold,
+    model: unifiedSettings.kycModelId,
+    useVertexFallback: unifiedSettings.useVertexFallback,
+  };
   const todayIso = new Date().toISOString().slice(0, 10);
 
-  // If AI Auto-Approval kill-switch is OFF, record escalation immediately without wasting AI quota
+  // If AI KYC Verification is OFF, route to `pending_human_review` without spending API quota
   if (!config.autoApproveEnabled) {
     const report = enforceAiVerificationGuardrails({
       config,
       submissionKind: submission.kind,
       isDriver: collection === "drivers",
+      hasVehicleEvidence: Boolean(submission.hasVehicleEvidence),
       modelOutput: null,
       missingOrUnreadableImages: [],
       submittedExpiryDates: submission.submittedExpiryDates,
@@ -1296,6 +1845,7 @@ async function handleVerificationWrite(
     try {
       modelOutput = await callGeminiMultimodal({
         config,
+        kycSystemPrompt: unifiedSettings.kycSystemPrompt,
         submission,
         images: fetchedImages,
         todayIso,
@@ -1315,6 +1865,7 @@ async function handleVerificationWrite(
     config,
     submissionKind: submission.kind,
     isDriver: collection === "drivers",
+    hasVehicleEvidence: Boolean(submission.hasVehicleEvidence),
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates: submission.submittedExpiryDates,

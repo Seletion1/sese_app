@@ -63,7 +63,10 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
   Widget _buildCollectionList(String collection) {
     final stream = _db
         .collection(collection)
-        .where('verifiedBy', isEqualTo: 'ai_auto_verifier')
+        .where('verifiedBy', whereIn: const [
+          'ai_gemini_3_5_flash_lite',
+          'ai_auto_verifier',
+        ])
         .limit(100)
         .snapshots();
 

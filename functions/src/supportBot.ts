@@ -3,43 +3,41 @@ import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
 
 import { guardedOnCall } from "./accountGuard";
+import {
+  DEFAULT_SUPPORT_SYSTEM_PROMPT,
+  getUnifiedAiSettings,
+  resolveGeminiApiKeyForService,
+} from "./aiVerification";
 import { assertHubStaffOrAdmin } from "./verification";
 import {
-  respondTo,
+  isSafetyIssue,
   SAFETY_REPLY,
   HANDOVER_TEXT,
   buildLivePolicyGroundingPrompt,
 } from "./supportBrain";
 
 /**
- * SeSe Support Chat — AI Level-1 triage and live-agent escalation.
+ * SeSe Support Chat — Live Gemini AI (`gemini-3.5-flash-lite`) & Human Escalation.
  *
  * Trigger: a `senderType == 'user'` write to
- * `support_chats/{chatId}/messages/{messageId}` while the chat
- * `status` is `'ai_active'`.
+ * `support_chats/{chatId}/messages/{messageId}`.
  *
  * Flow:
- *  - `supportBrain.respondTo` (deterministic, NO external API) classifies the
- *    message and either answers from the curated knowledge base / live
- *    Firestore state, or returns "escalate" with a reason.
- *  - Answer → AI message (`senderType: 'ai'`, `senderId: 'ai_assistant'`,
- *    plus a `topic` so the hub can see what the bot thought it was about).
- *  - Escalate → chat flips to `pending_agent`, a handover message posts
- *    (safety issues get safety-specific wording), an in-app notification is
- *    written for the user, and a high-priority FCM push fires to the
- *    `admin_support_alerts` topic so sese_hub agents are dispatched.
- *
- * An LLM is OPTIONAL and OFF by default. Set `SUPPORT_BOT_USE_LLM=true` and
- * provision `GEMINI_API_KEY` to consult a model for messages the engine
- * declines. With no key the assistant is fully functional — that is the point
- * of `supportBrain`.
+ *  - Exits immediately if `chat.escalatedToHuman === true` (or `status !== 'ai_active'`)
+ *    or `settings.supportAiEnabled === false`.
+ *  - Reads active API key (`useSharedApiKey ? sharedGeminiApiKey : supportGeminiApiKey`,
+ *    fallback `process.env.GEMINI_API_KEY`), `supportModelId` (default `gemini-3.5-flash-lite`),
+ *    and `supportSystemPrompt` dynamically from `system_config/ai_settings`.
+ *  - Injects user's live role (`customer` vs `driver`), verification status, active trip status,
+ *    live Hub policies, and the last 10 chat turns.
+ *  - Calls `supportModelId` with automatic fallback to `gemini-4-hydrogen` if rate-limited (`429`).
+ *  - Writes response back (`senderType: 'ai'`, `awaitingAiReply: false`), or escalates
+ *    (`escalatedToHuman: true`, `status: 'pending_agent'`) and alerts Hub staff via FCM.
  */
 
 const db = () => admin.firestore();
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-const GEMINI_URL =
-  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const HUMAN_REQUEST_PHRASE = "please connect me to a human support agent";
 
 /**
  * Legacy keyword escalation list.
@@ -90,60 +88,178 @@ export function parseGeminiReply(raw: string): { needsHuman: boolean; reply: str
  * is a thin persona wrapper so a model, if ever enabled, is told to defer to
  * those facts rather than invent its own.
  */
-const BASE_SYSTEM_INSTRUCTION = `You are the SeSe Virtual Support Assistant for a ride-hailing and delivery platform (Nigeria). Be concise, polite, and helpful. Reply in plain language, matching the user's language.
-
-STRICT GROUNDING RULES:
-1. Quote ONLY the live values provided in the [LIVE SESE HUB PLATFORM RULES] block below or earlier AI messages in this conversation.
-2. NEVER invent, guess, or recall old/hardcoded fares, top-up ceilings (never say ₦500,000 for top-ups), daily caps, cooldown durations, fees, or policies.
-3. Clearly distinguish between Customer Mode (direct per-trip payments with NO stored customer wallet) and Driver Mode (non-withdrawable Driver Sese Credits for commission settlement).
-4. If a user asks about a rule or policy NOT stated in the live rules block, set needsHuman: true and offer to connect them to a human support agent.
-
-ESCALATE (needsHuman: true) when the user asks for a human, or the issue involves accidents, injury, crime, theft, money disputes, refunds, blocked/suspended accounts, or anything you cannot answer strictly from the stated facts.
-
-REPLY FORMAT: strict JSON only, no markdown fences:
-{"needsHuman": <true|false>, "reply": "<1-3 sentence user-facing reply>"}`;
-
-async function askGemini(
-  userText: string,
-  history: Array<{ senderType: string; text: string }>,
+/**
+ * Builds live account verification + active trip status context for the AI prompt.
+ */
+async function buildLiveUserSupportContext(
+  userId: string,
   userRole: "customer" | "driver"
-): Promise<{ needsHuman: boolean; reply: string } | null> {
-  const apiKey = process.env.GEMINI_API_KEY;
+): Promise<string> {
+  if (!userId) return "User Role: Unknown\nVerification Status: Unknown\nActive Trip: None";
+  try {
+    const [uSnap, dSnap, custTripSnap, drvTripSnap, partTripSnap] = await Promise.all([
+      db().collection("users").doc(userId).get().catch(() => null),
+      userRole === "driver"
+        ? db().collection("drivers").doc(userId).get().catch(() => null)
+        : Promise.resolve(null),
+      db().collection("trips").where("customerId", "==", userId).limit(5).get().catch(() => null),
+      userRole === "driver"
+        ? db().collection("trips").where("driverId", "==", userId).limit(5).get().catch(() => null)
+        : Promise.resolve(null),
+      db().collection("trips").where("participantUids", "array-contains", userId).limit(5).get().catch(() => null),
+    ]);
+
+    const u = (uSnap?.exists ? uSnap.data() : {}) as Record<string, unknown>;
+    const d = (dSnap?.exists ? dSnap.data() : {}) as Record<string, unknown>;
+
+    const customerVerif = String(
+      u.customerVerificationStatus ?? u.verificationStatus ?? (u.isVerifiedCustomer === true ? "verified" : "unverified")
+    );
+    const driverVerif = String(
+      d.verificationStatus ?? d.profileStatus ?? (d.isProfileVerified === true ? "approved" : "unverified")
+    );
+    const verifLine =
+      userRole === "driver"
+        ? `Driver Profile Verification: ${driverVerif} (profileVerified=${d.isProfileVerified === true}, vehicleVerified=${d.isVehicleVerified === true}, canGoOnline=${d.canGoOnline === true}${d.aiEscalationReason ? `, escalationReason="${String(d.aiEscalationReason)}"` : ""})`
+        : `Customer Verification: ${customerVerif} (isVerifiedCustomer=${u.isVerifiedCustomer === true}${u.aiEscalationReason ? `, escalationReason="${String(u.aiEscalationReason)}"` : ""})`;
+
+    const allTrips = [
+      ...(custTripSnap?.docs ?? []),
+      ...(drvTripSnap?.docs ?? []),
+      ...(partTripSnap?.docs ?? []),
+    ];
+    const LIVE_TRIP_STATUSES = new Set([
+      "SEARCHING_DRIVER",
+      "WAITING_FOR_ACCEPTANCE",
+      "MARKETPLACE_OPEN",
+      "MARKETPLACE_LIST",
+      "BIDDING",
+      "DRIVER_ACCEPTED",
+      "DRIVER_ARRIVING",
+      "DRIVER_ARRIVED",
+      "IN_PROGRESS",
+      "PENDING_CUSTOMER_APPROVAL",
+      "PENDING_PAYMENT",
+    ]);
+    let activeTripSummary = "None";
+    for (const docSnap of allTrips) {
+      const td = docSnap.data() ?? {};
+      const st = String(td.status ?? "").toUpperCase();
+      if (LIVE_TRIP_STATUSES.has(st)) {
+        activeTripSummary = `Trip ${docSnap.id}: status=${td.status}, service=${td.serviceType ?? "ride"}, fare=${td.fareFormatted ?? td.totalFare ?? ""}, payment=${td.paymentMethod ?? "cash"}, pickup="${String(td.pickupAddress ?? "").slice(0, 60)}", dropoff="${String(td.dropoffAddress ?? "").slice(0, 60)}"`;
+        break;
+      }
+    }
+
+    const name = String(u.fullName ?? d.fullName ?? "SeSe User").trim();
+    const seqId = String(d.sequentialId ?? u.sequentialId ?? u.customerSequentialId ?? "").trim();
+
+    return [
+      "[LIVE USER & TRIP CONTEXT]",
+      `User Name: ${name}${seqId ? ` (ID: ${seqId})` : ""}`,
+      `Active Mode / Role: ${userRole === "driver" ? "Driver Mode" : "Customer Mode"}`,
+      verifLine,
+      `Active Trip Status: ${activeTripSummary}`,
+    ].join("\n");
+  } catch (err) {
+    console.warn("buildLiveUserSupportContext failed:", err);
+    return `Active Mode / Role: ${userRole === "driver" ? "Driver Mode" : "Customer Mode"}`;
+  }
+}
+
+async function askLiveGeminiSupport(params: {
+  userText: string;
+  history: Array<{ senderType: string; text: string }>;
+  userId: string;
+  userRole: "customer" | "driver";
+  apiKey: string;
+  modelId: string;
+  supportSystemPrompt: string;
+}): Promise<{ needsHuman: boolean; reply: string } | null> {
+  const { userText, history, userId, userRole, apiKey, modelId, supportSystemPrompt } = params;
   if (!apiKey) return null;
 
-  const livePolicyBlock = await buildLivePolicyGroundingPrompt(userRole);
-  const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\n${livePolicyBlock}`;
+  const [livePolicyBlock, liveUserContext] = await Promise.all([
+    buildLivePolicyGroundingPrompt(userRole),
+    buildLiveUserSupportContext(userId, userRole),
+  ]);
+
+  const jsonContract = [
+    "REPLY FORMAT: Strict JSON only, no markdown fences:",
+    '{"needsHuman": <true|false>, "reply": "<concise helpful reply matching user language>"}',
+  ].join("\n");
+
+  const systemInstruction = [
+    supportSystemPrompt.trim() || DEFAULT_SUPPORT_SYSTEM_PROMPT,
+    livePolicyBlock,
+    liveUserContext,
+    jsonContract,
+  ].join("\n\n");
 
   const contents = [
-    ...history.slice(-8).map((turn) => ({
+    ...history.slice(-10).map((turn) => ({
       role: turn.senderType === "user" ? "user" : "model",
       parts: [{ text: turn.text }],
     })),
     { role: "user", parts: [{ text: userText }] },
   ];
 
-  const res = await fetch(`${GEMINI_URL}?key=${encodeURIComponent(apiKey)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: { temperature: 0.3, maxOutputTokens: 320 },
-    }),
-  });
-  if (!res.ok) {
-    console.warn(`supportBot: Gemini HTTP ${res.status}`);
-    return null;
+  const modelsToTry = Array.from(
+    new Set([modelId || "gemini-3.5-flash-lite", "gemini-4-hydrogen"])
+  );
+
+  for (const candidateModel of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 400,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        console.warn(`supportBot: ${candidateModel} HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+        if (res.status === 429 || res.status === 503 || res.status === 404) {
+          continue; // Automatic rate-limit / unavailable fallback to next model (e.g., gemini-4-hydrogen)
+        }
+        return null;
+      }
+
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("")
+        .trim();
+      if (!text) continue;
+
+      const parsed = parseGeminiReply(text);
+      if (parsed) return parsed;
+      // Plain text graceful fallback if model responded cleanly without JSON wrapper
+      return {
+        needsHuman: messageNeedsHumanHeuristic(text),
+        reply: text,
+      };
+    } catch (e) {
+      console.warn(`supportBot: ${candidateModel} call failed:`, e);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = json.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text ?? "")
-    .join("")
-    .trim();
-  if (!text) return null;
-  return parseGeminiReply(text);
+  return null;
 }
 
 async function postAiMessage(
@@ -159,8 +275,6 @@ async function postAiMessage(
     senderId: "ai_assistant",
     senderType: "ai",
     text,
-    // Absent for plain text; the rules allow type in ['text','image'] and
-    // never allow an audio type.
     type: "text",
     ...(topic ? { topic } : {}),
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
@@ -168,6 +282,7 @@ async function postAiMessage(
 
   batch.update(chatRef, {
     lastMessage: text,
+    awaitingAiReply: false,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
 
@@ -177,15 +292,17 @@ async function postAiMessage(
 async function escalateChat(
   chatId: string,
   reason: string,
-  reasonDetail?: string
+  reasonDetail?: string,
+  customHandoverText?: string
 ): Promise<void> {
   const chatRef = db().collection("support_chats").doc(chatId);
   const batch = db().batch();
   const msgRef = chatRef.collection("messages").doc();
 
-  // A safety escalation gets its own wording: the user is told to contact
-  // emergency services first, not merely that an agent is coming.
-  const text = reason === "safety" ? SAFETY_REPLY : HANDOVER_TEXT;
+  // A safety escalation gets its own wording unless a tailored AI handover was provided.
+  const text =
+    (customHandoverText && customHandoverText.trim()) ||
+    (reason === "safety" ? SAFETY_REPLY : HANDOVER_TEXT);
 
   batch.set(msgRef, {
     senderId: "ai_assistant",
@@ -197,6 +314,8 @@ async function escalateChat(
 
   batch.update(chatRef, {
     status: "pending_agent",
+    escalatedToHuman: true,
+    awaitingAiReply: false,
     assignedTo: "human_queue",
     escalateReason: reason,
     escalateDetail: reasonDetail ?? null,
@@ -309,8 +428,8 @@ export const onSupportMessageCreated = onDocumentCreated(
       .get();
     if (!chatSnap.exists) return;
     const chatData = chatSnap.data()!;
-    if (chatData["status"] !== "ai_active") {
-      // Chat is already in human support queue / active agent session:
+    if (chatData["escalatedToHuman"] === true || chatData["status"] !== "ai_active") {
+      // Chat is already escalated to human support / active agent session:
       // push notify SeseHub staff so follow-up messages never go unnoticed.
       const userName = String(chatData["userName"] ?? chatData["userEmail"] ?? "Customer").trim();
       const rawMsg = String(msg["text"] ?? "").trim();
@@ -356,12 +475,16 @@ export const onSupportMessageCreated = onDocumentCreated(
       return;
     }
 
-    // Image-only or voice note messages carry no text to reason about, so
-    // acknowledge and invite detail or let the user know an agent will listen.
     const msgType = String(msg["type"] ?? "text");
     const userText = String(msg["text"] ?? "").trim();
     const hasImage = typeof msg["imageUrl"] === "string" && msg["imageUrl"].length > 0;
     const hasAudio = msgType === "audio" || (typeof msg["audioUrl"] === "string" && msg["audioUrl"].length > 0);
+
+    // Explicit "Talk to Human Support" button request escalates immediately regardless of AI toggle
+    if (userText.toLowerCase() === HUMAN_REQUEST_PHRASE) {
+      await escalateChat(chatId, "user_requested", userText);
+      return;
+    }
 
     if (!userText) {
       if (hasAudio) {
@@ -375,7 +498,7 @@ export const onSupportMessageCreated = onDocumentCreated(
       if (hasImage) {
         await postAiMessage(
           chatId,
-          "Thanks — I received your image! Could you briefly type what issue it shows so I can help right away, or reply 'Agent' to connect directly with a human support agent?",
+          "Thanks — I received your image! Could you briefly type what issue it shows so I can help right away, or tap Talk to Human Support to connect with an agent?",
           "image_only"
         );
         return;
@@ -383,8 +506,26 @@ export const onSupportMessageCreated = onDocumentCreated(
       return;
     }
 
+    // Load unified AI Control Center settings from system_config/ai_settings
+    const [aiSettings, supportApiKey] = await Promise.all([
+      getUnifiedAiSettings(),
+      resolveGeminiApiKeyForService("support"),
+    ]);
+
+    if (!aiSettings.supportAiEnabled) {
+      await db().collection("support_chats").doc(chatId).update({
+        awaitingAiReply: false,
+      }).catch(() => {});
+      return;
+    }
+
+    // Immediate safety / urgent human escalation guardrails
+    if (isSafetyIssue(userText)) {
+      await escalateChat(chatId, "safety", userText);
+      return;
+    }
+
     // Recent 10 thread context turns (excluding the triggering message itself)
-    // for accurate multi-turn dialogue awareness.
     const currentMessageId = event.params.messageId;
     let history: Array<{ senderType: string; text: string }> = [];
     try {
@@ -402,69 +543,49 @@ export const onSupportMessageCreated = onDocumentCreated(
           senderType: String(d.data()["senderType"] ?? d.data()["sender"] ?? "user"),
           text: String(d.data()["text"] ?? ""),
         }))
-        .filter((t) => t.text.length > 0);
+        .filter((t) => t.text.length > 0)
+        .slice(-10);
     } catch (e) {
       console.warn(`supportBot: history read failed: ${e}`);
     }
 
-    // ── Primary path: deterministic SeSe Support Brain + live Firestore tools ──
     const userId = String(chatData["userId"] ?? "");
     const userRole = chatData["userRole"] === "driver" ? "driver" : "customer";
 
-    let brainVerdict: Awaited<ReturnType<typeof respondTo>> | null = null;
+    // Mark chat as typing/awaiting reply while live Gemini evaluates
+    const chatRef = db().collection("support_chats").doc(chatId);
+    await chatRef.update({ awaitingAiReply: true }).catch(() => {});
+
+    let verdict: { needsHuman: boolean; reply: string } | null = null;
     try {
-      brainVerdict = await respondTo(userText, {
+      verdict = await askLiveGeminiSupport({
+        userText,
+        history,
         userId,
         userRole,
-        history,
+        apiKey: supportApiKey,
+        modelId: aiSettings.supportModelId,
+        supportSystemPrompt: aiSettings.supportSystemPrompt,
       });
     } catch (e) {
-      console.warn(`supportBot: brain failed, will escalate: ${e}`);
+      console.warn(`supportBot: Gemini live call failed: ${e}`);
     }
 
-    if (brainVerdict) {
-      if (brainVerdict.kind === "escalate") {
-        await escalateChat(chatId, brainVerdict.reason, msgType);
+    if (verdict) {
+      if (verdict.needsHuman || messageNeedsHumanHeuristic(userText)) {
+        await escalateChat(chatId, "ai_or_urgent_escalation", userText, verdict.reply);
         return;
       }
-      // If the deterministic engine had a high-confidence answer (anything
-      // other than generic fallback), return it immediately.
-      if (brainVerdict.topic !== "general_help_guidance") {
-        await postAiMessage(chatId, brainVerdict.reply, brainVerdict.topic);
-        return;
-      }
-    }
-
-    // ── Secondary path: Gemini LLM when configured & brain hit generic fallback ──
-    if (process.env.GEMINI_API_KEY && process.env.SUPPORT_BOT_USE_LLM !== "false") {
-      let verdict: { needsHuman: boolean; reply: string } | null = null;
-      try {
-        verdict = await askGemini(userText, history, userRole);
-      } catch (e) {
-        console.warn(`supportBot: Gemini call failed: ${e}`);
-      }
-
-      if (verdict) {
-        if (verdict.needsHuman) {
-          await escalateChat(chatId, "model");
-          return;
-        }
-        await postAiMessage(chatId, verdict.reply, "llm");
-        return;
-      }
-    }
-
-    if (brainVerdict && brainVerdict.kind === "reply") {
-      await postAiMessage(chatId, brainVerdict.reply, brainVerdict.topic);
+      await postAiMessage(chatId, verdict.reply, aiSettings.supportModelId);
       return;
     }
 
-    // The engine could not answer and no LLM is configured. Hand over
-    // honestly rather than leaving the user staring at silence.
+    // Fallback: if heuristic asks for human OR no AI response available, escalate to Hub Support Inbox
     await escalateChat(
       chatId,
-      "no-match",
-      "I wasn't able to answer that automatically, so I'm bringing in a support agent."
+      messageNeedsHumanHeuristic(userText) ? "urgent_or_human_request" : "ai_unavailable",
+      userText,
+      "I'm connecting you to a human SeSe support agent now so you get immediate assistance."
     );
   }
 );
@@ -515,6 +636,8 @@ export const hubClaimSupportChat = guardedOnCall(async (request) => {
       assignedAgentId: adminUid,
       assignedAgentName: agentName,
       status: "agent_connected",
+      escalatedToHuman: true,
+      awaitingAiReply: false,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       lastMessage: `${agentName} joined the chat.`,
     });

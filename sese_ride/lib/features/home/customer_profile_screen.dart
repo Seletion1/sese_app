@@ -330,7 +330,7 @@ Future<void> showSupportContactSheet(BuildContext context, AppUser user) {
                 key: const Key('chat_support_ai_tile'),
                 leading: const Icon(Icons.smart_toy_outlined),
                 title: const Text('Chat with SeSe Assistant'),
-                subtitle: const Text('AI help + human agent backup'),
+                subtitle: const Text('Live AI help + human agent backup'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
@@ -339,33 +339,6 @@ Future<void> showSupportContactSheet(BuildContext context, AppUser user) {
                         SupportChatScreen(user: user, userRole: 'customer'),
                   ));
                 },
-              ),
-              const SizedBox(height: 12),
-              const ExpansionTile(
-                leading: Icon(Icons.help_outline),
-                title: Text('How do I book a ride?'),
-                children: [
-                  Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      'Go to Home, enter pickup and drop-off, pick a ride tier, '
-                      'confirm contact numbers, then tap Confirm & Book Ride.',
-                    ),
-                  ),
-                ],
-              ),
-              const ExpansionTile(
-                leading: Icon(Icons.help_outline),
-                title: Text('How do I pay?'),
-                children: [
-                  Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      'Pay directly with cash to the driver or online using '
-                      'your card via Paystack checkout.',
-                    ),
-                  ),
-                ],
               ),
               const SizedBox(height: 8),
             ],

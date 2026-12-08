@@ -3334,7 +3334,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'AI Auto-Verification (Gemini KYC & Docs)',
+                            'AI Control Center (Support Chat & KYC Docs)',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
@@ -3345,7 +3345,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Toggle AI first-pass KYC auto-approval ON/OFF, tune confidence thresholds, manage the masked Gemini API key vault, and audit AI-approved accounts one-by-one.',
+                      'Configure Shared or Separate Gemini API keys, model IDs (gemini-3.5-flash-lite), Support AI & KYC system instructions, and audit AI-verified accounts.',
                       style: TextStyle(fontSize: 12.5),
                     ),
                     const SizedBox(height: 12),
@@ -3356,7 +3356,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                         ElevatedButton.icon(
                           key: const Key('open_ai_verification_config_btn'),
                           icon: const Icon(Icons.tune_outlined),
-                          label: const Text('Configure AI Verification'),
+                          label: const Text('Open AI Control Center'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.seseGold,
                             foregroundColor: Colors.black,

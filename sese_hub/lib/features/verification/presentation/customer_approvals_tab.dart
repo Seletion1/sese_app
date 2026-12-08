@@ -46,6 +46,7 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
           .where(CustomerVerification.fieldStatus,
               whereIn: [
                 CustomerVerification.pendingReview,
+                CustomerVerification.pendingHumanReview,
                 CustomerVerification.pending,
               ])
           .snapshots();

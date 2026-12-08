@@ -15,6 +15,7 @@ abstract final class DriverVerification {
   static const String pendingOnboarding = 'pending_onboarding';
   static const String pending = 'pending';
   static const String pendingReview = 'pending_review';
+  static const String pendingHumanReview = 'pending_human_review';
   static const String approved = 'approved';
   static const String rejected = 'rejected';
 
@@ -74,8 +75,10 @@ abstract final class DriverVerification {
     }
     if (status == 'pending' ||
         status == 'pending_review' ||
+        status == 'pending_human_review' ||
         status == 'submitted' ||
         profileStatus == 'pending_verification' ||
+        profileStatus == 'pending_human_review' ||
         data['isPendingReview'] == true) {
       return true;
     }
@@ -113,6 +116,7 @@ abstract final class CustomerVerification {
   static const String pending = 'pending';
 
   static const String pendingReview = 'pending_review';
+  static const String pendingHumanReview = 'pending_human_review';
   static const String verified = 'verified';
   static const String rejected = 'rejected';
 
@@ -126,9 +130,9 @@ abstract final class CustomerVerification {
   static const String fieldKycData = 'kycData';
 
   /// Returns true when the status indicates an active pending state
-  /// (including the legacy `pending` value for backwards compatibility).
+  /// (including `pending_human_review` and legacy `pending`).
   static bool isPending(String status) =>
-      status == pendingReview || status == pending;
+      status == pendingReview || status == pendingHumanReview || status == pending;
 
   /// Returns true when the user's profile is fully verified and fields
   /// should be locked against editing.

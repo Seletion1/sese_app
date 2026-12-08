@@ -263,6 +263,8 @@ class SupportChatService {
         'userRole': normalizedRole,
         'userName': userName.isEmpty ? 'User' : userName,
         'status': SupportChatStatus.aiActive,
+        'awaitingAiReply': false,
+        'escalatedToHuman': false,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
         'lastMessage': '',
@@ -321,6 +323,21 @@ class SupportChatService {
         .map((doc) =>
             (doc.data()?['status'] ?? SupportChatStatus.aiActive).toString())
         .handleError((Object _) => SupportChatStatus.aiActive);
+  }
+
+  /// Streams backend `awaitingAiReply` flag so UI shows `"SeSe AI is typing..."`
+  /// accurately while Gemini generates a live response.
+  Stream<bool> awaitingAiReplyStream(String chatId) {
+    final db = _db;
+    if (db == null || chatId.isEmpty) {
+      return Stream.value(false);
+    }
+    return db
+        .collection('support_chats')
+        .doc(chatId)
+        .snapshots()
+        .map((doc) => doc.data()?['awaitingAiReply'] == true)
+        .handleError((Object _) => false);
   }
 
   // -------------------------------------------------------------------------

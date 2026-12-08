@@ -539,7 +539,7 @@ class _HelpTab extends StatelessWidget {
               title: const Text('Contact Driver Support',
                   style: TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text(
-                '24/7 in-app AI support for drivers',
+                '24/7 live SeSe AI & human agent support for drivers',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               trailing: const Icon(Icons.chevron_right,
@@ -552,43 +552,6 @@ class _HelpTab extends StatelessWidget {
                   ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Card(
-            child: Column(
-              children: const [
-                ExpansionTile(
-                  leading: Icon(Icons.help_outline_rounded,
-                      color: AppColors.seseGold),
-                  title: Text('How do I go online?',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      child: Text(
-                        'Register a vehicle in Manage Fleet, wait for admin '
-                        'verification, then tap Go Online on the Home tab.',
-                      ),
-                    ),
-                  ],
-                ),
-                ExpansionTile(
-                  leading: Icon(Icons.confirmation_number_outlined,
-                      color: AppColors.seseGold),
-                  title: Text('How does trip payment work?',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      child: Text(
-                        'Customers pay directly in cash or online via Paystack card payment. '
-                        'Platform commissions are deducted automatically from your Sese Credits.',
-                      ),
-                    ),
-                  ],
-                ),
-              ],
             ),
           ),
         ],

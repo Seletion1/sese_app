@@ -57,6 +57,7 @@ class _DriverProfileApprovalsTabState
           .where(DriverVerification.fieldStatus, whereIn: [
             DriverVerification.pending,
             DriverVerification.pendingReview,
+            DriverVerification.pendingHumanReview,
             'submitted',
             DriverVerification.pendingOnboarding,
             'PENDING',
@@ -192,6 +193,7 @@ class _DriverProfileApprovalsTabState
       final rawStatus =
           (data?[DriverVerification.fieldStatus] ?? '').toString().trim().toLowerCase();
       final isFullKycPending = rawStatus == 'pending_review' ||
+          rawStatus == 'pending_human_review' ||
           rawStatus == 'pending' ||
           rawStatus == 'submitted' ||
           data?['isPendingReview'] == true;
@@ -284,6 +286,7 @@ class _DriverProfileApprovalsTabState
       final rawStatus =
           (data?[DriverVerification.fieldStatus] ?? '').toString().trim().toLowerCase();
       final isFullKycPending = rawStatus == 'pending_review' ||
+          rawStatus == 'pending_human_review' ||
           rawStatus == 'pending' ||
           rawStatus == 'submitted' ||
           data?['isPendingReview'] == true;
@@ -569,6 +572,7 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
         .trim()
         .toLowerCase();
     final isFullKycPending = rawStatus == 'pending_review' ||
+        rawStatus == 'pending_human_review' ||
         rawStatus == 'pending' ||
         rawStatus == 'submitted' ||
         widget.data['isPendingReview'] == true;

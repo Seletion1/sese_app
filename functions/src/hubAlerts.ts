@@ -17,6 +17,7 @@ const HUB_REVIEW_TOPIC = "hub_review_alerts";
 const PENDING_STATUSES = new Set([
   "pending",
   "pending_review",
+  "pending_human_review",
   "submitted",
   "pending_verification",
 ]);

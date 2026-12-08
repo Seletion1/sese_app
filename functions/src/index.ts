@@ -223,6 +223,8 @@ export {
 } from "./uniqueIdentifiers";
 
 export {
+  getAiControlCenterConfig,
+  saveAiControlCenterConfig,
   getAiVerificationConfigStatus,
   saveAiVerificationConfig,
   onVerificationSubmittedRunAiCheck,

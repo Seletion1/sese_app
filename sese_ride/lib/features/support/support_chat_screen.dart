@@ -277,14 +277,17 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
               builder: (context, statusSnap) {
                 final status =
                     statusSnap.data ?? SupportChatStatus.aiActive;
-                // Show "Connect to Agent" only while AI is handling.
+                // Show "Talk to Human Support" while AI is handling.
                 if (status != SupportChatStatus.aiActive) {
                   return const SizedBox.shrink();
                 }
-                return IconButton(
+                return TextButton.icon(
                   key: const Key('connect_human_button'),
-                  icon: const Icon(Icons.support_agent_outlined),
-                  tooltip: 'Connect to Human Agent',
+                  icon: const Icon(Icons.support_agent_outlined, size: 18),
+                  label: const Text(
+                    'Talk to Human Support',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
                   onPressed:
                       _sending ? null : () => _requestHumanAgent(_chatId!),
                 );
@@ -378,57 +381,64 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
 
                   // ── Messages list ──────────────────────────────────────────
                   Expanded(
-                    child: StreamBuilder<List<SupportMessage>>(
-                      stream: _chat.messagesStream(chatId),
-                      builder: (context, msgSnap) {
-                        final messages =
-                            msgSnap.data ?? const <SupportMessage>[];
-                        if (messages.isNotEmpty &&
-                            messages.last.senderType != 'user' &&
-                            _waiting) {
-                          _waiting = false;
-                        }
-                        if (messages.length != _seenCount) {
-                          if (_seenCount != 0 &&
-                              messages.isNotEmpty &&
-                              messages.last.senderType != 'user') {
-                            // ignore: discarded_futures
-                            AppSoundService.instance
-                                .playIncomingMessageSound();
-                          }
-                          _seenCount = messages.length;
-                          _scrollToEnd();
-                        }
-                        if (messages.isEmpty && !_waiting) {
-                          return Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(32),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.smart_toy_outlined,
-                                      size: 56, color: scheme.primary),
-                                  const SizedBox(height: 12),
-                                  const Text(
-                                    'Hi! I can help with trips, bookings, '
-                                    'Sese Credits, app navigation and more.',
-                                    textAlign: TextAlign.center,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        }
-                        return ListView.builder(
-                          controller: _scrollCtrl,
-                          padding: const EdgeInsets.all(12),
-                          itemCount:
-                              messages.length + (_waiting ? 1 : 0),
-                          itemBuilder: (context, i) {
-                            if (_waiting && i == messages.length) {
-                              return const _TypingIndicator();
+                    child: StreamBuilder<bool>(
+                      stream: _chat.awaitingAiReplyStream(chatId),
+                      builder: (context, awaitingSnap) {
+                        final serverAwaiting = awaitingSnap.data == true;
+                        return StreamBuilder<List<SupportMessage>>(
+                          stream: _chat.messagesStream(chatId),
+                          builder: (context, msgSnap) {
+                            final messages =
+                                msgSnap.data ?? const <SupportMessage>[];
+                            if (messages.isNotEmpty &&
+                                messages.last.senderType != 'user' &&
+                                _waiting) {
+                              _waiting = false;
                             }
-                            return _Bubble(message: messages[i]);
+                            final showTyping = _waiting || serverAwaiting;
+                            if (messages.length != _seenCount) {
+                              if (_seenCount != 0 &&
+                                  messages.isNotEmpty &&
+                                  messages.last.senderType != 'user') {
+                                // ignore: discarded_futures
+                                AppSoundService.instance
+                                    .playIncomingMessageSound();
+                              }
+                              _seenCount = messages.length;
+                              _scrollToEnd();
+                            }
+                            if (messages.isEmpty && !showTyping) {
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(32),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.smart_toy_outlined,
+                                          size: 56, color: scheme.primary),
+                                      const SizedBox(height: 12),
+                                      const Text(
+                                        'Hi! Ask SeSe AI about your trips, bookings, '
+                                        'Sese Credits, verification, or tap Talk to Human Support.',
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }
+                            return ListView.builder(
+                              controller: _scrollCtrl,
+                              padding: const EdgeInsets.all(12),
+                              itemCount:
+                                  messages.length + (showTyping ? 1 : 0),
+                              itemBuilder: (context, i) {
+                                if (showTyping && i == messages.length) {
+                                  return const _TypingIndicator();
+                                }
+                                return _Bubble(message: messages[i]);
+                              },
+                            );
                           },
                         );
                       },
@@ -1237,7 +1247,7 @@ class _TypingIndicatorState extends State<_TypingIndicator>
                 Container(
                   width: 7,
                   height: 7,
-                  margin: EdgeInsets.only(right: i == 2 ? 0 : 4),
+                  margin: const EdgeInsets.only(right: 4),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: scheme.onSurfaceVariant.withValues(
@@ -1247,6 +1257,15 @@ class _TypingIndicatorState extends State<_TypingIndicator>
                                     .clamp(0.0, 1.0)),
                   ),
                 ),
+              const SizedBox(width: 4),
+              Text(
+                'SeSe AI is typing...',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
           ),
         ),

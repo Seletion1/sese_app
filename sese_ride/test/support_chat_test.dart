@@ -141,6 +141,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(service.sent, ['How do I top up Sese Credits?']);
       expect(find.byKey(const Key('typing_indicator')), findsOneWidget);
+      expect(find.text('SeSe AI is typing...'), findsOneWidget);
 
       service.messagesCtrl.add(const [
         SupportMessage(
@@ -172,6 +173,7 @@ void main() {
 
       final button = find.byKey(const Key('connect_human_button'));
       expect(button, findsOneWidget);
+      expect(find.text('Talk to Human Support'), findsOneWidget);
       await tester.tap(button);
       await tester.pumpAndSettle();
 

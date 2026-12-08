@@ -31,7 +31,9 @@ class AiReviewReportCard extends StatelessWidget {
         .toString()
         .trim()
         .toLowerCase();
-    return verifiedBy == 'ai_auto_verifier';
+    return verifiedBy == 'ai_auto_verifier' ||
+        verifiedBy == 'ai_gemini_3_5_flash_lite' ||
+        verifiedBy.startsWith('ai_');
   }
 
   static String reviewerDisplayLabel(Map<String, dynamic> data) {
@@ -39,7 +41,11 @@ class AiReviewReportCard extends StatelessWidget {
         .toString()
         .trim();
     if (raw.isEmpty) return 'Not yet reviewed';
-    if (raw.toLowerCase() == 'ai_auto_verifier') {
+    final lower = raw.toLowerCase();
+    if (lower == 'ai_gemini_3_5_flash_lite') {
+      return 'AI (gemini-3.5-flash-lite)';
+    }
+    if (lower == 'ai_auto_verifier' || lower.startsWith('ai_')) {
       return 'AI Auto-Verifier';
     }
     return 'Human Admin ($raw)';
@@ -95,13 +101,17 @@ class AiReviewReportCard extends StatelessWidget {
             'ESCALATE_TO_HUMAN';
     final confNum = report['overallConfidence'];
     final confPct = confNum is num ? (confNum.toDouble() * 100).round() : 0;
-    final modelName = (report['model'] ?? 'gemini-2.5-flash').toString();
+    final modelName = (report['model'] ?? 'gemini-3.5-flash-lite').toString();
+    final directEscalation = (data['aiEscalationReason'] ?? '').toString().trim();
     final reasons = (report['humanReviewReasons'] is List)
         ? (report['humanReviewReasons'] as List)
             .map((e) => e.toString().trim())
             .where((e) => e.isNotEmpty)
             .toList()
         : <String>[];
+    if (directEscalation.isNotEmpty && reasons.isEmpty) {
+      reasons.add(directEscalation);
+    }
     final checks = report['checks'] is Map
         ? Map<String, dynamic>.from(report['checks'] as Map)
         : <String, dynamic>{};
