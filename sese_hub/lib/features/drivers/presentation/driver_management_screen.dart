@@ -1,7 +1,14 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
+import 'package:google_maps_flutter_android/google_maps_flutter_android.dart';
+import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart'
+    show GoogleMapsFlutterPlatform;
 import 'package:latlong2/latlong.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1541,12 +1548,63 @@ class _LiveOnlineDriversMapView extends StatefulWidget {
 
 class _LiveOnlineDriversMapViewState extends State<_LiveOnlineDriversMapView> {
   final MapController _mapController = MapController();
+  gmaps.GoogleMapController? _googleMapController;
   QueryDocumentSnapshot<Map<String, dynamic>>? _selectedDriver;
+  StreamSubscription<ApiKeysConfig>? _apiKeysSub;
+  StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureLiveMapConfigSync();
+  }
+
+  void _ensureLiveMapConfigSync() {
+    final ctrl = MapConfigController.instance;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final impl = GoogleMapsFlutterPlatform.instance;
+      if (impl is GoogleMapsFlutterAndroid) {
+        impl.useAndroidViewSurface = true;
+        unawaited(
+          impl
+              .initializeWithRenderer(AndroidMapRenderer.latest)
+              .catchError((_) => AndroidMapRenderer.latest),
+        );
+      }
+    }
+    try {
+      _apiKeysSub = const ApiKeysService().streamApiKeys().listen(
+        (cfg) => ctrl.applyApiKeysConfig(cfg),
+        onError: (_) {},
+      );
+      _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
+        (cfg) => ctrl.applyRemoteKeysConfig(cfg),
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Safe no-op when Firestore is not initialized in tests.
+    }
+  }
 
   @override
   void dispose() {
+    _apiKeysSub?.cancel();
+    _remoteKeysSub?.cancel();
+    _googleMapController?.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  bool _shouldUseGoogleMaps(GlobalMapConfig cfg) {
+    final ctrl = MapConfigController.instance;
+    final activeProvider = ctrl.effectiveProviderTypeOrNull;
+    if (activeProvider == MapProviderType.google && !ctrl.isGoogleFallbackActive) {
+      return true;
+    }
+    if (activeProvider == null && cfg.isGoogle && !ctrl.isGoogleFallbackActive) {
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -1577,136 +1635,252 @@ class _LiveOnlineDriversMapViewState extends State<_LiveOnlineDriversMapView> {
 
     final initialCenter = positioned.first.point;
 
-    return Stack(
-      children: [
-        ValueListenableBuilder<GlobalMapConfig>(
-          valueListenable: MapConfigController.instance.configNotifier,
-          builder: (context, cfg, _) {
-            final ctrl = MapConfigController.instance;
-            final activeProvider = ctrl.effectiveProviderTypeOrNull;
-            final mapboxTileUrl = activeProvider == MapProviderType.mapbox
-                ? cfg.resolveMapboxTileUrl()
-                : '';
-            final useMapbox = mapboxTileUrl.isNotEmpty;
-            final tileUrl = useMapbox
-                ? mapboxTileUrl
-                : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-            return FlutterMap(
-              mapController: _mapController,
-              options: MapOptions(
-                initialCenter: initialCenter,
-                initialZoom: 12.5,
-                interactionOptions: const InteractionOptions(
-                  flags: InteractiveFlag.all,
+    return ValueListenableBuilder<GlobalMapConfig>(
+      valueListenable: MapConfigController.instance.configNotifier,
+      builder: (context, cfg, _) {
+        final useGoogle = _shouldUseGoogleMaps(cfg);
+        final mapboxTileUrl =
+            !useGoogle ? cfg.resolveMapboxTileUrl() : '';
+        final useMapbox = !useGoogle && mapboxTileUrl.isNotEmpty;
+        final tileUrl = useMapbox
+            ? mapboxTileUrl
+            : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+        final providerLabel = useGoogle
+            ? 'Google Maps'
+            : (useMapbox ? 'Mapbox' : 'OpenStreetMap');
+
+        return Stack(
+          children: [
+            if (useGoogle)
+              gmaps.GoogleMap(
+                key: const ValueKey('hub_live_drivers_google_map'),
+                initialCameraPosition: gmaps.CameraPosition(
+                  target: gmaps.LatLng(
+                    initialCenter.latitude,
+                    initialCenter.longitude,
+                  ),
+                  zoom: 12.5,
                 ),
-                onTap: (_, _) => setState(() => _selectedDriver = null),
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: tileUrl,
-                  subdomains: useMapbox ? const ['a', 'b', 'c', 'd'] : const [],
-                  userAgentPackageName: 'com.sesetech.sese_hub',
-                  retinaMode: useMapbox && cfg.hasValidMapboxToken,
+                myLocationEnabled: false,
+                myLocationButtonEnabled: false,
+                zoomControlsEnabled: true,
+                mapToolbarEnabled: false,
+                onMapCreated: (controller) {
+                  _googleMapController = controller;
+                },
+                onTap: (_) => setState(() => _selectedDriver = null),
+                markers: positioned.map((entry) {
+                  final d = entry.doc.data();
+                  final name =
+                      (d['fullName'] ?? d['name'] ?? 'Driver').toString();
+                  final seqId = (d['sequentialId'] ?? '').toString().trim();
+                  final plate = (d['activePlateNumber'] ??
+                          d['licensePlate'] ??
+                          '')
+                      .toString()
+                      .trim();
+                  final isSelected = _selectedDriver?.id == entry.doc.id;
+                  return gmaps.Marker(
+                    markerId: gmaps.MarkerId(entry.doc.id),
+                    position: gmaps.LatLng(
+                      entry.point.latitude,
+                      entry.point.longitude,
+                    ),
+                    icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
+                      isSelected
+                          ? gmaps.BitmapDescriptor.hueAzure
+                          : gmaps.BitmapDescriptor.hueGreen,
+                    ),
+                    infoWindow: gmaps.InfoWindow(
+                      title: seqId.isNotEmpty ? '$seqId • $name' : name,
+                      snippet: plate.isNotEmpty ? plate : 'Online Driver',
+                    ),
+                    onTap: () {
+                      setState(() => _selectedDriver = entry.doc);
+                      _googleMapController?.animateCamera(
+                        gmaps.CameraUpdate.newLatLngZoom(
+                          gmaps.LatLng(
+                            entry.point.latitude,
+                            entry.point.longitude,
+                          ),
+                          15.0,
+                        ),
+                      );
+                    },
+                  );
+                }).toSet(),
+              )
+            else
+              FlutterMap(
+                mapController: _mapController,
+                options: MapOptions(
+                  initialCenter: initialCenter,
+                  initialZoom: 12.5,
+                  interactionOptions: const InteractionOptions(
+                    flags: InteractiveFlag.all,
+                  ),
+                  onTap: (_, _) => setState(() => _selectedDriver = null),
                 ),
-                MarkerLayer(
-                  markers: positioned.map((entry) {
-                    final d = entry.doc.data();
-                    final name = (d['fullName'] ?? d['name'] ?? 'Driver').toString();
-                    final seqId = (d['sequentialId'] ?? '').toString().trim();
-                    final isSelected = _selectedDriver?.id == entry.doc.id;
-                    return Marker(
-                      point: entry.point,
-                      width: 110,
-                      height: 64,
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() => _selectedDriver = entry.doc);
-                          _mapController.move(entry.point, 15.0);
-                        },
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: isSelected ? Colors.blue.shade800 : Colors.green.shade800,
-                                borderRadius: BorderRadius.circular(8),
-                                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
-                              ),
-                              child: Text(
-                                seqId.isNotEmpty ? seqId : name.split(' ').first,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
+                children: [
+                  TileLayer(
+                    urlTemplate: tileUrl,
+                    subdomains:
+                        useMapbox ? const ['a', 'b', 'c', 'd'] : const [],
+                    userAgentPackageName: 'com.sesetech.sese_hub',
+                    retinaMode: useMapbox && cfg.hasValidMapboxToken,
+                  ),
+                  MarkerLayer(
+                    markers: positioned.map((entry) {
+                      final d = entry.doc.data();
+                      final name =
+                          (d['fullName'] ?? d['name'] ?? 'Driver').toString();
+                      final seqId =
+                          (d['sequentialId'] ?? '').toString().trim();
+                      final isSelected = _selectedDriver?.id == entry.doc.id;
+                      return Marker(
+                        point: entry.point,
+                        width: 110,
+                        height: 64,
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() => _selectedDriver = entry.doc);
+                            _mapController.move(entry.point, 15.0);
+                          },
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? Colors.blue.shade800
+                                      : Colors.green.shade800,
+                                  borderRadius: BorderRadius.circular(8),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                        color: Colors.black26, blurRadius: 4)
+                                  ],
+                                ),
+                                child: Text(
+                                  seqId.isNotEmpty
+                                      ? seqId
+                                      : name.split(' ').first,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Icon(
-                              Icons.directions_car_filled,
-                              size: isSelected ? 34 : 28,
-                              color: isSelected ? Colors.blue.shade700 : Colors.green.shade700,
-                            ),
-                          ],
+                              const SizedBox(height: 2),
+                              Icon(
+                                Icons.directions_car_filled,
+                                size: isSelected ? 34 : 28,
+                                color: isSelected
+                                    ? Colors.blue.shade700
+                                    : Colors.green.shade700,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-            );
-          },
-        ),
-        Positioned(
-          top: 12,
-          left: 12,
-          child: Card(
-            elevation: 3,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Text(
-                'Online Drivers on Map: ${positioned.length}',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-              ),
-            ),
-          ),
-        ),
-        if (_selectedDriver != null)
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 16,
-            child: Card(
-              elevation: 6,
-              child: ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: Colors.green,
-                  child: Icon(Icons.directions_car, color: Colors.white),
-                ),
-                title: Text(
-                  (_selectedDriver!.data()['fullName'] ??
-                          _selectedDriver!.data()['name'] ??
-                          'Driver')
-                      .toString(),
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  '${(_selectedDriver!.data()['sequentialId'] ?? '').toString()} • '
-                  '${(_selectedDriver!.data()['activePlateNumber'] ?? _selectedDriver!.data()['licensePlate'] ?? 'N/A').toString()}',
-                ),
-                trailing: FilledButton.tonal(
-                  onPressed: () => widget.onInspectDriver(
-                    _selectedDriver!.id,
-                    _selectedDriver!.data(),
+                      );
+                    }).toList(),
                   ),
-                  child: const Text('Inspect'),
-                ),
+                ],
+              ),
+            Positioned(
+              top: 12,
+              left: 12,
+              right: 12,
+              child: Row(
+                children: [
+                  Card(
+                    elevation: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: Text(
+                        'Online Drivers on Map: ${positioned.length}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Card(
+                    elevation: 2,
+                    color: useGoogle
+                        ? Colors.blue.shade50
+                        : Colors.teal.shade50,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            useGoogle ? Icons.map : Icons.layers,
+                            size: 14,
+                            color: useGoogle
+                                ? Colors.blue.shade800
+                                : Colors.teal.shade800,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            providerLabel,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: useGoogle
+                                  ? Colors.blue.shade900
+                                  : Colors.teal.shade900,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-      ],
+            if (_selectedDriver != null)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 16,
+                child: Card(
+                  elevation: 6,
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      backgroundColor: Colors.green,
+                      child: Icon(Icons.directions_car, color: Colors.white),
+                    ),
+                    title: Text(
+                      (_selectedDriver!.data()['fullName'] ??
+                              _selectedDriver!.data()['name'] ??
+                              'Driver')
+                          .toString(),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      '${(_selectedDriver!.data()['sequentialId'] ?? '').toString()} • '
+                      '${(_selectedDriver!.data()['activePlateNumber'] ?? _selectedDriver!.data()['licensePlate'] ?? 'N/A').toString()}',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: () => widget.onInspectDriver(
+                        _selectedDriver!.id,
+                        _selectedDriver!.data(),
+                      ),
+                      child: const Text('Inspect'),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1742,6 +1916,7 @@ class _LiveDriverMapDialog extends StatefulWidget {
 
 class _LiveDriverMapDialogState extends State<_LiveDriverMapDialog> {
   final MapController _mapController = MapController();
+  gmaps.GoogleMapController? _googleMapController;
   late final MapInteractionController _interactionController;
 
   @override
@@ -1757,6 +1932,7 @@ class _LiveDriverMapDialogState extends State<_LiveDriverMapDialog> {
   @override
   void dispose() {
     _interactionController.dispose();
+    _googleMapController?.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -1839,9 +2015,52 @@ class _LiveDriverMapDialogState extends State<_LiveDriverMapDialog> {
                         builder: (context, cfg, _) {
                           final ctrl = MapConfigController.instance;
                           final activeProvider = ctrl.effectiveProviderTypeOrNull;
-                          final mapboxTileUrl = activeProvider == MapProviderType.mapbox
-                              ? cfg.resolveMapboxTileUrl()
-                              : '';
+                          final useGoogle = ((activeProvider ==
+                                      MapProviderType.google) ||
+                                  (activeProvider == null && cfg.isGoogle)) &&
+                              !ctrl.isGoogleFallbackActive;
+
+                          if (useGoogle) {
+                            return gmaps.GoogleMap(
+                              key: ValueKey(
+                                  'hub_driver_dialog_gmap_${widget.driverId ?? widget.driverName}'),
+                              initialCameraPosition: gmaps.CameraPosition(
+                                target: gmaps.LatLng(lat, lng),
+                                zoom: 15.0,
+                              ),
+                              myLocationEnabled: false,
+                              myLocationButtonEnabled: false,
+                              zoomControlsEnabled: true,
+                              onMapCreated: (c) => _googleMapController = c,
+                              onCameraMove: (pos) {
+                                _interactionController.notifyInteractionStarted(
+                                  currentLat: pos.target.latitude,
+                                  currentLng: pos.target.longitude,
+                                );
+                              },
+                              onCameraIdle: () =>
+                                  _interactionController.notifyInteractionEnded(),
+                              markers: {
+                                gmaps.Marker(
+                                  markerId: gmaps.MarkerId(
+                                      widget.driverId ?? widget.driverName),
+                                  position: gmaps.LatLng(lat, lng),
+                                  icon: gmaps.BitmapDescriptor
+                                      .defaultMarkerWithHue(
+                                    isOnline
+                                        ? gmaps.BitmapDescriptor.hueGreen
+                                        : gmaps.BitmapDescriptor.hueOrange,
+                                  ),
+                                  infoWindow: gmaps.InfoWindow(
+                                    title: widget.driverName,
+                                    snippet: isOnline ? 'ONLINE' : 'LAST FIX',
+                                  ),
+                                ),
+                              },
+                            );
+                          }
+
+                          final mapboxTileUrl = cfg.resolveMapboxTileUrl();
                           final useMapbox = mapboxTileUrl.isNotEmpty;
                           final tileUrl = useMapbox
                               ? mapboxTileUrl

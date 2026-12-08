@@ -7,6 +7,7 @@ import 'package:sese_core/sese_core.dart';
 
 import '../../auth/hub_session_guard.dart';
 import '../../../widgets/ai_review_report_card.dart';
+import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_badge.dart';
 
 /// Driver profile audit queue (Step 2 onboarding submissions).
@@ -67,17 +68,29 @@ class _DriverProfileApprovalsTabState
           .collection('drivers')
           .where(DriverVerification.fieldIsPendingPhotoReview, isEqualTo: true)
           .snapshots();
+      final stream5 = _db
+          .collection('drivers')
+          .where('isPendingProfileUpdate', isEqualTo: true)
+          .snapshots();
+      final stream6 = _db
+          .collection('drivers')
+          .where('hasPendingProfileEdit', isEqualTo: true)
+          .snapshots();
 
       late final StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>> controller;
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map1 = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map2 = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map3 = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map4 = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map5 = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map6 = {};
 
       StreamSubscription? sub1;
       StreamSubscription? sub2;
       StreamSubscription? sub3;
       StreamSubscription? sub4;
+      StreamSubscription? sub5;
+      StreamSubscription? sub6;
 
       void emit() {
         final combined = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
@@ -86,6 +99,8 @@ class _DriverProfileApprovalsTabState
           ...map2.values,
           ...map3.values,
           ...map4.values,
+          ...map5.values,
+          ...map6.values,
         ]) {
           final matches = showIncomplete
               ? DriverVerification.isIncompleteOnboardingDoc(doc.data())
@@ -134,12 +149,22 @@ class _DriverProfileApprovalsTabState
               controller.addError(e);
             }
           });
+          sub5 = stream5.listen((snap) {
+            map5 = {for (var d in snap.docs) d.id: d};
+            emit();
+          }, onError: (_) {});
+          sub6 = stream6.listen((snap) {
+            map6 = {for (var d in snap.docs) d.id: d};
+            emit();
+          }, onError: (_) {});
         },
         onCancel: () async {
           await sub1?.cancel();
           await sub2?.cancel();
           await sub3?.cancel();
           await sub4?.cancel();
+          await sub5?.cancel();
+          await sub6?.cancel();
           if (!controller.isClosed) {
             await controller.close();
           }
@@ -884,6 +909,11 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
     final isPhotoResubmission = data['isPendingPhotoReview'] == true ||
         data['photoVerificationStatus'] == 'pending_review' ||
         pendingPhotoUrl.isNotEmpty;
+    final hasStagedProfileEdit = DriverVerification.hasPendingProfileEdit(data);
+    final isVerifiedProfileEditOnly = hasStagedProfileEdit &&
+        (data[DriverVerification.fieldProfileVerified] == true ||
+            data['isVerified'] == true) &&
+        !isPhotoResubmission;
 
     return Card(
       key: Key('driver_profile_${widget.driverId}'),
@@ -950,23 +980,43 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                 ),
                 Chip(
                   label: Text(
-                    isPhotoResubmission
-                        ? 'Resubmitted Photo'
-                        : (isIncomplete ? 'Incomplete Sign-Up' : 'KYC Submitted'),
+                    isVerifiedProfileEditOnly
+                        ? 'Profile Update'
+                        : (isPhotoResubmission
+                            ? 'Resubmitted Photo'
+                            : (isIncomplete
+                                ? 'Incomplete Sign-Up'
+                                : 'KYC Submitted')),
                   ),
-                  backgroundColor: isPhotoResubmission
-                      ? Colors.amber.shade100
-                      : (isIncomplete ? Colors.grey.shade200 : Colors.orange.shade100),
+                  backgroundColor: isVerifiedProfileEditOnly
+                      ? Colors.blue.shade100
+                      : (isPhotoResubmission
+                          ? Colors.amber.shade100
+                          : (isIncomplete
+                              ? Colors.grey.shade200
+                              : Colors.orange.shade100)),
                   labelStyle: TextStyle(
-                    color: isPhotoResubmission
-                        ? Colors.amber.shade900
-                        : (isIncomplete ? Colors.grey.shade800 : Colors.orange.shade900),
+                    color: isVerifiedProfileEditOnly
+                        ? Colors.blue.shade900
+                        : (isPhotoResubmission
+                            ? Colors.amber.shade900
+                            : (isIncomplete
+                                ? Colors.grey.shade800
+                                : Colors.orange.shade900)),
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
             ),
+            if (hasStagedProfileEdit) ...[
+              const SizedBox(height: 12),
+              PendingProfileUpdatesCard(
+                targetCollection: 'drivers',
+                targetUid: widget.driverId,
+                liveData: data,
+              ),
+            ],
             if (isIncomplete) ...[
               const SizedBox(height: 10),
               Container(
@@ -1154,7 +1204,7 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                   .trim(),
             ),
             const SizedBox(height: 12),
-            if (!isIncomplete)
+            if (!isIncomplete && !isVerifiedProfileEditOnly)
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -1174,7 +1224,9 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                   onPressed: _submitting ? null : _submitReview,
                 ),
               ),
-            if (widget.onQuickApprove != null || widget.onQuickReject != null) ...[
+            if (!isVerifiedProfileEditOnly &&
+                (widget.onQuickApprove != null ||
+                    widget.onQuickReject != null)) ...[
               const SizedBox(height: 8),
               Row(
                 children: [

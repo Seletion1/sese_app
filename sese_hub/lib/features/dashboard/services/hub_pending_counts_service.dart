@@ -89,17 +89,29 @@ class HubPendingCountsService {
           .collection('drivers')
           .where(DriverVerification.fieldIsPendingPhotoReview, isEqualTo: true)
           .snapshots();
+      final s5 = db
+          .collection('drivers')
+          .where('isPendingProfileUpdate', isEqualTo: true)
+          .snapshots();
+      final s6 = db
+          .collection('drivers')
+          .where('hasPendingProfileEdit', isEqualTo: true)
+          .snapshots();
 
       late StreamController<int> controller;
       Map<String, Map<String, dynamic>> map1 = {};
       Map<String, Map<String, dynamic>> map2 = {};
       Map<String, Map<String, dynamic>> map3 = {};
       Map<String, Map<String, dynamic>> map4 = {};
+      Map<String, Map<String, dynamic>> map5 = {};
+      Map<String, Map<String, dynamic>> map6 = {};
 
       StreamSubscription? sub1;
       StreamSubscription? sub2;
       StreamSubscription? sub3;
       StreamSubscription? sub4;
+      StreamSubscription? sub5;
+      StreamSubscription? sub6;
 
       void emit() {
         final combined = <String, Map<String, dynamic>>{};
@@ -108,6 +120,8 @@ class HubPendingCountsService {
           ...map2.entries,
           ...map3.entries,
           ...map4.entries,
+          ...map5.entries,
+          ...map6.entries,
         ]) {
           if (!DriverVerification.isPendingDriverKycDoc(entry.value)) {
             continue;
@@ -149,12 +163,28 @@ class HubPendingCountsService {
             },
             onError: (_) {},
           );
+          sub5 = s5.listen(
+            (snap) {
+              map5 = {for (final d in snap.docs) d.id: d.data()};
+              emit();
+            },
+            onError: (_) {},
+          );
+          sub6 = s6.listen(
+            (snap) {
+              map6 = {for (final d in snap.docs) d.id: d.data()};
+              emit();
+            },
+            onError: (_) {},
+          );
         },
         onCancel: () {
           sub1?.cancel();
           sub2?.cancel();
           sub3?.cancel();
           sub4?.cancel();
+          sub5?.cancel();
+          sub6?.cancel();
         },
       );
 
@@ -180,16 +210,28 @@ class HubPendingCountsService {
           .collection('users')
           .where('isPendingPhotoReview', isEqualTo: true)
           .snapshots();
+      final editStream1 = db
+          .collection('users')
+          .where('isPendingProfileUpdate', isEqualTo: true)
+          .snapshots();
+      final editStream2 = db
+          .collection('users')
+          .where('hasPendingProfileEdit', isEqualTo: true)
+          .snapshots();
 
       late StreamController<int> controller;
       Set<String> kycIds = {};
       Set<String> photoIds = {};
+      Set<String> editIds1 = {};
+      Set<String> editIds2 = {};
       StreamSubscription? sub1;
       StreamSubscription? sub2;
+      StreamSubscription? sub3;
+      StreamSubscription? sub4;
 
       void emit() {
         if (!controller.isClosed) {
-          controller.add({...kycIds, ...photoIds}.length);
+          controller.add({...kycIds, ...photoIds, ...editIds1, ...editIds2}.length);
         }
       }
 
@@ -209,10 +251,26 @@ class HubPendingCountsService {
             },
             onError: (_) {},
           );
+          sub3 = editStream1.listen(
+            (snap) {
+              editIds1 = snap.docs.map((d) => d.id).toSet();
+              emit();
+            },
+            onError: (_) {},
+          );
+          sub4 = editStream2.listen(
+            (snap) {
+              editIds2 = snap.docs.map((d) => d.id).toSet();
+              emit();
+            },
+            onError: (_) {},
+          );
         },
         onCancel: () {
           sub1?.cancel();
           sub2?.cancel();
+          sub3?.cancel();
+          sub4?.cancel();
         },
       );
 

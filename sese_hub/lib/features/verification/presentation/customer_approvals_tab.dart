@@ -8,6 +8,7 @@ import 'package:sese_core/sese_core.dart';
 
 import '../../auth/hub_session_guard.dart';
 import '../../../widgets/ai_review_report_card.dart';
+import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_badge.dart';
 
 /// Customer KYC verification audit queue.
@@ -54,15 +55,28 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
           .collection('users')
           .where('isPendingPhotoReview', isEqualTo: true)
           .snapshots();
+      final editStream1 = _db
+          .collection('users')
+          .where('isPendingProfileUpdate', isEqualTo: true)
+          .snapshots();
+      final editStream2 = _db
+          .collection('users')
+          .where('hasPendingProfileEdit', isEqualTo: true)
+          .snapshots();
 
       late final StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>> controller;
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> kycDocs = {};
       Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> photoDocs = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> editDocs1 = {};
+      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> editDocs2 = {};
       StreamSubscription? sub1;
       StreamSubscription? sub2;
+      StreamSubscription? sub3;
+      StreamSubscription? sub4;
 
       DateTime ts(Map<String, dynamic> d) {
-        final v = d['photoResubmittedAt'] ??
+        final v = d['profileUpdateSubmittedAt'] ??
+            d['photoResubmittedAt'] ??
             d['submittedAt'] ??
             d['kycSubmittedAt'] ??
             d['updatedAt'];
@@ -75,6 +89,8 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
         final merged = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
           ...kycDocs,
           ...photoDocs,
+          ...editDocs1,
+          ...editDocs2,
         };
         final list = merged.values.toList()
           ..sort((a, b) => ts(a.data()).compareTo(ts(b.data())));
@@ -89,7 +105,10 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
               emit();
             },
             onError: (e) {
-              if (photoDocs.isEmpty && !controller.isClosed) {
+              if (photoDocs.isEmpty &&
+                  editDocs1.isEmpty &&
+                  editDocs2.isEmpty &&
+                  !controller.isClosed) {
                 controller.addError(e);
               }
             },
@@ -101,10 +120,26 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
             },
             onError: (_) {},
           );
+          sub3 = editStream1.listen(
+            (snap) {
+              editDocs1 = {for (final d in snap.docs) d.id: d};
+              emit();
+            },
+            onError: (_) {},
+          );
+          sub4 = editStream2.listen(
+            (snap) {
+              editDocs2 = {for (final d in snap.docs) d.id: d};
+              emit();
+            },
+            onError: (_) {},
+          );
         },
         onCancel: () async {
           await sub1?.cancel();
           await sub2?.cancel();
+          await sub3?.cancel();
+          await sub4?.cancel();
           if (!controller.isClosed) await controller.close();
         },
       );
@@ -135,6 +170,16 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
     final isPendingPhoto =
         data['isPendingPhotoReview'] == true || pendingPhoto.isNotEmpty;
     return isPendingPhoto && !isFullKycPending;
+  }
+
+  bool _isProfileEditOnly(Map<String, dynamic>? data) {
+    if (data == null) return false;
+    final status = (data[CustomerVerification.fieldStatus] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isFullKycPending = CustomerVerification.isPending(status);
+    return DriverVerification.hasPendingProfileEdit(data) && !isFullKycPending;
   }
 
   Future<void> _approve(
@@ -395,6 +440,8 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
 
             final pendingPhotoUrl = (data['pendingPhotoUrl'] ?? '').toString().trim();
             final isPhotoOnly = _isPhotoOnlyReview(data);
+            final isProfileEditOnly = _isProfileEditOnly(data);
+            final hasStagedEdit = DriverVerification.hasPendingProfileEdit(data);
 
             return Card(
               key: Key('customer_approval_${doc.id}'),
@@ -460,12 +507,16 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                           ),
                         ),
                         Chip(
-                          label: Text(isPhotoOnly ? 'photo update' : 'pending'),
-                          backgroundColor: isPhotoOnly
+                          label: Text(
+                            isProfileEditOnly
+                                ? 'profile edit'
+                                : (isPhotoOnly ? 'photo update' : 'pending'),
+                          ),
+                          backgroundColor: isProfileEditOnly || isPhotoOnly
                               ? Colors.blue.shade100
                               : Colors.orange.shade100,
                           labelStyle: TextStyle(
-                              color: isPhotoOnly
+                              color: isProfileEditOnly || isPhotoOnly
                                   ? Colors.blue.shade900
                                   : Colors.orange.shade900,
                               fontSize: 11),
@@ -473,7 +524,16 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                       ],
                     ),
 
-                    const SizedBox(height: 24),
+                    if (hasStagedEdit) ...[
+                      const SizedBox(height: 12),
+                      PendingProfileUpdatesCard(
+                        targetCollection: 'users',
+                        targetUid: doc.id,
+                        liveData: data,
+                      ),
+                    ],
+
+                    const SizedBox(height: 16),
 
                     // ── Personal info ───────────────────────────────────────
                     _sectionLabel('Personal Information'),
@@ -533,28 +593,29 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                     const SizedBox(height: 12),
 
                     // ── Action buttons ──────────────────────────────────────
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => _reject(doc.id, name, data: data),
-                            style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.red.shade700),
-                            child: Text(isPhotoOnly ? 'Reject Photo' : 'Reject'),
+                    if (!isProfileEditOnly || isPhotoOnly)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => _reject(doc.id, name, data: data),
+                              style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.red.shade700),
+                              child: Text(isPhotoOnly ? 'Reject Photo' : 'Reject'),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () => _approve(doc.id, name, data: data),
-                            style: FilledButton.styleFrom(
-                                backgroundColor: Colors.green.shade700),
-                            child: Text(
-                                isPhotoOnly ? 'Approve Photo ✓' : 'Verify ✓'),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => _approve(doc.id, name, data: data),
+                              style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.green.shade700),
+                              child: Text(
+                                  isPhotoOnly ? 'Approve Photo ✓' : 'Verify ✓'),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
                   ],
                 ),
               ),

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:sese_ride/features/address_request/pin_request_confirmation_screen.dart';
+import 'package:sese_ride/features/address_request/pin_request_service.dart';
 import 'package:sese_ride/features/customer/presentation/customer_dispatch_screen.dart';
 import 'package:sese_ride/features/customer/presentation/customer_home_map_screen.dart';
 
@@ -119,6 +121,45 @@ void main() {
       await tester.pump();
       expect(find.text('14 Olafiranye street, Isawo, Lagos'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets(
+        'PinRequestConfirmationScreen exposes Cancel Request alongside Share & Done',
+        (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: PinRequestConfirmationScreen(
+            requestId: 'req_test_1',
+            shareUrl: 'https://sesetech.com/pin/req_test_1',
+            targetPhone: '+2348012345678',
+            holdTimeoutMinutes: 30,
+            recipientRegistered: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Share Link via WhatsApp / SMS'), findsOneWidget);
+      expect(find.text('Done — Back to Home'), findsOneWidget);
+      expect(find.text('Cancel Request'), findsOneWidget);
+      expect(find.byKey(const Key('pin_request_cancel_btn')), findsOneWidget);
+
+      final expiredReq = PendingPinRequest(
+        requestId: 'req_test_exp',
+        initiatorId: 'u1',
+        initiatorName: 'Tester',
+        initiatorPhone: '+2348000000000',
+        initiatorLat: 6.5244,
+        initiatorLng: 3.3792,
+        initiatorAddress: 'Lagos',
+        serviceType: 'send_item',
+        selectedVehicleTypes: const ['bike'],
+        targetPhone: '+2348012345678',
+        status: 'awaiting_pin',
+        expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
+      );
+      expect(expiredReq.isTimedOut, isTrue);
+      expect(expiredReq.isAwaitingPin, isFalse);
     });
   });
 }

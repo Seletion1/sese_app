@@ -83,7 +83,13 @@ class PendingPinRequest {
   bool get isExpired =>
       expiresAt != null && DateTime.now().isAfter(expiresAt!);
 
+  bool get isTimedOut =>
+      status == 'expired' || (status == 'awaiting_pin' && isExpired);
+
   bool get isAwaitingPin => status == 'awaiting_pin' && !isExpired;
+
+  bool get isAcceptedOrBroadcasted =>
+      status == 'accepted' || status == 'broadcasted';
 
   String get orderTypeLabel {
     switch (serviceType) {
@@ -164,6 +170,15 @@ class CreatedPinRequestResult {
 class PinRequestService {
   PinRequestService._();
   static final PinRequestService instance = PinRequestService._();
+
+  final Set<String> _claimedTripNavIds = <String>{};
+
+  /// Claims one-time auto-navigation to [LiveTripScreen] for [tripId] so
+  /// stacked routes (Home + ConfirmationScreen) never push duplicate screens.
+  bool claimTripNavigation(String tripId) {
+    if (tripId.isEmpty) return false;
+    return _claimedTripNavIds.add(tripId);
+  }
 
   static String normalizePhoneDigits(String raw) {
     final digits = raw.replaceAll(RegExp(r'\D'), '');
@@ -290,5 +305,76 @@ class PinRequestService {
       'status': 'declined',
       'updatedAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Streams active (`awaiting_pin` or `expired`) outbound requests initiated
+  /// by [uid] so the Home Screen can render a persistent confirmation banner,
+  /// countdown timer, timeout retry/cancel card, and survive app restarts.
+  Stream<List<PendingPinRequest>> watchOutboundForUser(String uid) {
+    if (uid.isEmpty) return Stream.value(const []);
+    try {
+      if (Firebase.apps.isEmpty) return Stream.value(const []);
+      return FirebaseFirestore.instance
+          .collection('pending_pin_requests')
+          .where('initiatorId', isEqualTo: uid)
+          .where('status', whereIn: const ['awaiting_pin', 'expired'])
+          .snapshots()
+          .map((snap) {
+            final list = snap.docs
+                .map((d) => PendingPinRequest.fromMap(d.id, d.data()))
+                .toList();
+            list.sort((a, b) {
+              final aExp = a.expiresAt?.millisecondsSinceEpoch ?? 0;
+              final bExp = b.expiresAt?.millisecondsSinceEpoch ?? 0;
+              return bExp.compareTo(aExp);
+            });
+            return list;
+          })
+          .handleError((Object e) {
+            debugPrint('[PinRequestService] watchOutboundForUser error: $e');
+          });
+    } catch (_) {
+      return Stream.value(const []);
+    }
+  }
+
+  /// Streams a single `pending_pin_requests/{requestId}` document in real time.
+  Stream<PendingPinRequest?> watchRequest(String requestId) {
+    if (requestId.isEmpty) return Stream.value(null);
+    try {
+      if (Firebase.apps.isEmpty) return Stream.value(null);
+      return FirebaseFirestore.instance
+          .collection('pending_pin_requests')
+          .doc(requestId)
+          .snapshots()
+          .map((snap) {
+            if (!snap.exists || snap.data() == null) return null;
+            return PendingPinRequest.fromMap(snap.id, snap.data()!);
+          })
+          .handleError((Object e) {
+            debugPrint('[PinRequestService] watchRequest error: $e');
+          });
+    } catch (_) {
+      return Stream.value(null);
+    }
+  }
+
+  /// Cancels an awaiting or expired address request created by the sender.
+  Future<void> cancelPinRequest(String requestId) async {
+    await FirebaseFirestore.instance
+        .collection('pending_pin_requests')
+        .doc(requestId)
+        .update({
+      'status': 'cancelled',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Retries an awaiting or expired address request via `retryPendingPinRequest`,
+  /// extending `expiresAt` and re-ringing registered SeSe Ride recipients.
+  Future<void> retryPinRequest(String requestId) async {
+    final callable =
+        FirebaseFunctions.instance.httpsCallable('retryPendingPinRequest');
+    await callable.call<Map<String, dynamic>>({'requestId': requestId});
   }
 }

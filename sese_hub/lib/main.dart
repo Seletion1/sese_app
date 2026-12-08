@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:google_maps_flutter_android/google_maps_flutter_android.dart';
+import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart';
 import 'package:sese_core/sese_core.dart';
 import 'firebase_options.dart';
 import 'features/auth/login_page.dart';
@@ -40,6 +43,11 @@ void main() async {
   // Prime local storage cache.
   await LocalCacheService.instance.init();
 
+  // Hydrate cached active map provider & credentials immediately so Live Map
+  // reflects system_config/api_keys on first frame without waiting for network.
+  await MapConfigController.instance.hydrateFromCache();
+  unawaited(_warmUpHubGoogleMapsRenderer());
+
   // Prime server-driven assets cache in persistent storage.
   unawaited(IconCacheService.instance.initialize());
 
@@ -61,6 +69,23 @@ void main() async {
   await ViewModeController.instance.load();
 
   runApp(MyApp(showSplash: true, securityResult: securityResult));
+}
+
+/// Ensures Google Maps latest Android renderer is warmed up before mounting
+/// [GoogleMap] views inside [DriverManagementScreen].
+Future<void> _warmUpHubGoogleMapsRenderer() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+  try {
+    final impl = GoogleMapsFlutterPlatform.instance;
+    if (impl is GoogleMapsFlutterAndroid) {
+      impl.useAndroidViewSurface = true;
+      await impl
+          .initializeWithRenderer(AndroidMapRenderer.latest)
+          .timeout(const Duration(milliseconds: 1800));
+    }
+  } catch (e) {
+    debugPrint('sese_hub GoogleMaps renderer warmup info: $e');
+  }
 }
 
 /// Routes hub notification taps directly to the corresponding dashboard tab.
@@ -171,6 +196,9 @@ class _AuthGateState extends State<_AuthGate> {
   final Set<String> _signedOutFor = {};
   bool _revokedLockoutActive = false;
   late Stream<AppUser?> _authStream;
+  StreamSubscription<ApiKeysConfig>? _apiKeysSub;
+  StreamSubscription<RemoteKeysConfig>? _remoteKeysSub;
+  String? _mapConfigSyncedForEmail;
 
   @override
   void initState() {
@@ -178,6 +206,43 @@ class _AuthGateState extends State<_AuthGate> {
     _authRepo = widget.auth ?? FirebaseAuthRepository(isHubApp: true);
     _access = widget.accessService ?? const HubAccessService();
     _authStream = _authRepo.authStateChanges;
+  }
+
+  @override
+  void dispose() {
+    _apiKeysSub?.cancel();
+    _remoteKeysSub?.cancel();
+    super.dispose();
+  }
+
+  void _ensureMapConfigSynced(String email) {
+    final clean = email.trim().toLowerCase();
+    if (clean.isEmpty || _mapConfigSyncedForEmail == clean) return;
+    if (Firebase.apps.isEmpty) return;
+    _mapConfigSyncedForEmail = clean;
+    final ctrl = MapConfigController.instance;
+    _apiKeysSub?.cancel();
+    _apiKeysSub = const ApiKeysService().streamApiKeys().listen(
+      (liveKeys) => ctrl.applyApiKeysConfig(liveKeys),
+      onError: (Object e) {
+        debugPrint('sese_hub: streamApiKeys listener warning: $e');
+      },
+    );
+    _remoteKeysSub?.cancel();
+    _remoteKeysSub = const RemoteKeysService().streamRemoteKeys().listen(
+      (remoteKeys) => ctrl.applyRemoteKeysConfig(remoteKeys),
+      onError: (Object e) {
+        debugPrint('sese_hub: streamRemoteKeys listener warning: $e');
+      },
+    );
+  }
+
+  void _stopMapConfigSync() {
+    _mapConfigSyncedForEmail = null;
+    _apiKeysSub?.cancel();
+    _apiKeysSub = null;
+    _remoteKeysSub?.cancel();
+    _remoteKeysSub = null;
   }
 
   Stream<HubAccessResult> _watch(String email) {
@@ -298,6 +363,7 @@ class _AuthGateState extends State<_AuthGate> {
             _accessStreams.clear();
             _wasQualifiedFor.clear();
             _signedOutFor.clear();
+            _stopMapConfigSync();
           }
           return LoginPage(auth: _authRepo);
         }
@@ -351,6 +417,7 @@ class _AuthGateState extends State<_AuthGate> {
                   result.assignedPermissions.isNotEmpty;
               if (hasAccess) {
                 _wasQualifiedFor.add(key);
+                _ensureMapConfigSynced(email);
                 return HubDashboardScreen(
                   configService: SystemConfigService(),
                   user: user,

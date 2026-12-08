@@ -289,6 +289,88 @@ export const createPendingPinRequest = guardedOnCall(async (request) => {
   };
 });
 
+/**
+ * Callable: retryPendingPinRequest
+ * Resets an awaiting or expired `pending_pin_requests/{requestId}` owned by
+ * the authenticated initiator, extends `expiresAt`, and re-rings any registered
+ * recipient via FCM.
+ */
+export const retryPendingPinRequest = guardedOnCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = request.auth.uid;
+  const requestId = String(request.data?.requestId ?? "").trim();
+  if (!requestId) {
+    throw new HttpsError("invalid-argument", "requestId is required.");
+  }
+
+  const cfg = await getRequestAddressConfig();
+  if (!cfg.enabled) {
+    throw new HttpsError("failed-precondition", "Request Address is currently disabled.");
+  }
+
+  const ref = db().collection("pending_pin_requests").doc(requestId);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + cfg.holdTimeoutMinutes * 60 * 1000);
+
+  let reqData: Record<string, any> = {};
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      throw new HttpsError("not-found", "Address request not found.");
+    }
+    const d = snap.data() ?? {};
+    if (String(d.initiatorId ?? "") !== uid) {
+      throw new HttpsError("permission-denied", "Only the sender can retry this request.");
+    }
+    const st = String(d.status ?? "");
+    if (st !== "awaiting_pin" && st !== "expired") {
+      throw new HttpsError(
+        "failed-precondition",
+        "This address request can no longer be retried."
+      );
+    }
+    reqData = d;
+    tx.update(ref, {
+      status: "awaiting_pin",
+      holdTimeoutMinutes: cfg.holdTimeoutMinutes,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      expiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+
+  const targetUserId = String(reqData.targetUserId ?? "").trim();
+  if (targetUserId && targetUserId !== uid) {
+    const initiatorName = String(reqData.initiatorName ?? "SeSe User").trim() || "SeSe User";
+    const serviceType = String(reqData.serviceType ?? "send_item");
+    const kindLabel =
+      serviceType === "ride"
+        ? "Ride Destination"
+        : serviceType === "receive_item"
+          ? "Package Pickup"
+          : "Package Drop-off";
+    await sendUserFcmPush(
+      targetUserId,
+      `${initiatorName} requested your location`,
+      `Tap to share your pin for ${kindLabel} on SeSe Ride.`,
+      {
+        type: "incoming_pin_request",
+        requestId,
+        serviceType,
+        initiatorName,
+      }
+    ).catch(() => {});
+  }
+
+  return {
+    requestId,
+    holdTimeoutMinutes: cfg.holdTimeoutMinutes,
+    expiresAtMs: expiresAt.getTime(),
+  };
+});
+
 // ── 2. Public Web GET Metadata (`/pin/:requestId`) ───────────────────────────
 
 export const getPublicPinRequest = onRequest(async (req, res) => {

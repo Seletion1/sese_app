@@ -443,6 +443,7 @@ export const calculateFare = guardedOnCall<CalculateFareData>(async (request) =>
 // ── Peer-to-Peer Request Address (Dual App-Ring + Public Web Pin) ────────────
 export {
   createPendingPinRequest,
+  retryPendingPinRequest,
   getPublicPinRequest,
   confirmPublicPinRequest,
   onPinRequestAccepted,

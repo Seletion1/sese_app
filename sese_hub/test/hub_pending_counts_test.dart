@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:sese_hub/features/dashboard/services/hub_pending_counts_service.dart';
+import 'package:sese_hub/widgets/flag_revoke_verification_dialog.dart';
 import 'package:sese_hub/widgets/hub_badge.dart';
 
 void main() {
@@ -172,6 +173,39 @@ void main() {
 
       await s1.close();
       await s2.close();
+    });
+  });
+
+  group('PendingProfileUpdatesCard diff & Approve & Lock Field actions', () {
+    testWidgets('renders staged phone diff and Approve & Lock / Reject controls',
+        (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: PendingProfileUpdatesCard(
+              targetCollection: 'users',
+              targetUid: 'uid-sc0002',
+              liveData: {
+                'sequentialId': 'SC0002',
+                'isPendingProfileUpdate': true,
+                'hasPendingProfileEdit': true,
+                'pendingProfileUpdates': {
+                  'phoneNumber': '+2348191591591',
+                },
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pending Profile Edit Review'), findsOneWidget);
+      expect(
+        find.text('Primary Phone: "—" → "+2348191591591"'),
+        findsOneWidget,
+      );
+      expect(find.text('Approve & Lock Field'), findsOneWidget);
+      expect(find.text('Reject / Request Correction'), findsOneWidget);
     });
   });
 }

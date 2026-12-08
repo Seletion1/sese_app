@@ -6,9 +6,11 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sese_core/sese_core.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../../widgets/map_provider.dart';
 import '../../address_request/incoming_pin_request_overlay.dart';
+import '../../address_request/pin_request_confirmation_screen.dart';
 import '../../address_request/pin_request_service.dart';
 import '../../notifications/notification_inbox_screen.dart';
 import '../../permissions/feature_permission_service.dart';
@@ -78,6 +80,11 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
   RequestAddressConfig _reqAddrConfig = const RequestAddressConfig();
   StreamSubscription<RequestAddressConfig>? _reqAddrConfigSub;
   StreamSubscription<List<PendingPinRequest>>? _incomingPinSub;
+  StreamSubscription<List<PendingPinRequest>>? _outboundPinSub;
+  final Map<String, StreamSubscription<PendingPinRequest?>> _watchedAwaitingDocs = {};
+  List<PendingPinRequest> _outboundPinRequests = const [];
+  final Set<String> _busyPinRequestIds = {};
+  Timer? _outboundCountdownTimer;
   final Set<String> _shownIncomingPinIds = {};
   bool _showingIncomingPinSheet = false;
 
@@ -141,7 +148,77 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
         _shownIncomingPinIds.add(next.requestId);
         _presentIncomingPinRequest(next);
       });
+
+      // Stream persistent outbound requests (awaiting confirmation / timed out)
+      // so the sender always sees a Home banner + countdown + Cancel/Retry controls
+      // even after leaving ConfirmationScreen or restarting the app.
+      _outboundPinSub =
+          PinRequestService.instance.watchOutboundForUser(uid).listen((reqs) {
+        if (!mounted) return;
+        setState(() {
+          _outboundPinRequests = reqs;
+        });
+        _syncOutboundCountdownTimer();
+        _syncWatchedAwaitingDocs(reqs);
+      });
     }
+  }
+
+  void _syncOutboundCountdownTimer() {
+    if (_outboundPinRequests.isEmpty) {
+      _outboundCountdownTimer?.cancel();
+      _outboundCountdownTimer = null;
+      return;
+    }
+    _outboundCountdownTimer ??=
+        Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _outboundPinRequests.isNotEmpty) {
+        setState(() {});
+      }
+    });
+  }
+
+  void _syncWatchedAwaitingDocs(List<PendingPinRequest> activeReqs) {
+    final activeIds = activeReqs.map((r) => r.requestId).toSet();
+    for (final req in activeReqs) {
+      if (_watchedAwaitingDocs.containsKey(req.requestId)) continue;
+      _watchedAwaitingDocs[req.requestId] =
+          PinRequestService.instance.watchRequest(req.requestId).listen((live) {
+        if (!mounted || live == null) return;
+        if (live.isAcceptedOrBroadcasted && (live.tripId ?? '').isNotEmpty) {
+          final tripId = live.tripId!;
+          _watchedAwaitingDocs.remove(req.requestId)?.cancel();
+          if (PinRequestService.instance.claimTripNavigation(tripId)) {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => LiveTripScreen(
+                  tripId: tripId,
+                  repository: _tripRepo,
+                ),
+              ),
+            );
+          }
+        } else if (live.status == 'cancelled' || live.status == 'declined') {
+          _watchedAwaitingDocs.remove(req.requestId)?.cancel();
+          if (live.status == 'declined' && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '${live.targetPhone} declined your address request.',
+                ),
+              ),
+            );
+          }
+        }
+      });
+    }
+    // Keep watchers for newly removed awaiting IDs only briefly? Notice when
+    // accepted -> broadcasted happens, `watchOutboundForUser` drops it from
+    // `activeReqs` simultaneously, so leave existing watchers until terminal.
+    _watchedAwaitingDocs.removeWhere((id, sub) {
+      if (activeIds.contains(id)) return false;
+      return false;
+    });
   }
 
   Future<void> _presentIncomingPinRequest(PendingPinRequest req) async {
@@ -178,6 +255,12 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
     _positionSub?.cancel();
     _reqAddrConfigSub?.cancel();
     _incomingPinSub?.cancel();
+    _outboundPinSub?.cancel();
+    _outboundCountdownTimer?.cancel();
+    for (final sub in _watchedAwaitingDocs.values) {
+      sub.cancel();
+    }
+    _watchedAwaitingDocs.clear();
     super.dispose();
   }
 
@@ -605,9 +688,269 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
             left: 0,
             right: 0,
             bottom: 0,
-            child: _buildActionSheet(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_outboundPinRequests.isNotEmpty)
+                  _buildOutboundPinRequestBanner(_outboundPinRequests.first),
+                _buildActionSheet(),
+              ],
+            ),
           ),
         ],
+      ),
+    );
+  }
+
+  String _formatPinCountdown(PendingPinRequest req) {
+    final exp = req.expiresAt;
+    if (exp == null) return '${req.holdTimeoutMinutes}m left';
+    final diff = exp.difference(DateTime.now());
+    if (diff.isNegative) return '00:00';
+    final mins = diff.inMinutes.toString().padLeft(2, '0');
+    final secs = (diff.inSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  Future<void> _handleHomeCancelPinRequest(PendingPinRequest req) async {
+    if (_busyPinRequestIds.contains(req.requestId)) return;
+    setState(() => _busyPinRequestIds.add(req.requestId));
+    try {
+      await PinRequestService.instance.cancelPinRequest(req.requestId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Address request cancelled.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not cancel request: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyPinRequestIds.remove(req.requestId));
+    }
+  }
+
+  Future<void> _handleHomeRetryPinRequest(PendingPinRequest req) async {
+    if (_busyPinRequestIds.contains(req.requestId)) return;
+    setState(() => _busyPinRequestIds.add(req.requestId));
+    try {
+      await PinRequestService.instance.retryPinRequest(req.requestId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Address request re-sent!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not retry request: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyPinRequestIds.remove(req.requestId));
+    }
+  }
+
+  Widget _buildOutboundPinRequestBanner(PendingPinRequest req) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isTimedOut = req.isTimedOut;
+    final isBusy = _busyPinRequestIds.contains(req.requestId);
+    final isImmersive = _mapInteractionController.isImmersive;
+
+    return AnimatedSlide(
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+      offset: isImmersive ? const Offset(0, 1.5) : Offset.zero,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 220),
+        opacity: isImmersive ? 0.0 : 1.0,
+        child: IgnorePointer(
+          ignoring: isImmersive,
+          child: Container(
+            key: Key('home_pending_pin_card_${req.requestId}'),
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: cs.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: isTimedOut
+                    ? cs.error.withValues(alpha: 0.45)
+                    : _brandAmber.withValues(alpha: 0.65),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.10),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: isTimedOut
+                            ? cs.errorContainer
+                            : _brandAmber.withValues(alpha: 0.16),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        isTimedOut
+                            ? Icons.timer_off_rounded
+                            : Icons.pin_drop_rounded,
+                        size: 18,
+                        color: isTimedOut
+                            ? cs.onErrorContainer
+                            : const Color(0xFFB78103),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isTimedOut
+                                ? 'Address Request Timed Out'
+                                : 'Waiting for ${req.targetPhone} to confirm address...',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isTimedOut
+                                ? 'Your receiver/sender could not confirm the address request in time.'
+                                : '${req.orderTypeLabel} • ${_outboundPinRequests.length > 1 ? "${_outboundPinRequests.length} active • " : ""}Tap to track or share link',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!isTimedOut)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _brandAmber.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _formatPinCountdown(req),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF9A6700),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (isTimedOut)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          key: const Key('home_pin_timeout_cancel_btn'),
+                          onPressed: isBusy
+                              ? null
+                              : () => _handleHomeCancelPinRequest(req),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: cs.error,
+                          ),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          key: const Key('home_pin_timeout_retry_btn'),
+                          onPressed: isBusy
+                              ? null
+                              : () => _handleHomeRetryPinRequest(req),
+                          icon: isBusy
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Retry Request'),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      FilledButton.tonalIcon(
+                        key: const Key('home_pin_share_btn'),
+                        onPressed: isBusy
+                            ? null
+                            : () {
+                                final msg =
+                                    'Hi! I requested your location on SeSe Ride so a driver can be dispatched automatically. '
+                                    'Tap this link within ${req.holdTimeoutMinutes} minutes to share your pin: ${req.shareUrl}';
+                                Share.share(msg,
+                                    subject: 'Share your SeSe location');
+                              },
+                        icon: const Icon(Icons.share_rounded, size: 16),
+                        label: const Text('Share Link'),
+                      ),
+                      OutlinedButton(
+                        key: const Key('home_pin_details_btn'),
+                        onPressed: isBusy
+                            ? null
+                            : () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        PinRequestConfirmationScreen(
+                                      requestId: req.requestId,
+                                      shareUrl: req.shareUrl,
+                                      targetPhone: req.targetPhone,
+                                      holdTimeoutMinutes:
+                                          req.holdTimeoutMinutes,
+                                      recipientRegistered:
+                                          (req.targetUserId ?? '').isNotEmpty,
+                                    ),
+                                  ),
+                                );
+                              },
+                        child: const Text('View Details'),
+                      ),
+                      TextButton(
+                        key: const Key('home_pin_cancel_btn'),
+                        onPressed: isBusy
+                            ? null
+                            : () => _handleHomeCancelPinRequest(req),
+                        style: TextButton.styleFrom(foregroundColor: cs.error),
+                        child: Text(isBusy ? 'Cancelling…' : 'Cancel Request'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

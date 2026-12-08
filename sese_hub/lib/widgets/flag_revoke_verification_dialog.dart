@@ -338,7 +338,19 @@ class _PendingProfileUpdatesCardState extends State<PendingProfileUpdatesCard> {
       case 'residentialAddress':
         return 'Residential Address';
       case 'phoneNumber':
-        return 'Phone Number';
+        return 'Primary Phone';
+      case 'secondaryPhoneNumber':
+        return 'Secondary Phone';
+      case 'orgName':
+        return 'Organisation / Company';
+      case 'firstName':
+        return 'First Name';
+      case 'middleName':
+        return 'Middle Name';
+      case 'lastName':
+        return 'Last Name';
+      case 'nationalIdentificationNumber':
+        return 'NIN';
       default:
         return key;
     }
@@ -397,7 +409,7 @@ class _PendingProfileUpdatesCardState extends State<PendingProfileUpdatesCard> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.red.shade700,
                     ),
-                    child: const Text('Reject Edit'),
+                    child: const Text('Reject / Request Correction'),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -407,7 +419,7 @@ class _PendingProfileUpdatesCardState extends State<PendingProfileUpdatesCard> {
                     style: FilledButton.styleFrom(
                       backgroundColor: Colors.green.shade700,
                     ),
-                    child: Text(_busy ? 'Working...' : 'Approve Edit ✓'),
+                    child: Text(_busy ? 'Working...' : 'Approve & Lock Field'),
                   ),
                 ),
               ],

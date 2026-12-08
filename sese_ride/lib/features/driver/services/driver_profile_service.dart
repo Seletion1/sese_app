@@ -552,6 +552,7 @@ class DriverProfileService {
             'pendingProfileChanges': canonicalUpdates,
             'pendingProfileUpdates': canonicalUpdates,
             'hasPendingProfileUpdate': true,
+            'hasPendingProfileEdit': true,
             'isPendingProfileUpdate': true,
             'pendingUpdateStatus': 'pending_review',
             'pendingUpdateSubmittedAt': FieldValue.serverTimestamp(),

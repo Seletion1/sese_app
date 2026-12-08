@@ -222,7 +222,7 @@ class _IncomingPinRequestSheetState extends State<IncomingPinRequestSheet> {
             ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: SizedBox(
-                height: 190,
+                height: (MediaQuery.of(context).size.height * 0.42).clamp(280.0, 420.0),
                 child: Stack(
                   alignment: Alignment.center,
                   children: [

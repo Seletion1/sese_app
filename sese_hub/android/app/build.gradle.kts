@@ -15,6 +15,16 @@ val localProps = Properties().also { props ->
         localPropertiesFile.inputStream().use { props.load(it) }
     }
 }
+val rideLocalProps = Properties().also { props ->
+    val rideLocalPropertiesFile = rootProject.file("../../sese_ride/android/local.properties")
+    if (rideLocalPropertiesFile.exists()) {
+        rideLocalPropertiesFile.inputStream().use { props.load(it) }
+    }
+}
+val googleMapsSdkKey: String = localProps.getProperty("GOOGLE_MAPS_SDK_KEY")?.takeIf { it.isNotBlank() }
+    ?: rideLocalProps.getProperty("GOOGLE_MAPS_SDK_KEY")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GOOGLE_MAPS_SDK_KEY")?.takeIf { it.isNotBlank() }
+    ?: ""
 
 apply(from = rootProject.file("../../scripts/release_versioning.gradle.kts"))
 val seseVersionCodeProp: Int? =
@@ -39,6 +49,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = seseVersionCodeProp ?: flutter.versionCode
         versionName = seseVersionNameProp ?: flutter.versionName
+        manifestPlaceholders["GOOGLE_MAPS_SDK_KEY"] = googleMapsSdkKey
 
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))

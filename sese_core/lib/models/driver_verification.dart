@@ -43,11 +43,27 @@ abstract final class DriverVerification {
   static const String fieldPhotoResubmittedAt = 'photoResubmittedAt';
   static const String fieldPhotoRejectionReason = 'photoRejectionReason';
 
+  static bool hasPendingProfileEdit(Map<String, dynamic> data) {
+    if (data['isPendingProfileUpdate'] == true ||
+        data['hasPendingProfileUpdate'] == true ||
+        data['hasPendingProfileEdit'] == true) {
+      return true;
+    }
+    final changes = data['pendingProfileChanges'];
+    if (changes is Map && changes.isNotEmpty) return true;
+    final updates = data['pendingProfileUpdates'];
+    if (updates is Map && updates.isNotEmpty) return true;
+    return false;
+  }
+
   /// Returns true if a driver document represents an active pending profile
   /// awaiting hub manual document audit (submitted Step 2 KYC, not
   /// `pending_onboarding`, and not already approved or rejected, or has a
-  /// pending photo resubmission review).
+  /// pending photo resubmission review or staged profile edit).
   static bool isPendingDriverKycDoc(Map<String, dynamic> data) {
+    if (hasPendingProfileEdit(data)) {
+      return true;
+    }
     if (data[fieldIsPendingPhotoReview] == true ||
         data[fieldPhotoVerificationStatus] == 'pending_review' ||
         (data[fieldPendingPhotoUrl] != null &&

@@ -2830,12 +2830,21 @@ service cloud.firestore {
 
       let isInitiatorCancel =
         resource.data.initiatorId == request.auth.uid &&
-        resource.data.status == 'awaiting_pin' &&
+        resource.data.status in ['awaiting_pin', 'expired'] &&
         request.resource.data.status == 'cancelled' &&
         affected.hasOnly(['status', 'updatedAt']) &&
         request.resource.data.updatedAt == request.time;
 
       return isRecipientAccept || isRecipientDecline || isInitiatorCancel;
+    }
+
+    match /profile_edit_requests/{uid} {
+      allow read: if isAuthenticated() && isNotSuspended() && (
+        request.auth.uid == uid ||
+        isHubStaff() ||
+        isPrimaryHubOwner()
+      );
+      allow write: if false; // Managed strictly via Cloud Functions (`updateProfile` / `hubReviewProfileUpdate`).
     }
 
     match /pending_pin_requests/{requestId} {

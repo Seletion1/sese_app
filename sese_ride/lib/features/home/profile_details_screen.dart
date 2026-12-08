@@ -62,6 +62,8 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
   String _photoRejectionReason = '';
   DateTime? _lastPhotoApprovedAt;
   bool _isPendingProfileUpdate = false;
+  Set<String> _pendingFieldKeys = const {};
+  Map<String, bool> _lockedFields = const {};
   String _profileUpdateRejectionReason = '';
   String _rejectionReason = '';
   String _complianceNote = '';
@@ -103,10 +105,35 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     if (v is String) return DateTime.tryParse(v);
     return null;
   }
-  bool get _isFirstLocked => _locksActive && _initialSavedFirstName.isNotEmpty;
-  bool get _isMiddleLocked => _locksActive && _initialSavedMiddleName.isNotEmpty;
-  bool get _isLastLocked => _locksActive && _initialSavedLastName.isNotEmpty;
-  bool get _isNinLocked => _locksActive && _initialSavedNin.isNotEmpty;
+  bool _isFieldApprovedLocked(String key) =>
+      _locksActive && _lockedFields[key] == true;
+
+  bool get _isFirstLocked =>
+      (_locksActive && _initialSavedFirstName.isNotEmpty) ||
+      _isFieldApprovedLocked('firstName');
+  bool get _isMiddleLocked =>
+      (_locksActive && _initialSavedMiddleName.isNotEmpty) ||
+      _isFieldApprovedLocked('middleName');
+  bool get _isLastLocked =>
+      (_locksActive && _initialSavedLastName.isNotEmpty) ||
+      _isFieldApprovedLocked('lastName');
+  bool get _isNinLocked =>
+      (_locksActive && _initialSavedNin.isNotEmpty) ||
+      _isFieldApprovedLocked('nationalIdentificationNumber');
+  bool get _isPhoneLocked =>
+      (_locksActive && _initialSavedPhoneNormalized.isNotEmpty) ||
+      _isFieldApprovedLocked('phoneNumber');
+
+  bool _isFieldPending(List<String> keys) =>
+      keys.any((k) => _pendingFieldKeys.contains(k));
+
+  static String _pendingStr(Map<String, dynamic> pending, List<String> keys) {
+    for (final k in keys) {
+      final v = (pending[k] ?? '').toString().trim();
+      if (v.isNotEmpty && v.toLowerCase() != 'null') return v;
+    }
+    return '';
+  }
 
   static DateTime? _parseDobSafe(String raw) {
     final trimmed = raw.trim();
@@ -301,9 +328,18 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         _pendingPhotoUrl.isNotEmpty;
     _photoRejectionReason =
         (data['photoRejectionReason'] ?? '').toString().trim();
-    final pendingMap = data['pendingProfileUpdates'];
+    final rawPending = data['pendingProfileUpdates'] ?? data['pendingProfileChanges'];
+    final pendingMap = rawPending is Map
+        ? Map<String, dynamic>.from(rawPending)
+        : <String, dynamic>{};
+    _pendingFieldKeys = pendingMap.keys.map((e) => e.toString()).toSet();
+    final rawLocked = data['lockedFields'];
+    _lockedFields = rawLocked is Map
+        ? rawLocked.map((k, v) => MapEntry(k.toString(), v == true))
+        : const {};
     _isPendingProfileUpdate = data['isPendingProfileUpdate'] == true ||
-        (pendingMap is Map && pendingMap.isNotEmpty);
+        data['hasPendingProfileEdit'] == true ||
+        pendingMap.isNotEmpty;
     _profileUpdateRejectionReason =
         (data['profileUpdateRejectionReason'] ?? '').toString().trim();
     _lastPhotoApprovedAt = _parseTimestampSafe(data['lastPhotoApprovedAt']) ??
@@ -321,27 +357,34 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         final savedFirst =
             (data['firstName'] ?? kycMap['firstName'] ?? '').toString().trim();
         _initialSavedFirstName = savedFirst;
-        if (!_isFirstLocked || _firstName.text.isEmpty) {
-          final incomingFirst =
-              savedFirst.isNotEmpty ? savedFirst : _firstName.text;
-          if (incomingFirst.isNotEmpty) _firstName.text = incomingFirst;
+        final pendingFirst = _pendingStr(pendingMap, const ['firstName']);
+        if (savedFirst.isNotEmpty) {
+          _firstName.text = savedFirst;
+        } else if (pendingFirst.isNotEmpty) {
+          _firstName.text = pendingFirst;
+        } else if (!_isFirstLocked && _firstName.text.isEmpty) {
+          _firstName.text = '';
         }
+
         final savedMiddle = (data['middleName'] ?? kycMap['middleName'] ?? '')
             .toString()
             .trim();
         _initialSavedMiddleName = savedMiddle;
-        if (!_isMiddleLocked || _middleName.text.isEmpty) {
-          final incomingMiddle =
-              savedMiddle.isNotEmpty ? savedMiddle : _middleName.text;
-          _middleName.text = incomingMiddle;
+        final pendingMiddle = _pendingStr(pendingMap, const ['middleName']);
+        if (savedMiddle.isNotEmpty) {
+          _middleName.text = savedMiddle;
+        } else if (pendingMiddle.isNotEmpty) {
+          _middleName.text = pendingMiddle;
         }
+
         final savedLast =
             (data['lastName'] ?? kycMap['lastName'] ?? '').toString().trim();
         _initialSavedLastName = savedLast;
-        if (!_isLastLocked || _lastName.text.isEmpty) {
-          final incomingLast =
-              savedLast.isNotEmpty ? savedLast : _lastName.text;
-          if (incomingLast.isNotEmpty) _lastName.text = incomingLast;
+        final pendingLast = _pendingStr(pendingMap, const ['lastName']);
+        if (savedLast.isNotEmpty) {
+          _lastName.text = savedLast;
+        } else if (pendingLast.isNotEmpty) {
+          _lastName.text = pendingLast;
         }
 
         final kycIdType = (kycMap['idType'] ?? '').toString().toLowerCase();
@@ -355,16 +398,26 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
             .toString()
             .trim();
         _initialSavedNin = savedNin;
-        if (savedNin.isNotEmpty || _nin.text.isEmpty) {
+        final pendingNin = _pendingStr(
+            pendingMap, const ['nationalIdentificationNumber', 'ninNumber']);
+        if (savedNin.isNotEmpty) {
           _nin.text = savedNin;
+        } else if (pendingNin.isNotEmpty) {
+          _nin.text = pendingNin;
+        } else if (_nin.text.isEmpty) {
+          _nin.text = '';
         }
 
-        final rawDob = (kycMap['dateOfBirth'] ??
+        final liveDob = (kycMap['dateOfBirth'] ??
                 data['dateOfBirth'] ??
                 data['dob'] ??
-                _dob.text)
+                '')
             .toString()
             .trim();
+        final pendingDob = _pendingStr(pendingMap, const ['dateOfBirth', 'dob']);
+        final rawDob = pendingDob.isNotEmpty
+            ? pendingDob
+            : (liveDob.isNotEmpty ? liveDob : _dob.text.trim());
         final parsedDob = _parseDobSafe(rawDob);
         if (parsedDob != null) {
           _selectedDob = parsedDob;
@@ -373,22 +426,32 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           _dob.text = rawDob;
         }
 
-        final rawAddress = (kycMap['residentialAddress'] ??
+        final liveAddress = (kycMap['residentialAddress'] ??
                 data['residentialAddress'] ??
                 data['address'] ??
-                _address.text)
-            .toString();
-        if (rawAddress.isNotEmpty || _address.text.isEmpty) {
-          _address.text = rawAddress;
+                '')
+            .toString()
+            .trim();
+        final pendingAddress = _pendingStr(
+            pendingMap, const ['residentialAddress', 'homeAddress', 'address']);
+        if (pendingAddress.isNotEmpty) {
+          _address.text = pendingAddress;
+        } else if (liveAddress.isNotEmpty || _address.text.isEmpty) {
+          _address.text = liveAddress;
         }
 
-        final rawOrg = (kycMap['orgName'] ??
+        final liveOrg = (kycMap['orgName'] ??
                 data['orgName'] ??
                 data['companyName'] ??
-                _orgName.text)
-            .toString();
-        if (rawOrg.isNotEmpty || _orgName.text.isEmpty) {
-          _orgName.text = rawOrg;
+                '')
+            .toString()
+            .trim();
+        final pendingOrg =
+            _pendingStr(pendingMap, const ['orgName', 'companyName']);
+        if (pendingOrg.isNotEmpty) {
+          _orgName.text = pendingOrg;
+        } else if (liveOrg.isNotEmpty || _orgName.text.isEmpty) {
+          _orgName.text = liveOrg;
         }
 
         final incomingPhone = (data['phoneNumber'] ??
@@ -397,15 +460,27 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
                 '')
             .toString()
             .trim();
+        final pendingPhone = _pendingStr(
+            pendingMap, const ['phoneNumber', 'phone', 'primaryPhone']);
         if (incomingPhone.isNotEmpty) {
-          _phone.text = incomingPhone;
           _initialSavedPhoneNormalized = _normalizePhone(incomingPhone);
         }
+        if (pendingPhone.isNotEmpty) {
+          _phone.text = pendingPhone;
+        } else if (incomingPhone.isNotEmpty) {
+          _phone.text = incomingPhone;
+        }
+
         final incomingSecPhone = (data['secondaryPhoneNumber'] ??
                 data['secondaryPhone'] ??
                 '')
-            .toString();
-        if (incomingSecPhone.isNotEmpty || _secondaryPhone.text.isEmpty) {
+            .toString()
+            .trim();
+        final pendingSecPhone = _pendingStr(
+            pendingMap, const ['secondaryPhoneNumber', 'secondaryPhone']);
+        if (pendingSecPhone.isNotEmpty) {
+          _secondaryPhone.text = pendingSecPhone;
+        } else if (incomingSecPhone.isNotEmpty || _secondaryPhone.text.isEmpty) {
           _secondaryPhone.text = incomingSecPhone;
         }
         _hasInitialDataLoaded = true;
@@ -733,6 +808,18 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         setState(() {
           _isPendingProfileUpdate = true;
           _profileUpdateRejectionReason = '';
+          _pendingFieldKeys = {
+            ..._pendingFieldKeys,
+            if (phoneChanged) 'phoneNumber',
+            if (secPhone.isNotEmpty) 'secondaryPhoneNumber',
+            if (address.isNotEmpty) 'residentialAddress',
+            if (orgName.isNotEmpty) 'orgName',
+            if (standardizedDob.isNotEmpty) 'dateOfBirth',
+            if (sendFirst) 'firstName',
+            if (sendMiddle && middleName.isNotEmpty) 'middleName',
+            if (sendLast) 'lastName',
+            if (sendNin) 'nationalIdentificationNumber',
+          };
         });
       }
       _isDirty = false;
@@ -1311,6 +1398,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           label: 'National Identification Number (NIN)',
           controller: _nin,
           locked: _isNinLocked,
+          pendingReview: _isFieldPending(const ['nationalIdentificationNumber', 'ninNumber']),
         ),
         const SizedBox(height: 16),
 
@@ -1320,18 +1408,21 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           label: 'First Name',
           controller: _firstName,
           locked: _isFirstLocked,
+          pendingReview: _isFieldPending(const ['firstName']),
         ),
         const SizedBox(height: 12),
         _lockedField(
           label: 'Middle Name (optional)',
           controller: _middleName,
           locked: _isMiddleLocked,
+          pendingReview: _isFieldPending(const ['middleName']),
         ),
         const SizedBox(height: 12),
         _lockedField(
           label: 'Last Name',
           controller: _lastName,
           locked: _isLastLocked,
+          pendingReview: _isFieldPending(const ['lastName']),
         ),
         const SizedBox(height: 12),
         // Date of Birth — always opens a Calendar Date Picker (never text keyboard)
@@ -1339,7 +1430,9 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           key: const Key('profile_dob_field'),
           controller: _dob,
           readOnly: true,
-          onTap: _pickDateOfBirth,
+          onTap: _isFieldApprovedLocked('dateOfBirth')
+              ? _onLockedFieldTap
+              : _pickDateOfBirth,
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurface,
             fontWeight: FontWeight.w500,
@@ -1347,12 +1440,18 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
           decoration: InputDecoration(
             labelText: 'Date of Birth',
             hintText: 'Tap to select date of birth',
+            helperText: _isFieldPending(const ['dateOfBirth', 'dob'])
+                ? 'Pending SeSeHub approval'
+                : null,
+            helperStyle: TextStyle(color: Colors.amber.shade800, fontWeight: FontWeight.w600),
             labelStyle: TextStyle(
               color: Theme.of(context).colorScheme.primary,
               fontWeight: FontWeight.w600,
             ),
             suffixIcon: Icon(
-              Icons.calendar_today_rounded,
+              _isFieldApprovedLocked('dateOfBirth')
+                  ? Icons.lock_outline
+                  : Icons.calendar_today_rounded,
               size: 18,
               color: Theme.of(context).colorScheme.primary,
             ),
@@ -1379,54 +1478,113 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
         _lockedField(
           label: 'Residential Address',
           controller: _address,
-          locked: false,
+          locked: _isFieldApprovedLocked('residentialAddress'),
+          pendingReview: _isFieldPending(
+              const ['residentialAddress', 'homeAddress', 'address']),
           maxLines: 2,
         ),
         const SizedBox(height: 12),
         _lockedField(
           label: 'Organisation / Company Name',
           controller: _orgName,
-          locked: false,
+          locked: _isFieldApprovedLocked('orgName'),
+          pendingReview: _isFieldPending(const ['orgName', 'companyName']),
         ),
 
         // ── Contact ──────────────────────────────────────────────────────
         _sectionHeader('Contact Details'),
-        TextFormField(
-          controller: _phone,
-          keyboardType: TextInputType.phone,
-          decoration: InputDecoration(
-            labelText: 'Primary Phone',
-            helperText: 'Changing phone requires OTP verification',
-            filled: true,
-            fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
+        GestureDetector(
+          onTap: _isPhoneLocked ? _onLockedFieldTap : null,
+          child: AbsorbPointer(
+            absorbing: _isPhoneLocked,
+            child: TextFormField(
+              controller: _phone,
+              enabled: !_isPhoneLocked,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: 'Primary Phone',
+                helperText: _isFieldPending(
+                        const ['phoneNumber', 'phone', 'primaryPhone'])
+                    ? 'Pending review — awaiting SeSeHub approval'
+                    : 'Changing phone requires OTP verification',
+                helperStyle: _isFieldPending(
+                        const ['phoneNumber', 'phone', 'primaryPhone'])
+                    ? TextStyle(
+                        color: Colors.amber.shade800,
+                        fontWeight: FontWeight.w600,
+                      )
+                    : null,
+                suffixIcon: _isPhoneLocked
+                    ? const Icon(Icons.lock_outline, size: 16)
+                    : (_isFieldPending(
+                            const ['phoneNumber', 'phone', 'primaryPhone'])
+                        ? Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Chip(
+                              label: const Text('Pending review',
+                                  style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700)),
+                              backgroundColor: Colors.amber.shade100,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          )
+                        : null),
+                filled: true,
+                fillColor:
+                    Theme.of(context).colorScheme.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                errorBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedErrorBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
             ),
           ),
         ),
         const SizedBox(height: 12),
         TextFormField(
           controller: _secondaryPhone,
+          enabled: !_isFieldApprovedLocked('secondaryPhoneNumber'),
           keyboardType: TextInputType.phone,
           decoration: InputDecoration(
             labelText: 'Secondary Phone (optional)',
+            helperText: _isFieldPending(
+                    const ['secondaryPhoneNumber', 'secondaryPhone'])
+                ? 'Pending review — awaiting SeSeHub approval'
+                : null,
+            helperStyle: TextStyle(
+              color: Colors.amber.shade800,
+              fontWeight: FontWeight.w600,
+            ),
+            suffixIcon: _isFieldPending(
+                    const ['secondaryPhoneNumber', 'secondaryPhone'])
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Chip(
+                      label: const Text('Pending review',
+                          style: TextStyle(
+                              fontSize: 10.5, fontWeight: FontWeight.w700)),
+                      backgroundColor: Colors.amber.shade100,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  )
+                : null,
             filled: true,
             fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
             border: OutlineInputBorder(
@@ -1559,6 +1717,7 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
     required String label,
     required TextEditingController controller,
     required bool locked,
+    bool pendingReview = false,
     int maxLines = 1,
   }) {
     final theme = Theme.of(context);
@@ -1581,11 +1740,29 @@ class _ProfileDetailsScreenState extends State<ProfileDetailsScreen> {
               color: cs.primary,
               fontWeight: FontWeight.w600,
             ),
+            helperText: pendingReview
+                ? 'Pending review — awaiting SeSeHub approval'
+                : null,
+            helperStyle: TextStyle(
+              color: Colors.amber.shade800,
+              fontWeight: FontWeight.w600,
+            ),
             filled: true,
             fillColor: cs.surfaceContainerHighest,
             suffixIcon: locked
                 ? Icon(Icons.lock_outline, size: 16, color: cs.onSurfaceVariant)
-                : null,
+                : (pendingReview
+                    ? Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Chip(
+                          label: const Text('Pending review',
+                              style: TextStyle(
+                                  fontSize: 10.5, fontWeight: FontWeight.w700)),
+                          backgroundColor: Colors.amber.shade100,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      )
+                    : null),
           ),
         ),
       ),

@@ -173,5 +173,37 @@ void main() {
       expect(map.containsKey('sequentialId'), isFalse);
       expect(map.containsKey('verificationStatus'), isFalse);
     });
+
+    test('verified driver with staged profile edit stays in pending KYC queue',
+        () {
+      final verifiedDriverWithEdit = {
+        DriverVerification.fieldProfileVerified: true,
+        DriverVerification.fieldStatus: DriverVerification.approved,
+        'isPendingProfileUpdate': true,
+        'hasPendingProfileEdit': true,
+        'pendingProfileUpdates': {'phoneNumber': '+2348191591591'},
+      };
+      expect(
+        DriverVerification.hasPendingProfileEdit(verifiedDriverWithEdit),
+        isTrue,
+      );
+      expect(
+        DriverVerification.isPendingDriverKycDoc(verifiedDriverWithEdit),
+        isTrue,
+      );
+
+      final cleanVerifiedDriver = {
+        DriverVerification.fieldProfileVerified: true,
+        DriverVerification.fieldStatus: DriverVerification.approved,
+      };
+      expect(
+        DriverVerification.hasPendingProfileEdit(cleanVerifiedDriver),
+        isFalse,
+      );
+      expect(
+        DriverVerification.isPendingDriverKycDoc(cleanVerifiedDriver),
+        isFalse,
+      );
+    });
   });
 }

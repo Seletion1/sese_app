@@ -977,11 +977,16 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
           typeof current.pendingProfileUpdates === "object"
             ? current.pendingProfileUpdates
             : {};
-        stagedUserUpdates.pendingProfileUpdates = {
+        const mergedPending = {
           ...existingPending,
           ...diffFields,
         };
+        stagedUserUpdates.pendingProfileUpdates = mergedPending;
+        stagedUserUpdates.pendingProfileChanges = mergedPending;
         stagedUserUpdates.isPendingProfileUpdate = true;
+        stagedUserUpdates.hasPendingProfileUpdate = true;
+        stagedUserUpdates.hasPendingProfileEdit = true;
+        stagedUserUpdates.pendingUpdateStatus = "pending";
         stagedUserUpdates.profileUpdateSubmittedAt = now;
         stagedUserUpdates.profileUpdateRejectionReason = "";
         stagedProfileEdit = true;
@@ -994,26 +999,53 @@ export const updateProfile = guardedOnCall<UpdateProfileData>(async (request) =>
       }
 
       const role = String(current.role ?? "");
-      if (
-        (driverSnap.exists || role === "driver" || role === "both") &&
-        Object.keys(diffFields).length > 0
-      ) {
+      const isDriverAccount =
+        driverSnap.exists || role === "driver" || role === "both";
+      if (isDriverAccount && Object.keys(diffFields).length > 0) {
         const existingDriverPending =
           driverSnap.exists &&
           driverSnap.data()?.pendingProfileUpdates &&
           typeof driverSnap.data()?.pendingProfileUpdates === "object"
             ? driverSnap.data()?.pendingProfileUpdates
             : {};
+        const mergedDriverPending = {
+          ...existingDriverPending,
+          ...diffFields,
+        };
         tx.set(
           driverRef,
           {
-            pendingProfileUpdates: {
-              ...existingDriverPending,
-              ...diffFields,
-            },
+            pendingProfileUpdates: mergedDriverPending,
+            pendingProfileChanges: mergedDriverPending,
             isPendingProfileUpdate: true,
+            hasPendingProfileUpdate: true,
+            hasPendingProfileEdit: true,
+            pendingUpdateStatus: "pending",
             profileUpdateSubmittedAt: now,
             profileUpdateRejectionReason: "",
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      if (Object.keys(diffFields).length > 0) {
+        const reqRef = db().collection("profile_edit_requests").doc(uid);
+        const existingUserPending =
+          stagedUserUpdates.pendingProfileUpdates ?? diffFields;
+        tx.set(
+          reqRef,
+          {
+            requestId: uid,
+            userId: uid,
+            userRole: isDriverAccount ? "driver" : "customer",
+            customerId: String(current.sequentialId ?? "").trim(),
+            driverId: String(driverSnap.data()?.sequentialId ?? "").trim(),
+            userName: String(
+              current.fullName ?? computedFullName ?? current.displayName ?? "SeSe User"
+            ).trim(),
+            status: "pending",
+            changes: existingUserPending,
+            submittedAt: now,
             updatedAt: now,
           },
           { merge: true }
@@ -2389,13 +2421,23 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
         );
       }
       appliedFields = { ...pending };
+      const existingLocked =
+        primaryData.lockedFields && typeof primaryData.lockedFields === "object"
+          ? (primaryData.lockedFields as Record<string, boolean>)
+          : {};
+      const nextLocked: Record<string, boolean> = { ...existingLocked };
+      for (const k of Object.keys(appliedFields)) {
+        nextLocked[k] = true;
+      }
       const clearMeta = {
         pendingProfileUpdates: admin.firestore.FieldValue.delete(),
         pendingProfileChanges: admin.firestore.FieldValue.delete(),
         isPendingProfileUpdate: false,
         hasPendingProfileUpdate: false,
+        hasPendingProfileEdit: false,
         pendingUpdateStatus: "approved",
         profileUpdateRejectionReason: "",
+        lockedFields: nextLocked,
         reviewedAt: now,
         reviewedBy: actorEmail || actorUid,
         updatedAt: now,
@@ -2414,12 +2456,23 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
       if (driverSnap.exists) {
         tx.set(driverRef, liveUpdate, { merge: true });
       }
+      tx.set(
+        db().collection("profile_edit_requests").doc(targetUid),
+        {
+          status: "approved",
+          reviewedAt: now,
+          reviewedBy: actorEmail || actorUid,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
     } else {
       const rejectMeta = {
         pendingProfileUpdates: admin.firestore.FieldValue.delete(),
         pendingProfileChanges: admin.firestore.FieldValue.delete(),
         isPendingProfileUpdate: false,
         hasPendingProfileUpdate: false,
+        hasPendingProfileEdit: false,
         pendingUpdateStatus: "rejected",
         profileUpdateRejectionReason:
           reason || "Your requested profile changes were not approved.",
@@ -2427,6 +2480,18 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
       };
       if (userSnap.exists) tx.set(userRef, rejectMeta, { merge: true });
       if (driverSnap.exists) tx.set(driverRef, rejectMeta, { merge: true });
+      tx.set(
+        db().collection("profile_edit_requests").doc(targetUid),
+        {
+          status: "rejected",
+          rejectionReason:
+            reason || "Your requested profile changes were not approved.",
+          reviewedAt: now,
+          reviewedBy: actorEmail || actorUid,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
     }
   });
 
