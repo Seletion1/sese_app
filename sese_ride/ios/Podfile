@@ -78,4 +78,20 @@ post_install do |installer|
       File.write(plugin_path, content) if changed
     end
   end
+
+  # Patch device_info_plus 13.x isiOSAppOnVision Xcode 16 compile error:
+  [
+    File.expand_path('.symlinks/plugins/device_info_plus/ios/device_info_plus/Sources/device_info_plus/FPPDeviceInfoPlusPlugin.m', __dir__),
+    File.expand_path('../.pub-cache/hosted/pub.dev/device_info_plus-13.3.0/ios/device_info_plus/Sources/device_info_plus/FPPDeviceInfoPlusPlugin.m', Dir.home),
+    File.join(installer.sandbox.root, 'device_info_plus/ios/device_info_plus/Sources/device_info_plus/FPPDeviceInfoPlusPlugin.m'),
+    File.join(installer.sandbox.root, 'device_info_plus/Sources/device_info_plus/FPPDeviceInfoPlusPlugin.m'),
+  ].each do |plugin_path|
+    if File.exist?(plugin_path)
+      content = File.read(plugin_path)
+      if content.include?('[info isiOSAppOnVision]')
+        content = content.gsub('[info isiOSAppOnVision]', 'NO')
+        File.write(plugin_path, content)
+      end
+    end
+  end
 end

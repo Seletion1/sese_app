@@ -22,9 +22,56 @@
 	<string>$(FLUTTER_BUILD_NAME)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.618721373016-i849gik49vmm0o21j453hopvmhrlg89v</string>
+				<string>seseride</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>GoogleMapsSdkKey</key>
+	<string>$(GOOGLE_MAPS_SDK_KEY)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>opay</string>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+		<string>maps</string>
+		<string>tel</string>
+		<string>sms</string>
+		<string>https</string>
+		<string>http</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Camera access is used for document upload, identity selfies, the live vehicle plate snapshot, and chat photo attachments.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>SeSe uses your contacts only when you tap the Contacts icon to autofill a recipient's name and phone number on the ride or delivery booking screen. Only the contact you select is read — your full address book is never uploaded or stored.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Background location keeps your trip visible to customers and keeps dispatch offers arriving while the app is minimized during an online session.</string>
+	<key>NSLocationAlwaysUsageDescription</key>
+	<string>Background location keeps your trip visible to customers and keeps dispatch offers arriving while the app is minimized during an online session.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your location is used to show your position on the driver map and to verify Go Online requests.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SeseRide requires microphone access to enable real-time in-app voice communication and voice notes between riders and drivers during active trips.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Photo library access is used to choose document and verification photos from your gallery.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Photo library access is used to choose document and verification photos from your gallery.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Speech recognition converts your dictated support messages into text on this device.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
@@ -49,6 +96,12 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+		<string>location</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
@@ -66,62 +119,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
- 	<key>NSLocationWhenInUseUsageDescription</key>
- 	<string>Your location is used to show your position on the driver map and to verify Go Online requests.</string>
- 	<key>NSLocationAlwaysUsageDescription</key>
- 	<string>Background location keeps your trip visible to customers and keeps dispatch offers arriving while the app is minimized during an online session.</string>
- 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
- 	<string>Background location keeps your trip visible to customers and keeps dispatch offers arriving while the app is minimized during an online session.</string>
- 	<key>NSCameraUsageDescription</key>
- 	<string>Camera access is used for document upload, identity selfies, the live vehicle plate snapshot, and chat photo attachments.</string>
- 	<key>NSPhotoLibraryUsageDescription</key>
- 	<string>Photo library access is used to choose document and verification photos from your gallery.</string>
- 	<key>NSPhotoLibraryAddUsageDescription</key>
- 	<string>Photo library access is used to choose document and verification photos from your gallery.</string>
- 	<key>UIBackgroundModes</key>
- 	<array>
- 		<string>fetch</string>
- 		<string>remote-notification</string>
- 		<string>location</string>
- 	</array>
-	<key>NSSupportsLiveActivities</key>
-	<true/>
-	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
-	<true/>
- 	<key>NSContactsUsageDescription</key>
- 	<string>SeSe uses your contacts only when you tap the Contacts icon to autofill a recipient's name and phone number on the ride or delivery booking screen. Only the contact you select is read — your full address book is never uploaded or stored.</string>
- 	<key>NSMicrophoneUsageDescription</key>
- 	<string>SeseRide requires microphone access to enable real-time in-app voice communication and voice notes between riders and drivers during active trips.</string>
- 	<key>NSSpeechRecognitionUsageDescription</key>
- 	<string>Speech recognition converts your dictated support messages into text on this device.</string>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>com.googleusercontent.apps.618721373016-i849gik49vmm0o21j453hopvmhrlg89v</string>
-				<string>seseride</string>
-			</array>
-		</dict>
-	</array>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>opay</string>
-		<string>comgooglemaps</string>
-		<string>waze</string>
-		<string>maps</string>
-		<string>tel</string>
-		<string>sms</string>
-		<string>https</string>
-		<string>http</string>
-	</array>
-	<!-- Google Maps SDK key: read by AppDelegate.swift at runtime.
-	     Value is an xcconfig variable — set GOOGLE_MAPS_SDK_KEY in your
-	     xcconfig or CI environment. Never put a real key here directly.
-	     Restrict the key to iOS / com.sesetech.sese_ride / Maps SDK for iOS. -->
-	<key>GoogleMapsSdkKey</key>
-	<string>$(GOOGLE_MAPS_SDK_KEY)</string>
 </dict>
 </plist>

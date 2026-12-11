@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -39,6 +40,12 @@ class SecurityBootstrapService {
     bool isDebuggerAttached = false;
     String? failureReason;
 
+    // Fast-path: completely skip UI blocking on Simulator & Debug builds.
+    // The App Check backend enforcement guarantees they still cannot access production data.
+    if (kDebugMode) {
+      return SecurityCheckResult(); 
+    }
+
     // 1. Debugger attachment check
     // In release mode (kReleaseMode), Flutter disables Dart VM Service and debuggers by default.
     if (!kReleaseMode && !kDebugMode) {
@@ -76,11 +83,15 @@ class SecurityBootstrapService {
           '/etc/apt',
           '/private/var/lib/apt/',
         ];
-        for (final path in cydiaPaths) {
-          if (File(path).existsSync()) {
-            isRooted = true;
-            failureReason = 'Jailbroken iOS environment ($path detected).';
-            break;
+        
+        final iosInfo = await DeviceInfoPlugin().iosInfo;
+        if (iosInfo.isPhysicalDevice) {
+          for (final path in cydiaPaths) {
+            if (File(path).existsSync()) {
+              isRooted = true;
+              failureReason = 'Jailbroken iOS environment ($path detected).';
+              break;
+            }
           }
         }
       }

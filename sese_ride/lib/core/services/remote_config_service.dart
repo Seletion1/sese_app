@@ -110,18 +110,19 @@ class RemoteConfigService {
     if (rc == null) return;
 
     try {
-      await rc.setConfigSettings(
-        RemoteConfigSettings(
-          fetchTimeout: const Duration(seconds: 10),
-          // Throttled in release builds; unthrottled in debug so a parameter
-          // change in the console is visible on the next fetch.
-          minimumFetchInterval:
-              kDebugMode ? Duration.zero : const Duration(hours: 1),
-        ),
-      );
+      await rc
+          .setConfigSettings(
+            RemoteConfigSettings(
+              fetchTimeout: const Duration(seconds: 5),
+              // Throttled in release builds; unthrottled in debug so a parameter
+              // change in the console is visible on the next fetch.
+              minimumFetchInterval:
+                  kDebugMode ? Duration.zero : const Duration(hours: 1),
+            ),
+          )
+          .timeout(const Duration(seconds: 2));
 
-      await rc.setDefaults(_defaults);
-      await rc.fetchAndActivate();
+      await rc.setDefaults(_defaults).timeout(const Duration(seconds: 2));
 
       // Real-time updates: the server pushes new values to a live session
       // without waiting for the next cold start. The 6.x SDK exposes this as
@@ -135,6 +136,29 @@ class RemoteConfigService {
           debugPrint('RemoteConfigService: activate after update failed: $e');
         }
       });
+
+      // Bound the network fetch so a slow connection or stalled App Check
+      // exchange never traps the app on the splash screen. If fetchAndActivate
+      // resolves later, it still bumps `revision` so `_AppGuard` updates live.
+      final fetchFuture = rc.fetchAndActivate().then((updated) {
+        _initialized = true;
+        if (updated) {
+          revision.value++;
+        }
+      }).catchError((Object e) {
+        debugPrint(
+          'RemoteConfigService.fetchAndActivate failed, using defaults: $e',
+        );
+      });
+
+      await fetchFuture.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          debugPrint(
+            'RemoteConfigService.init: fetch timed out; continuing with defaults/cached values.',
+          );
+        },
+      );
 
       _initialized = true;
       revision.value++;

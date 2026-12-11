@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'sese_logo.dart';
@@ -27,6 +29,10 @@ class SeSeSplashScreen extends StatefulWidget {
   /// lets Flutter render the branded splash on Frame 1 without blocking `runApp`.
   final Future<void>? readyFuture;
 
+  /// Hard upper bound on waiting for [readyFuture] so a stalled network call
+  /// or plugin channel never leaves the user trapped on the splash screen.
+  final Duration maxWait;
+
   /// Brand variant: ride shows the SeSe mark, hub shows SeSe + HUB wordmark.
   final SeSeLogoVariant logoVariant;
 
@@ -36,6 +42,7 @@ class SeSeSplashScreen extends StatefulWidget {
     this.minDuration = const Duration(milliseconds: 1100),
     this.subtitle,
     this.readyFuture,
+    this.maxWait = const Duration(seconds: 6),
     this.logoVariant = SeSeLogoVariant.ride,
   });
 
@@ -52,6 +59,12 @@ class _SeSeSplashScreenState extends State<SeSeSplashScreen>
   late final Animation<double> _fadeAnimation;
   late final Animation<double> _glowAnimation;
   late final Animation<double> _subtitleFadeAnimation;
+
+  Timer? _minTimer;
+  Timer? _maxTimer;
+  bool _minElapsed = false;
+  bool _ready = false;
+  bool _navigated = false;
 
   @override
   void initState() {
@@ -85,25 +98,49 @@ class _SeSeSplashScreenState extends State<SeSeSplashScreen>
       if (mounted) _glowController.repeat(reverse: true);
     });
 
-    // Wait for both minimum splash display time and optional bootstrap future.
-    final minWait = Future<void>.delayed(widget.minDuration);
-    final readiness = widget.readyFuture ?? Future<void>.value();
-    Future.wait([minWait, readiness.catchError((_) {})]).then((_) {
-      if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        PageRouteBuilder(
-          transitionDuration: const Duration(milliseconds: 450),
-          pageBuilder: (_, animation, _) => FadeTransition(
-            opacity: animation,
-            child: widget.nextScreen,
-          ),
-        ),
-      );
+    // Wait for both minimum splash display time and optional bootstrap future,
+    // bounded by [widget.maxWait] so a hung startup call cannot trap users.
+    _minTimer = Timer(widget.minDuration, () {
+      _minElapsed = true;
+      _maybeNavigate();
     });
+
+    final readiness = widget.readyFuture;
+    if (readiness == null) {
+      _ready = true;
+    } else {
+      _maxTimer = Timer(widget.maxWait, () {
+        _ready = true;
+        _maybeNavigate();
+      });
+      readiness.catchError((_) {}).whenComplete(() {
+        _maxTimer?.cancel();
+        _ready = true;
+        _maybeNavigate();
+      });
+    }
+  }
+
+  void _maybeNavigate() {
+    if (!mounted || _navigated || !_minElapsed || !_ready) return;
+    _navigated = true;
+    _minTimer?.cancel();
+    _maxTimer?.cancel();
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 450),
+        pageBuilder: (_, animation, _) => FadeTransition(
+          opacity: animation,
+          child: widget.nextScreen,
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _minTimer?.cancel();
+    _maxTimer?.cancel();
     _entranceController.dispose();
     _glowController.dispose();
     super.dispose();

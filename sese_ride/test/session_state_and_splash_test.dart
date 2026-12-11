@@ -141,5 +141,30 @@ void main() {
 
       expect(find.text('Restored Home'), findsOneWidget);
     });
+
+    testWidgets('transitions to nextScreen after maxWait even if readyFuture never completes',
+        (tester) async {
+      final stalled = Completer<void>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SeSeSplashScreen(
+            minDuration: const Duration(milliseconds: 50),
+            maxWait: const Duration(milliseconds: 300),
+            readyFuture: stalled.future,
+            subtitle: 'Ride & Delivery in Motion',
+            nextScreen: const Scaffold(body: Text('Fallback Home')),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Ride & Delivery in Motion'), findsOneWidget);
+      expect(find.text('Fallback Home'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Fallback Home'), findsOneWidget);
+    });
   });
 }

@@ -37,10 +37,6 @@ import GoogleMaps
       NSLog("sese_ride: GoogleMapsSdkKey not found in Info.plist — awaiting dynamic Firestore injection via map_credentials channel.")
     }
 
-    let controller = window?.rootViewController as? FlutterViewController
-    if let messenger = controller?.binaryMessenger {
-      setupMapCredentialsChannel(messenger: messenger)
-    }
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -69,6 +65,6 @@ import GoogleMaps
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    setupMapCredentialsChannel(messenger: engineBridge.engine.binaryMessenger)
+    setupMapCredentialsChannel(messenger: engineBridge.applicationRegistrar.messenger())
   }
 }

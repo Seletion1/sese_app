@@ -123,10 +123,18 @@ Future<void> _bootstrapAppServices(
   ValueNotifier<({String version, SecurityCheckResult? security})> stateNotifier,
 ) async {
   try {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform)
+        .timeout(const Duration(seconds: 4));
 
     // App Check attestation MUST activate before Firestore network reads.
-    await AppCheckService.initialize(appId: 'sese_ride');
+    await AppCheckService.initialize(appId: 'sese_ride').timeout(
+      const Duration(seconds: 3),
+      onTimeout: () {
+        debugPrint(
+          'sese_ride: AppCheckService.initialize timed out; continuing launch.',
+        );
+      },
+    );
 
     // Start icon manifest sync and disk caching immediately on cold launch
     // (pre-login) in parallel with bootstrap checks.
@@ -144,20 +152,35 @@ Future<void> _bootstrapAppServices(
     await Future.wait([
       SecurityBootstrapService.instance
           .verifyAppIntegrity()
+          .timeout(const Duration(seconds: 3))
           .then<void>((r) => securityResult = r)
           .catchError((_) {}),
       CountryDetectionService.instance
           .detectCountryCode()
+          .timeout(const Duration(seconds: 3))
           .then<void>((_) {})
           .catchError((_) {}),
-      RemoteConfigService.init().catchError((_) {}),
-      _resolveInstalledVersion().then((v) => installedVersion = v),
+      RemoteConfigService.init()
+          .timeout(const Duration(seconds: 3))
+          .catchError((_) {}),
+      _resolveInstalledVersion()
+          .timeout(const Duration(seconds: 2), onTimeout: () => '')
+          .then((v) => installedVersion = v),
       FirebaseAnalytics.instance
           .setAnalyticsCollectionEnabled(false)
+          .timeout(const Duration(seconds: 2))
           .catchError((Object e) {
         debugPrint('Analytics init error: $e');
       }),
-    ]);
+    ]).timeout(
+      const Duration(seconds: 4),
+      onTimeout: () {
+        debugPrint(
+          'sese_ride: startup bootstrap checks timed out; proceeding to app.',
+        );
+        return const <void>[];
+      },
+    );
 
     stateNotifier.value = (
       version: installedVersion,
@@ -993,6 +1016,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       valueListenable: ThemeController.instance,
       builder: (context, themeMode, _) {
         return MaterialApp(
+          debugShowCheckedModeBanner: false,
           navigatorKey: IncomingCallOverlay.navigatorKey,
           title: 'sese_ride',
           theme: AppTheme.light(),

@@ -37,6 +37,7 @@ dependencies:
   flutter_webrtc: ^1.6.2+hotfix.4
   record: ^5.2.0
   connectivity_plus: ^7.3.1
+  device_info_plus: ^13.0.0
 
 dev_dependencies:
   flutter_test:
