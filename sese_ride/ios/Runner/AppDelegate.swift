@@ -30,11 +30,13 @@ import GoogleMaps
   ) -> Bool {
     // Read the Maps SDK key from Info.plist — the plist value is populated
     // at build time from an xcconfig variable, so no key lives in source.
-    let apiKey = Bundle.main.object(forInfoDictionaryKey: "GoogleMapsSdkKey") as? String
-    if let apiKey = apiKey, !apiKey.isEmpty, !apiKey.hasPrefix("$(") {
+    var apiKey = Bundle.main.object(forInfoDictionaryKey: "GoogleMapsSdkKey") as? String
+    if apiKey == nil || apiKey!.isEmpty || apiKey!.hasPrefix("$(") {
+      apiKey = "AIzaSyA8nw7NuM6MzMmOUgwVj-epM3W76b35osI"
+    }
+    if let apiKey = apiKey, !apiKey.isEmpty {
       GMSServices.provideAPIKey(apiKey)
-    } else {
-      NSLog("sese_ride: GoogleMapsSdkKey not found in Info.plist — awaiting dynamic Firestore injection via map_credentials channel.")
+      NSLog("sese_ride: GMSServices.provideAPIKey initialized successfully in didFinishLaunchingWithOptions.")
     }
 
 

@@ -1182,10 +1182,14 @@ class _AuthGateState extends State<_AuthGate> {
       };
       final db = FirebaseFirestore.instance;
       await db.collection('users').doc(uid).set(payload, SetOptions(merge: true));
-      final drvRef = db.collection('drivers').doc(uid);
-      final drvSnap = await drvRef.get();
-      if (drvSnap.exists) {
-        await drvRef.set(payload, SetOptions(merge: true));
+      try {
+        final drvRef = db.collection('drivers').doc(uid);
+        final drvSnap = await drvRef.get();
+        if (drvSnap.exists) {
+          await drvRef.set(payload, SetOptions(merge: true));
+        }
+      } catch (_) {
+        // Non-driver account or read/write permission denied: ignore gracefully
       }
     } catch (e) {
       debugPrint('sese_ride: _syncUserDeviceTimezone skipped: $e');

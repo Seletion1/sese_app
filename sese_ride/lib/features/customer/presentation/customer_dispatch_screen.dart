@@ -2753,6 +2753,8 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             children: [
               Row(
                 children: [
+                  _buildInlineBackButton(),
+                  const SizedBox(width: 8),
                   const Icon(Icons.route_outlined, size: 16),
                   const SizedBox(width: 8),
                   const Text(
@@ -3976,9 +3978,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         key: const Key('dispatch_inline_back_button'),
         onTap: _handleBackNavigation,
         child: const SizedBox(
-          width: 40,
-          height: 40,
-          child: Icon(Icons.arrow_back_rounded, size: 20),
+          width: 38,
+          height: 38,
+          child: Icon(Icons.arrow_back_ios_new, size: 18),
         ),
       ),
     );

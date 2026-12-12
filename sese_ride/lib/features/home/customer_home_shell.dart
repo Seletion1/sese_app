@@ -409,13 +409,15 @@ class _VerificationBanner extends StatelessWidget {
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: firestoreDb.collection('drivers').doc(userId).snapshots(),
       builder: (context, driverSnapshot) {
-        final driverStatus = driverSnapshot.data
-                ?.data()?[DriverVerification.fieldStatus]
-                ?.toString() ??
-            '';
-        if (driverStatus == DriverVerification.approved) {
-          // Approved driver: driver KYC covers customer verification.
-          return const SizedBox.shrink();
+        if (!driverSnapshot.hasError && driverSnapshot.hasData) {
+          final driverStatus = driverSnapshot.data
+                  ?.data()?[DriverVerification.fieldStatus]
+                  ?.toString() ??
+              '';
+          if (driverStatus == DriverVerification.approved) {
+            // Approved driver: driver KYC covers customer verification.
+            return const SizedBox.shrink();
+          }
         }
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: firestoreDb.collection('users').doc(userId).snapshots(),
