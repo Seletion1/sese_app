@@ -2442,10 +2442,22 @@ export const hubReviewProfileUpdate = hubAdminOnCall<
         reviewedBy: actorEmail || actorUid,
         updatedAt: now,
       };
+      const SAFE_PROFILE_UPDATE_KEYS = new Set([
+        "firstName", "lastName", "middleName", "fullName", "displayName",
+        "phoneNumber", "email", "photoUrl", "homeAddress", "address",
+        "city", "state", "country", "dateOfBirth", "gender",
+        "occupation", "orgName", "orgAddress", "licenseNumber", "nextOfKin",
+      ]);
+      const sanitizedApplied: Record<string, any> = {};
+      for (const [k, v] of Object.entries(appliedFields ?? {})) {
+        if (SAFE_PROFILE_UPDATE_KEYS.has(k)) {
+          sanitizedApplied[k] = v;
+        }
+      }
       const liveUpdate: Record<string, any> = {
-        ...appliedFields,
-        ...(appliedFields.phoneNumber
-          ? { phoneNumberE164: appliedFields.phoneNumber }
+        ...sanitizedApplied,
+        ...(sanitizedApplied.phoneNumber
+          ? { phoneNumberE164: sanitizedApplied.phoneNumber }
           : {}),
         ...clearMeta,
       };

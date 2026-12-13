@@ -169,18 +169,17 @@ export async function requireAccountActive(
     }
   } catch (e) {
     if (e instanceof HttpsError) throw e;
-    // Genuine Firestore infrastructure read failure: fail OPEN toward the user
-    // (degraded mode) so a transient outage does not block all payments. Log loudly for ops.
     console.error(
       JSON.stringify({
         severity: "CRITICAL",
-        message: `[accountGuard] CRITICAL INFRA ERROR: users/${uid} read failed — failing open: ${e}`,
+        message: `[accountGuard] CRITICAL INFRA ERROR: users/${uid} read failed — failing closed: ${e}`,
         component: "accountGuard",
         collection: "users",
         uid,
         error: String(e),
       })
     );
+    throw new HttpsError("unavailable", "Unable to verify account status. Please try again.");
   }
 
   // ── 2. Additionally check driver record when role === 'driver' ────────────

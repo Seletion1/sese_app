@@ -95,13 +95,13 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
         `Account access paused by SeseHub compliance: ${reason}`
       );
     }
-    if (profile.isProfileVerified === false) {
+    if (profile.isProfileVerified !== true) {
       throw new HttpsError(
         "failed-precondition",
         "Account pending verification. Our team is reviewing your submission."
       );
     }
-    if (profile.isVehicleVerified === false) {
+    if (profile.isVehicleVerified !== true) {
       throw new HttpsError(
         "failed-precondition",
         "No verified vehicle found. Register a vehicle and wait for admin approval before going online."

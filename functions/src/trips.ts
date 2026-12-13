@@ -1004,13 +1004,38 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     }
   }
 
-  // Zero-trust: the fare must come from calculateFare untampered.
+  // Zero-trust: the fare must come from calculateFare untampered and match route + serviceType.
   const verified = verifyFareToken(String(d.fareToken ?? ""));
   if (!verified || verified.uid !== customerId) {
     throw new HttpsError(
       "invalid-argument",
       "Fare verification failed. Please re-check the fare and try again."
     );
+  }
+  const tokenServiceType = String((verified as any).serviceType ?? "").trim().toLowerCase();
+  const reqServiceType = String(d.serviceType ?? "ride").trim().toLowerCase();
+  if (tokenServiceType && reqServiceType && tokenServiceType !== reqServiceType) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Fare token service type mismatch. Please recalculate your fare."
+    );
+  }
+  const vPickup = (verified as any).pickup;
+  const vDropoff = (verified as any).dropoff;
+  if (
+    vPickup && vDropoff &&
+    Number.isFinite(Number(vPickup.lat)) && Number.isFinite(Number(vPickup.lng)) &&
+    Number.isFinite(Number(vDropoff.lat)) && Number.isFinite(Number(vDropoff.lng)) &&
+    d.pickup && d.dropoff
+  ) {
+    const pickDriftKm = haversineKm(Number(vPickup.lat), Number(vPickup.lng), Number(d.pickup.lat), Number(d.pickup.lng));
+    const dropDriftKm = haversineKm(Number(vDropoff.lat), Number(vDropoff.lng), Number(d.dropoff.lat), Number(d.dropoff.lng));
+    if (pickDriftKm > 0.35 || dropDriftKm > 0.35) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Route coordinates changed after fare calculation. Please recalculate your fare."
+      );
+    }
   }
 
   // Primary selected tier and its baseline fare
@@ -3379,6 +3404,19 @@ export const advanceTripStatus = guardedOnCall(async (request) => {
       );
     }
 
+    // ── Delivery PIN Enforcement (0% User Trust) ────────────────────────────
+    if (
+      status === "COMPLETED" &&
+      data.deliveryPinRequired === true &&
+      data.deliveryPinVerified !== true &&
+      data.dropoffApprovalStatus !== "APPROVED"
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "DELIVERY_PIN_REQUIRED: Verify the 4-digit recipient delivery PIN before completing this delivery."
+      );
+    }
+
     // ── Drop-off Geofencing Check ───────────────────────────────────────────
     // Valid delivery PIN verification acts as physical recipient authorization and bypasses distance check.
     const isPinBypassed = data.deliveryPinVerified === true;
@@ -3386,20 +3424,17 @@ export const advanceTripStatus = guardedOnCall(async (request) => {
       const dropoffLat = Number(data.dropoff?.lat ?? data.dropoffLocation?.latitude ?? data.dropoffLat ?? 0);
       const dropoffLng = Number(data.dropoff?.lng ?? data.dropoffLocation?.longitude ?? data.dropoffLng ?? 0);
       if (dropoffLat !== 0 && dropoffLng !== 0) {
+        // Prefer server-recorded driver telemetry over untrusted request parameters
         const driverLat = Number(
-          request.data?.driverLat ??
-          request.data?.lat ??
-          request.data?.latitude ??
           data.driverLocation?.lat ??
           data.driverLocation?.latitude ??
+          request.data?.driverLat ??
           0
         );
         const driverLng = Number(
-          request.data?.driverLng ??
-          request.data?.lng ??
-          request.data?.longitude ??
           data.driverLocation?.lng ??
           data.driverLocation?.longitude ??
+          request.data?.driverLng ??
           0
         );
         if (driverLat !== 0 && driverLng !== 0) {

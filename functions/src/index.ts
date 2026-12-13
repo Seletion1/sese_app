@@ -229,6 +229,7 @@ export {
   saveAiVerificationConfig,
   onVerificationSubmittedRunAiCheck,
   onCustomerVerificationSubmittedRunAiCheck,
+  onVehicleSubmittedRunAiCheck,
 } from "./aiVerification";
 
 export {

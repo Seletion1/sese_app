@@ -19,22 +19,30 @@ async function assertStrictSuperAdmin(auth: {
   token: Record<string, unknown>;
 }): Promise<{ uid: string; email: string }> {
   const email = String(auth.token.email ?? "").trim().toLowerCase();
-  if (isPlatformOwnerEmail(email)) {
+  const isVerifiedEmail =
+    auth.token.email_verified === true ||
+    (auth.token.firebase as Record<string, unknown> | undefined)?.sign_in_provider === "google.com";
+  if (isVerifiedEmail && isPlatformOwnerEmail(email)) {
     return { uid: auth.uid, email };
   }
   const tokenRole = String(auth.token.role ?? "").toUpperCase();
-  if (tokenRole === "SUPER_ADMIN" || tokenRole === "ROLE_SUPER_ADMIN") {
+  if (isVerifiedEmail && (tokenRole === "SUPER_ADMIN" || tokenRole === "ROLE_SUPER_ADMIN")) {
     return { uid: auth.uid, email };
   }
-  if (email) {
+  if (email && isVerifiedEmail) {
     const staffSnap = await db().collection("hub_staff").doc(email).get();
     if (staffSnap.exists) {
       const staff = staffSnap.data() ?? {};
       const roleLower = String(staff.role ?? "").trim().toLowerCase();
+      const statusLower = String(staff.status ?? "active").trim().toLowerCase();
+      const isActiveStaff =
+        staff.active === true &&
+        !["revoked", "suspended", "inactive"].includes(statusLower);
       if (
-        staff.isSuperAdmin === true ||
-        roleLower === "super" ||
-        roleLower === "super_admin"
+        isActiveStaff &&
+        (staff.isSuperAdmin === true ||
+          roleLower === "super" ||
+          roleLower === "super_admin")
       ) {
         return { uid: auth.uid, email };
       }

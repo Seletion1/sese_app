@@ -2162,6 +2162,33 @@
       },
       "entryPoint": "onCustomerVerificationSubmittedRunAiCheck"
     },
+    "onVehicleSubmittedRunAiCheck": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 512,
+      "timeoutSeconds": 60,
+      "minInstances": null,
+      "maxInstances": null,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "region": [
+        "us-central1"
+      ],
+      "labels": {},
+      "eventTrigger": {
+        "eventType": "google.cloud.firestore.document.v1.written",
+        "eventFilters": {
+          "database": "(default)",
+          "namespace": "(default)"
+        },
+        "eventFilterPathPatterns": {
+          "document": "drivers/{driverId}/vehicles/{vehicleId}"
+        },
+        "retry": false
+      },
+      "entryPoint": "onVehicleSubmittedRunAiCheck"
+    },
     "syncDailyExchangeRates": {
       "platform": "gcfv2",
       "availableMemoryMb": 256,

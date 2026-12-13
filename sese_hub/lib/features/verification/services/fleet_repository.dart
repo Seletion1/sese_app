@@ -164,7 +164,12 @@ class FleetRepository {
       return false;
     }
     if (legacyStatus == 'active' || legacyStatus == 'approved') return false;
-    if (canonical == 'PENDING' || canonical == 'SUBMITTED' || canonical == 'PENDING_VERIFICATION') return true;
+    if (canonical == 'PENDING' ||
+        canonical == 'SUBMITTED' ||
+        canonical == 'PENDING_VERIFICATION' ||
+        canonical == 'PENDING_HUMAN_REVIEW') {
+      return true;
+    }
     if (vehicleStatus == 'pending_verification' || vehicleStatus == 'pending' || vehicleStatus == 'submitted') return true;
     if (data['isVerified'] == false) return true;
     // Legacy doc with no canonical status and no active/approved marker:

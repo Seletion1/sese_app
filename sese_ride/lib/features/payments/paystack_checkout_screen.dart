@@ -153,14 +153,25 @@ class _PaystackCheckoutScreenState extends State<PaystackCheckoutScreen>
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
             if (uri != null) {
+              final scheme = uri.scheme.toLowerCase();
               final host = uri.host.toLowerCase();
               final path = uri.path.toLowerCase();
-              final isCallbackHostOrPath = host.contains('sesetech.com') ||
-                  path.contains('payment/callback') ||
-                  path.contains('/callback') ||
-                  path.contains('paystack/callback') ||
-                  path.contains('opay/callback') ||
-                  uri.scheme == 'seseride';
+              if (scheme == 'http') {
+                return NavigationDecision.prevent;
+              }
+              final isTrustedCallbackHost = host == 'sesetech.com' ||
+                  host.endsWith('.sesetech.com') ||
+                  host == 'seseride.com' ||
+                  host.endsWith('.seseride.com') ||
+                  host == 'standard.paystack.co';
+              final isCallbackHostOrPath = scheme == 'seseride' ||
+                  (isTrustedCallbackHost &&
+                      (path.contains('payment/callback') ||
+                          path.contains('/callback') ||
+                          path.contains('paystack/callback') ||
+                          path.contains('opay/callback') ||
+                          uri.queryParameters.containsKey('reference') ||
+                          uri.queryParameters.containsKey('trxref')));
 
               if (isCallbackHostOrPath) {
                 final isCancelled = request.url.contains('cancel') ||

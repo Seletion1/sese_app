@@ -178,9 +178,17 @@ service firebase.storage {
     function isHubStaffDoc() {
       return request.auth != null &&
         request.auth.token.email != null &&
+        (request.auth.token.email_verified == true ||
+         request.auth.token.firebase.sign_in_provider == 'google.com') &&
         firestore.exists(
           /databases/(default)/documents/hub_staff/$(request.auth.token.email.lower())
-        );
+        ) &&
+        firestore.get(
+          /databases/(default)/documents/hub_staff/$(request.auth.token.email.lower())
+        ).data.get('active', false) == true &&
+        !(firestore.get(
+          /databases/(default)/documents/hub_staff/$(request.auth.token.email.lower())
+        ).data.get('status', 'active') in ['revoked', 'suspended', 'inactive']);
     }
 
     // A support staffer (any kind) may read or upload support media, so agents can

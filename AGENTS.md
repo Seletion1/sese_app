@@ -53,6 +53,12 @@ Per explicit user instruction (2026-10-31): **always push git commits to the rem
 - Remote Repository: `https://github.com/Seletion1/sese_app.git`
 - Credential Storage: macOS Keychain (`osxkeychain`) authenticated as `Seletion1`
 
+### Always check Flutter/Android (`sese_ride` + `sese_core`) before modifying Native Swift (`seseRide`)
+
+Per explicit user instruction (2026-12-13): **Before any agents make changes to the native Swift project (`seseRide`), they must ALWAYS inspect `sese_app/sese_ride` and `sese_app/sese_core` (Flutter / Android) first.**
+- Verify that every single screen, layout, component, color, button, modal, role flow, data model, and Firestore operation in native Swift (`seseRide`) looks and behaves identically to the Flutter/Android version (`sese_ride` + `sese_core`).
+- Do NOT invent new UI layouts, generic screens, or simplified placeholders in Swift. Always perform a line-by-line comparison with the Flutter Dart reference to ensure 100% visual and functional parity.
+
 ## Conventions
 
 - Heavy `///` doc comments on public members, explaining *why* not *what*. Match

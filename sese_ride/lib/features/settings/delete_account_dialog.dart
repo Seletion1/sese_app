@@ -147,12 +147,8 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
     });
 
     try {
-      // 1. Invoke backend Cloud Function if available
-      try {
-        await FirebaseFunctions.instance.httpsCallable('deleteAccount').call();
-      } catch (e) {
-        debugPrint('Cloud Function deleteAccount fallback to client auth delete: $e');
-      }
+      // 1. Invoke server-authoritative Cloud Function (0% user trust: fail closed on active trips/escrow)
+      await FirebaseFunctions.instance.httpsCallable('deleteAccount').call();
 
       // 2. Perform client deletion and re-auth via AuthRepository
       await widget.auth.deleteAccount(

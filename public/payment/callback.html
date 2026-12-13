@@ -126,7 +126,15 @@
         }
       }
 
-      var deepLink = 'seseride://payment/callback' + window.location.search;
+      var out = new URLSearchParams();
+      if (ref && /^[A-Za-z0-9_\-]{3,128}$/.test(ref)) {
+        out.set('reference', ref);
+      }
+      if (status && /^[A-Za-z0-9_\-]{1,32}$/.test(status)) {
+        out.set('status', status);
+      }
+      var qs = out.toString();
+      var deepLink = 'seseride://payment/callback' + (qs ? '?' + qs : '');
       var returnBtn = document.getElementById('return-btn');
       if (returnBtn) {
         returnBtn.href = deepLink;

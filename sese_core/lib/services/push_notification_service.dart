@@ -354,6 +354,13 @@ class PushNotificationService {
   /// FCM registration token (send to backend to target this device).
   static Future<String?> token() async {
     try {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+        final apns = await FirebaseMessaging.instance.getAPNSToken();
+        if (apns == null || apns.isEmpty) {
+          debugPrint('PushNotificationService: APNS token not available on iOS yet — delaying FCM token request.');
+          return null;
+        }
+      }
       return await FirebaseMessaging.instance.getToken();
     } catch (e) {
       debugPrint('PushNotificationService token failed: $e');

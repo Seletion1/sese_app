@@ -154,11 +154,16 @@ describe("accountGuard — App Check & Account Suspension Gates", () => {
       );
     });
 
-    test("fails open on genuine Firestore infra / network error", async () => {
+    test("fails closed (unavailable) on genuine Firestore infra / network error", async () => {
       docMap.set("users/infra_err_789", null); // triggers Firestore read error throw
 
-      await assert.doesNotReject(() =>
-        requireAccountActive("infra_err_789", "customer")
+      await assert.rejects(
+        () => requireAccountActive("infra_err_789", "customer"),
+        (err: unknown) => {
+          assert.ok(err instanceof HttpsError);
+          assert.strictEqual(err.code, "unavailable");
+          return true;
+        }
       );
     });
   });

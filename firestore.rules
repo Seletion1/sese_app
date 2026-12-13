@@ -534,8 +534,8 @@ service cloud.firestore {
 
       // ── Driver Bids subcollection ─────────────────────────────────────────
       // Each document is keyed by driverId. Cloud Functions (Admin SDK) own
-      // the accept/reject transitions; clients may only create/update their
-      // own pending bid document, and the trip owner can read all bids.
+      // all bid creation, updates, and accept/reject transitions via the
+      // server-authoritative `submitBid` Cloud Function; clients may only read.
       match /bids/{driverId} {
         // Customer (trip owner) may read all bids on their trip; driver may read
         // their own bid; hub verification staff and admins may read for the Queue Inspector.
@@ -549,30 +549,8 @@ service cloud.firestore {
            get(/databases/$(database)/documents/trips/$(tripId)).data.get('userId', '') == request.auth.uid ||
            isAgent() || isHubStaff() || isAdminAuthClaim() || isSuperAdmin());
 
-        // Verified online driver may write ONLY their own bid document on an open, unassigned trip.
-        allow create, update: if isDriver() && isNotSuspended() &&
-          driverId == request.auth.uid &&
-          request.resource.data.keys().hasOnly([
-            'driverId', 'tripId', 'customerId', 'status', 'offeredFare',
-            'etaMinutes', 'driverName', 'vehicleLabel', 'rating',
-            'createdAt', 'updatedAt'
-          ]) &&
-          request.resource.data.driverId == request.auth.uid &&
-          (!('customerId' in request.resource.data) ||
-            request.resource.data.customerId == get(/databases/$(database)/documents/trips/$(tripId)).data.get('customerId', '')) &&
-          request.resource.data.status == 'pending' &&
-          request.resource.data.offeredFare is number &&
-          request.resource.data.offeredFare > 0 &&
-          request.resource.data.offeredFare <= 10000000 &&
-          request.resource.data.offeredFare >=
-            get(/databases/$(database)/documents/trips/$(tripId)).data.get('baselineFare', get(/databases/$(database)/documents/trips/$(tripId)).data.get('fareAmount', 0)) &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('status', '') in ['SEARCHING_DRIVER', 'WAITING_FOR_ACCEPTANCE', 'MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'needs_customer_action', 'bidding'] &&
-          get(/databases/$(database)/documents/trips/$(tripId)).data.get('driverId', null) in [null, ''] &&
-          (!(get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}) is map) ||
-            get(/databases/$(database)/documents/trips/$(tripId)).data.get('driver', {}).get('driverId', '') == '');
-
-        // Only Cloud Functions (Admin SDK) may delete or reject bids.
-        allow delete: if false;
+        // All driver bids must go strictly through the server-authoritative `submitBid` Cloud Function.
+        allow create, update, delete: if false;
       }
 
       // ── Tri-Party Trip Chat (`trips/{tripId}/messages/{messageId}`) ─────
@@ -659,6 +637,22 @@ service cloud.firestore {
         isOperationsAdmin() || isSuperAdmin()
       );
       allow write: if false;
+    }
+
+    // Shared immutable legal consent audit validator for
+    // `users/{userId}/legal_agreements/{version}` and
+    // `drivers/{userId}/legal_agreements/{version}`.
+    function isValidLegalAgreementCreate() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['version', 'accepted_at', 'role', 'platform', 'device_info']) &&
+        (!('version' in data) || (data.version is string && data.version.size() > 0 && data.version.size() <= 64)) &&
+        (!('accepted_at' in data) || data.accepted_at is timestamp || (data.accepted_at is string && data.accepted_at.size() <= 64)) &&
+        (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
+        (!('platform' in data) || (data.platform is string && data.platform.size() <= 32)) &&
+        (!('device_info' in data) ||
+          data.device_info == null ||
+          (data.device_info is string && data.device_info.size() <= 500) ||
+          (data.device_info is map && data.device_info.keys().size() <= 20));
     }
 
     // ===== DRIVERS — onboarding owner write + admin queue read + admin approve =====
@@ -845,7 +839,14 @@ service cloud.firestore {
               'sequentialId', 'referralCode', 'referralId',
               // Referral attribution is server-minted exclusively by the
               // verification-gated `_generateAndSaveReferralCode` flow.
-              'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits'
+              'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits',
+              // Server-authoritative balances, session/compliance gates, roles, and payment tokens.
+              'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
+              'complianceBlocked', 'complianceBlockedReason', 'isOnline',
+              'activeSessionId', 'activeVehicleId', 'activeVehicleCategory',
+              'documentGraceExpiresAt', 'documentGraceUsed', 'pendingDocumentRenewals',
+              'isAdmin', 'isHubStaff', 'linkedUid',
+              'paystackAuthorizationCode', 'paystackAuthCode'
             ]);
       }
 
@@ -876,11 +877,28 @@ service cloud.firestore {
         (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'driver') &&
         (!request.resource.data.keys().hasAny(['reviewedAt', 'reviewedBy', 'verifiedBy', 'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt', 'adminDocumentOverride', 'complianceOrderPaused', 'compliancePausedReason', 'complianceEvaluatedAt', 'profileRejectionReason'])) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'outstandingNegativeBalance', 'balance', 'mainWalletBalance', 'cancelStats', 'profileApprovedAt', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
-        (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
+        (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits'])) &&
+        (!request.resource.data.keys().hasAny([
+          'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
+          'complianceBlocked', 'complianceBlockedReason', 'isOnline',
+          'activeSessionId', 'activeVehicleId', 'activeVehicleCategory',
+          'documentGraceExpiresAt', 'documentGraceUsed', 'pendingDocumentRenewals',
+          'isAdmin', 'isHubStaff', 'linkedUid',
+          'paystackAuthorizationCode', 'paystackAuthCode'
+        ]));
       // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
       allow update: if (isAuthenticated() && request.auth.uid == userId && isValidDriverProfileUpdate()) ||
         (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin()));
       allow delete: if isSuperAdmin();
+    }
+
+    // Legal consent audit trail (`drivers/{userId}/legal_agreements/{version}`).
+    // Immutable record created by the owner upon accepting Terms / Privacy.
+    match /drivers/{userId}/legal_agreements/{version} {
+      allow read: if isOwner(userId) && isNotSuspended();
+      allow create: if isOwner(userId) && isNotSuspended() &&
+        isValidLegalAgreementCreate();
+      allow update, delete: if false;
     }
 
     // Per-driver mirrored trip history (maintained by the
@@ -1013,6 +1031,87 @@ service cloud.firestore {
 
     // ===== USERS & DRIVERS — onboarding merge writes (authenticated owner) + admin queue read/approve =====
     match /users/{userId} {
+      function isOptionalBoundedUserString(mapData, field, maxLen) {
+        return !(field in mapData) ||
+          mapData[field] == null ||
+          (mapData[field] is string && mapData[field].size() <= maxLen);
+      }
+
+      function isOptionalBoundedUserDate(mapData, field) {
+        return !(field in mapData) ||
+          mapData[field] == null ||
+          mapData[field] is timestamp ||
+          (mapData[field] is string && mapData[field].size() <= 64);
+      }
+
+      function isUnchangedStagedUserSensitiveKey(mapData, prevMap, key) {
+        return !(key in mapData) ||
+          (prevMap is map && (key in prevMap) && mapData[key] == prevMap[key]);
+      }
+
+      function isValidPendingUserProfileMap(mapData, prevMap) {
+        return mapData is map &&
+          mapData.keys().size() <= 20 &&
+          mapData.keys().hasOnly([
+            'fullName', 'firstName', 'lastName', 'displayName',
+            'dateOfBirth', 'dob', 'gender',
+            'homeAddress', 'residentialAddress', 'address',
+            'country', 'stateOrRegion',
+            'emergencyContact',
+            'phoneNumber', 'phoneNumberE164', 'email', 'normalizedEmail'
+          ]) &&
+          isOptionalBoundedUserString(mapData, 'fullName', 150) &&
+          isOptionalBoundedUserString(mapData, 'firstName', 80) &&
+          isOptionalBoundedUserString(mapData, 'lastName', 80) &&
+          isOptionalBoundedUserString(mapData, 'displayName', 150) &&
+          isOptionalBoundedUserDate(mapData, 'dateOfBirth') &&
+          isOptionalBoundedUserDate(mapData, 'dob') &&
+          isOptionalBoundedUserString(mapData, 'gender', 32) &&
+          isOptionalBoundedUserString(mapData, 'homeAddress', 300) &&
+          isOptionalBoundedUserString(mapData, 'residentialAddress', 300) &&
+          isOptionalBoundedUserString(mapData, 'address', 300) &&
+          isOptionalBoundedUserString(mapData, 'country', 100) &&
+          isOptionalBoundedUserString(mapData, 'stateOrRegion', 100) &&
+          (!('emergencyContact' in mapData) ||
+            mapData.emergencyContact == null ||
+            (mapData.emergencyContact is map &&
+             mapData.emergencyContact.keys().hasOnly(['name', 'relationship', 'phone', 'address']) &&
+             isOptionalBoundedUserString(mapData.emergencyContact, 'name', 120) &&
+             isOptionalBoundedUserString(mapData.emergencyContact, 'relationship', 64) &&
+             isOptionalBoundedUserString(mapData.emergencyContact, 'phone', 32) &&
+             isOptionalBoundedUserString(mapData.emergencyContact, 'address', 300))) &&
+          isUnchangedStagedUserSensitiveKey(mapData, prevMap, 'phoneNumber') &&
+          isUnchangedStagedUserSensitiveKey(mapData, prevMap, 'phoneNumberE164') &&
+          isUnchangedStagedUserSensitiveKey(mapData, prevMap, 'email') &&
+          isUnchangedStagedUserSensitiveKey(mapData, prevMap, 'normalizedEmail');
+      }
+
+      function areStagedUserProfileUpdatesValid(affected) {
+        return (!affected.hasAny(['pendingProfileChanges']) ||
+            isValidPendingUserProfileMap(
+              request.resource.data.pendingProfileChanges,
+              resource.data.get('pendingProfileChanges', {})
+            )) &&
+          (!affected.hasAny(['pendingProfileUpdates']) ||
+            isValidPendingUserProfileMap(
+              request.resource.data.pendingProfileUpdates,
+              resource.data.get('pendingProfileUpdates', {})
+            )) &&
+          (!affected.hasAny(['hasPendingProfileUpdate']) ||
+            request.resource.data.hasPendingProfileUpdate == true) &&
+          (!affected.hasAny(['isPendingProfileUpdate']) ||
+            request.resource.data.isPendingProfileUpdate == true) &&
+          (!affected.hasAny(['pendingUpdateStatus']) ||
+            request.resource.data.get('pendingUpdateStatus', '') in ['pending_review', 'pending', '']) &&
+          (!affected.hasAny(['pendingUpdateSubmittedAt']) ||
+            request.resource.data.pendingUpdateSubmittedAt is timestamp) &&
+          (!affected.hasAny(['profileUpdateSubmittedAt']) ||
+            request.resource.data.profileUpdateSubmittedAt is timestamp) &&
+          (!affected.hasAny(['profileUpdateRejectionReason']) ||
+            (request.resource.data.profileUpdateRejectionReason is string &&
+             request.resource.data.profileUpdateRejectionReason == ''));
+      }
+
       function isValidUserProfileUpdate() {
         let affected = request.resource.data.diff(resource.data).affectedKeys();
         let prevVerificationStatus = resource.data.get('verificationStatus', '');
@@ -1041,8 +1140,7 @@ service cloud.firestore {
         return isAuthenticated() && isNotSuspended() &&
           canTransitionVerificationStatus &&
           canTransitionCustomerVerificationStatus &&
-          (!affected.hasAny(['pendingUpdateStatus']) ||
-            request.resource.data.get('pendingUpdateStatus', '') in ['pending', 'pending_review', '']) &&
+          areStagedUserProfileUpdatesValid(affected) &&
           (!affected.hasAny(['documentRenewalStatus']) ||
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
           isVerificationStateSafe &&
@@ -1063,7 +1161,11 @@ service cloud.firestore {
               'sequentialId', 'referralCode', 'referralId',
               // Referral attribution is server-minted exclusively — see the
               // note on `drivers` above.
-              'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits'
+              'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits',
+              // Server-authoritative balances, compliance/lock gates, roles, and payment tokens.
+              'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
+              'complianceBlocked', 'complianceBlockedReason', 'isHubStaff', 'status',
+              'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode'
             ]);
       }
 
@@ -1082,6 +1184,9 @@ service cloud.firestore {
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['pendingUpdateStatus']) || request.resource.data.pendingUpdateStatus in ['pending', 'pending_review', '']) &&
+        (!request.resource.data.keys().hasAny(['hasPendingProfileUpdate']) || request.resource.data.hasPendingProfileUpdate == false) &&
+        (!request.resource.data.keys().hasAny(['isPendingProfileUpdate']) || request.resource.data.isPendingProfileUpdate == false) &&
+        (!request.resource.data.keys().hasAny(['pendingProfileChanges', 'pendingProfileUpdates', 'pendingUpdateSubmittedAt', 'profileUpdateSubmittedAt'])) &&
         (!request.resource.data.keys().hasAny(['documentRenewalStatus']) || request.resource.data.documentRenewalStatus in ['pending', 'pending_review', '']) &&
         (!request.resource.data.keys().hasAny(['isVerified', 'isVerifiedCustomer', 'isProfileVerified', 'isVehicleVerified']) ||
           (request.resource.data.get('isVerified', false) == false &&
@@ -1089,7 +1194,12 @@ service cloud.firestore {
            request.resource.data.get('isProfileVerified', false) == false &&
            request.resource.data.get('isVehicleVerified', false) == false)) &&
         (!request.resource.data.keys().hasAny(['cancelStats', 'balance', 'mainWalletBalance'])) &&
-        (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits']));
+        (!request.resource.data.keys().hasAny(['sequentialId', 'referralCode', 'referralId', 'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits'])) &&
+        (!request.resource.data.keys().hasAny([
+          'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
+          'complianceBlocked', 'complianceBlockedReason', 'isHubStaff', 'status',
+          'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode'
+        ]));
       // Owner may update their profile, but cannot wipe debt, self-unsuspend, or alter completed trips
       allow update: if (isAuthenticated() && request.auth.uid == userId && isValidUserProfileUpdate()) ||
         (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin()));
@@ -1149,20 +1259,26 @@ service cloud.firestore {
       }
 
       // Transaction-PIN vault (`users/{userId}/private/auth`).
-      // Holds ONLY the salted PIN hash — never plaintext. The owner may
-      // READ (so the app knows setup-vs-verify mode) but never write;
-      // hub staff/admins are deliberately excluded (they read the parent
-      // user doc, never the vault). All writes go through the
-      // set/verifyTransactionPin callables (Admin SDK bypasses rules).
+      // Holds ONLY the salted PIN hash (`pinHash`/`pinSalt`) — never plaintext.
+      // Strictly server-only (Admin SDK / callables) so 4-digit PIN hashes can
+      // NEVER be read by any client for offline brute-force.
       match /private/auth {
-        allow read: if request.auth != null && request.auth.uid == userId;
-        allow write: if false;
+        allow read, write: if false;
       }
 
       // Referral tracking subcollection (`users/{userId}/referrals/{refereeId}`).
       match /referrals/{refereeId} {
         allow read: if isAuthenticated() && (isOwner(userId) || isHubStaff());
         allow write: if false; // Server-managed via Admin SDK
+      }
+
+      // Legal consent audit trail (`users/{userId}/legal_agreements/{version}`).
+      // Immutable record created by the owner upon accepting Terms / Privacy.
+      match /legal_agreements/{version} {
+        allow read: if isOwner(userId) && isNotSuspended();
+        allow create: if isOwner(userId) && isNotSuspended() &&
+          isValidLegalAgreementCreate();
+        allow update, delete: if false;
       }
     }
 
@@ -1209,7 +1325,9 @@ service cloud.firestore {
           );
     }
     function isActiveHubSuperStaff() {
-      return isAuthenticated() && request.auth.token.email != null &&
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
+        (request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'google.com') &&
         (
           (exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
            get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.get('role', '') == 'Super' &&
@@ -2158,24 +2276,16 @@ service cloud.firestore {
       allow delete: if isPrimaryHubOwner() || isSuperAdmin();
     }
     // `paystack_secrets`: server-only Paystack API credentials.
-    // Never readable by mobile client apps.
+    // Write-only from Super Admins / Hub Super Admins; never readable by any client.
     match /system_config/paystack_secrets {
       allow read: if false;
-      allow write: if isSuperAdmin() ||
-        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
-        (isHubStaff() &&
-         exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
-         get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
+      allow write: if isSuperAdmin() || isHubSuperAdmin();
     }
     // `opay_secrets`: server-only OPay Checkout API credentials (OPAYPRV...).
-    // Write-only from authorized Hub Super/Admin; never readable by any client.
+    // Write-only from Super Admins / Hub Super Admins; never readable by any client.
     match /system_config/opay_secrets {
       allow read: if false;
-      allow write: if isSuperAdmin() ||
-        (isAdminAuthClaim() && claimsScopeContains(scopeCodeOf('manageSystemSettings'))) ||
-        (isHubStaff() &&
-         exists(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())) &&
-         get(/databases/$(database)/documents/hub_staff/$(request.auth.token.email.lower())).data.role in ['Super', 'Admin']);
+      allow write: if isSuperAdmin() || isHubSuperAdmin();
     }
     // `financial_limits`: hub admin/ops read; super admin writes.
     match /system_config/financial_limits {

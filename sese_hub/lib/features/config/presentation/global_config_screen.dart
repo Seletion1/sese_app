@@ -3388,7 +3388,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                 ),
               ),
             ),
-            if (widget.isOwner == true || widget.staffRole == UserRole.admin) ...[
+            if (widget.isOwner == true || widget.staffRole == UserRole.superRole) ...[
               const SizedBox(height: 16),
               Card(
                 elevation: 2,

@@ -239,7 +239,7 @@ export const sendOnboardingOtp = guardedOnCall<SendOtpData>(async (request) => {
     ? normalizeIdentifier("email", rawIdentifier)
     : normalizeIdentifier("phone", rawIdentifier);
 
-  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const otp = String(crypto.randomInt(100000, 1000000));
   const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
   await db().collection("onboarding_otps").doc(normalizedIdentifier).set({
@@ -252,7 +252,10 @@ export const sendOnboardingOtp = guardedOnCall<SendOtpData>(async (request) => {
     createdByAdminId: request.auth!.uid,
   });
 
-  console.log(`[sendOnboardingOtp] OTP generated for ${normalizedIdentifier}: ${otp}`);
+  // Never log plaintext OTPs in production Cloud Logging.
+  if (process.env.FUNCTIONS_EMULATOR === "true") {
+    console.log(`[sendOnboardingOtp][EMULATOR] OTP generated for ${normalizedIdentifier}`);
+  }
 
   if (isEmail) {
     try {
@@ -289,14 +292,12 @@ export const sendOnboardingOtp = guardedOnCall<SendOtpData>(async (request) => {
     }
   }
 
-  const isDev =
-    process.env.FUNCTIONS_EMULATOR === "true" ||
-    process.env.NODE_ENV !== "production";
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
 
   return {
     success: true,
     identifier: normalizedIdentifier,
-    devOtpHint: isDev ? otp : undefined,
+    devOtpHint: isEmulator ? otp : undefined,
     message: `OTP dispatched to ${rawIdentifier}.`,
   };
 });

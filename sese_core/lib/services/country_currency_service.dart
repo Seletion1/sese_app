@@ -98,6 +98,10 @@ class CountryCurrencyService {
         _usdRates = parsed;
       }
     } catch (e) {
+      if (e is FirebaseException && e.code == 'permission-denied') {
+        // Unauthenticated boot: silently swallow permission-denied until user signs in.
+        return;
+      }
       debugPrint('CountryCurrencyService refreshCachedRates warning: $e');
     }
   }

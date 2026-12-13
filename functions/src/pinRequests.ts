@@ -421,10 +421,17 @@ export const confirmPublicPinRequest = onRequest(async (req, res) => {
   const requestId = String(body.requestId ?? "").trim();
   const targetLat = Number(body.targetCoords?.lat);
   const targetLng = Number(body.targetCoords?.lng);
-  const targetAddress = String(body.targetAddress ?? "").trim();
-  const targetName = String(body.targetName ?? "").trim();
+  const targetAddress = String(body.targetAddress ?? "").trim().slice(0, 300);
+  const targetName = String(body.targetName ?? "").trim().slice(0, 120);
 
-  if (!requestId || !Number.isFinite(targetLat) || !Number.isFinite(targetLng)) {
+  if (
+    !requestId ||
+    !Number.isFinite(targetLat) ||
+    !Number.isFinite(targetLng) ||
+    targetLat < -90 || targetLat > 90 ||
+    targetLng < -180 || targetLng > 180 ||
+    (targetLat === 0 && targetLng === 0)
+  ) {
     res.status(400).json({ error: "Valid requestId and GPS coordinates are required." });
     return;
   }
@@ -436,6 +443,7 @@ export const confirmPublicPinRequest = onRequest(async (req, res) => {
       if (!snap.exists) throw new Error("NOT_FOUND");
       const d = snap.data()!;
       if (d.status !== "awaiting_pin") throw new Error("ALREADY_HANDLED");
+      if (d.allowWebPinAdjustment === false) throw new Error("WEB_DISABLED");
       const exp: Date | null = d.expiresAt?.toDate?.() ?? null;
       if (exp && Date.now() > exp.getTime()) {
         tx.update(ref, {

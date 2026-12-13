@@ -18,7 +18,8 @@ export type AiVerificationDecision = "AUTO_APPROVE" | "ESCALATE_TO_HUMAN";
 export type SubmissionKind =
   | "initial_kyc"
   | "profile_update"
-  | "document_renewal";
+  | "document_renewal"
+  | "vehicle_registration";
 
 export interface AiVerificationConfig {
   autoApproveEnabled: boolean;
@@ -125,6 +126,7 @@ export interface DetectedSubmission {
   kind: SubmissionKind;
   collection: "users" | "drivers";
   uid: string;
+  vehicleId?: string;
   submissionHash: string;
   fields: Record<string, string>;
   imageEntries: Array<{ label: string; url: string; required: boolean }>;
@@ -538,22 +540,24 @@ export function enforceAiVerificationGuardrails(params: {
 
     // Determine which checks are mandatory for this submission type
     const requiredCheckKeys: Array<keyof Omit<AiVerificationChecks, "notExpired">> =
-      submissionKind === "document_renewal"
-        ? ["documentLegibilityAndAuthenticity"]
-        : isDriver && hasVehicleEvidence
-          ? [
-              "faceMatch",
-              "nameMatch",
-              "dobAndNinMatch",
-              "vehicleAndPlateMatch",
-              "documentLegibilityAndAuthenticity",
-            ]
-          : [
-              "faceMatch",
-              "nameMatch",
-              "dobAndNinMatch",
-              "documentLegibilityAndAuthenticity",
-            ];
+      submissionKind === "vehicle_registration"
+        ? ["vehicleAndPlateMatch", "documentLegibilityAndAuthenticity"]
+        : submissionKind === "document_renewal"
+          ? ["documentLegibilityAndAuthenticity"]
+          : isDriver && hasVehicleEvidence
+            ? [
+                "faceMatch",
+                "nameMatch",
+                "dobAndNinMatch",
+                "vehicleAndPlateMatch",
+                "documentLegibilityAndAuthenticity",
+              ]
+            : [
+                "faceMatch",
+                "nameMatch",
+                "dobAndNinMatch",
+                "documentLegibilityAndAuthenticity",
+              ];
 
     for (const key of requiredCheckKeys) {
       const item = checks[key];
@@ -1748,6 +1752,420 @@ export async function applyHumanEscalation(params: {
   }
 
   await db().collection(collection).doc(uid).set(escalationPayload, { merge: true });
+
+  await writeOperationalAuditLog({
+    actorUid: "ai_gemini_3_5_flash_lite",
+    actorEmail: "ai_auto_verifier@sesetech.com",
+    action: "ai_escalated_to_human",
+    targetCollection: collection,
+    targetDocId: uid,
+    reason: escalationReason.slice(0, 300),
+  });
+}
+
+// =============================================================================
+// VEHICLE REGISTRATION AI VERIFICATION (drivers/{driverId}/vehicles/{vehicleId})
+// =============================================================================
+
+export function detectPendingVehicleSubmission(
+  driverId: string,
+  vehicleId: string,
+  vehicleData: Record<string, unknown>,
+  driverData?: Record<string, unknown>
+): DetectedSubmission | null {
+  if (!vehicleData || typeof vehicleData !== "object") return null;
+
+  const vStatus = String(vehicleData.verificationStatus ?? "").trim().toUpperCase();
+  const legacyStatus = String(vehicleData.status ?? "").trim().toLowerCase();
+  if (
+    vehicleData.isVerified === true ||
+    vStatus === "APPROVED" ||
+    vStatus === "VERIFIED" ||
+    vStatus === "REJECTED" ||
+    vStatus === "PENDING_HUMAN_REVIEW" ||
+    legacyStatus === "approved" ||
+    legacyStatus === "active" ||
+    legacyStatus === "rejected" ||
+    legacyStatus === "pending_human_review"
+  ) {
+    return null;
+  }
+
+  const isPending =
+    vStatus === "PENDING" ||
+    vStatus === "PENDING_VERIFICATION" ||
+    vStatus === "SUBMITTED" ||
+    legacyStatus === "pending" ||
+    legacyStatus === "pending_verification";
+
+  if (!isPending) return null;
+
+  const str = (v: unknown) => String(v ?? "").trim();
+  const category = str(vehicleData.category || vehicleData.vehicleType || "car").toLowerCase();
+  const make = str(vehicleData.make);
+  const model = str(vehicleData.model);
+  const year = str(vehicleData.year);
+  const color = str(vehicleData.color);
+  const licensePlate = str(vehicleData.licensePlate || vehicleData.plateNumber);
+
+  const driverName = str(
+    driverData?.fullName ??
+      `${str(driverData?.firstName)} ${str(driverData?.lastName)}`.trim()
+  );
+
+  const fields: Record<string, string> = {
+    vehicleCategory: category,
+    vehicleMake: make,
+    vehicleModel: model,
+    vehicleYear: year,
+    vehicleColor: color,
+    licensePlate,
+    ownerDriverName: driverName,
+  };
+
+  const imageEntries: Array<{ label: string; url: string; required: boolean }> = [];
+  const rawDocs =
+    vehicleData.documents && typeof vehicleData.documents === "object"
+      ? (vehicleData.documents as Record<string, unknown>)
+      : {};
+  for (const [key, val] of Object.entries(rawDocs)) {
+    const url = str(val);
+    if (url) {
+      imageEntries.push({
+        label: `Vehicle ${VEHICLE_SLOT_LABELS[key] ?? key}`,
+        url,
+        required: true,
+      });
+    }
+  }
+
+  const extraPhoto = str(vehicleData.vehiclePhotoUrl ?? vehicleData.photoUrl);
+  if (extraPhoto && !imageEntries.some((e) => e.url === extraPhoto)) {
+    imageEntries.push({ label: "Vehicle Photo", url: extraPhoto, required: false });
+  }
+
+  // Motorized vehicles must include at least 2 uploads (documents + inspection photo)
+  if (imageEntries.length === 0) {
+    imageEntries.push({
+      label: "Vehicle Documents & Inspection Photos",
+      url: "",
+      required: true,
+    });
+  } else if (category !== "bicycle" && imageEntries.length < 2) {
+    imageEntries.push({
+      label: "Additional Vehicle Document or Inspection Photo",
+      url: "",
+      required: true,
+    });
+  }
+
+  const submittedExpiryDates: Array<{ label: string; isoDate: string }> = [];
+  const rawExpiries =
+    vehicleData.documentExpiries && typeof vehicleData.documentExpiries === "object"
+      ? (vehicleData.documentExpiries as Record<string, unknown>)
+      : {};
+  for (const [expKey, expVal] of Object.entries(rawExpiries)) {
+    const norm = normalizeIsoDate(expVal);
+    if (norm) {
+      submittedExpiryDates.push({
+        label: `Vehicle ${VEHICLE_SLOT_LABELS[expKey] ?? expKey}`,
+        isoDate: norm,
+      });
+    }
+  }
+
+  const hashPayload = JSON.stringify({
+    kind: "vehicle_registration",
+    driverId,
+    vehicleId,
+    fields,
+    images: imageEntries.map((i) => [i.label, i.url]),
+    expiries: submittedExpiryDates,
+  });
+
+  return {
+    kind: "vehicle_registration",
+    collection: "drivers",
+    uid: driverId,
+    vehicleId,
+    submissionHash: sha256Hex(hashPayload),
+    fields,
+    imageEntries,
+    submittedExpiryDates,
+    hasVehicleEvidence: true,
+  };
+}
+
+async function applyVehicleAutoApproval(params: {
+  driverId: string;
+  vehicleId: string;
+  vehicleData: Record<string, unknown>;
+  submission: DetectedSubmission;
+  report: AiReviewReport;
+}): Promise<void> {
+  const { driverId, vehicleId, vehicleData, submission, report } = params;
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  const verifierTag = "ai_gemini_3_5_flash_lite";
+  const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+
+  const driverRef = db().collection("drivers").doc(driverId);
+  const vehicleRef = driverRef.collection("vehicles").doc(vehicleId);
+
+  await vehicleRef.set(
+    {
+      verificationStatus: "APPROVED",
+      isVerified: true,
+      status: "active",
+      rejectionReason: "",
+      aiEscalationReason: "",
+      verifiedBy: verifierTag,
+      reviewedBy: verifierTag,
+      reviewedAt: now,
+      aiReviewReport: storedReport,
+      aiReviewSummary: report.aiReviewSummary,
+      aiCheckSubmissionHash: submission.submissionHash,
+      aiCheckedAt: now,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  // Sync driver-level vehicle verification flags and recompute canGoOnline
+  const driverSnap = await driverRef.get();
+  const driverData = (driverSnap.data() ?? {}) as Record<string, unknown>;
+  const profileStatus = String(driverData.profileStatus ?? "").toLowerCase();
+  const vStatus = String(driverData.verificationStatus ?? "").toLowerCase();
+  const isProfileApproved =
+    driverData.isProfileVerified === true ||
+    profileStatus === "approved" ||
+    vStatus === "approved";
+
+  await driverRef.set(
+    {
+      isVehicleVerified: true,
+      vehicleStatus: "verified",
+      canGoOnline: isProfileApproved,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  await writeOperationalAuditLog({
+    actorUid: verifierTag,
+    actorEmail: "ai_auto_verifier@sesetech.com",
+    action: "ai_auto_approved",
+    targetCollection: "vehicles",
+    targetDocId: `${driverId}/${vehicleId}`,
+    reason: `vehicle_registration auto-approved (${Math.round(report.overallConfidence * 100)}% confidence, model=${report.model})`,
+  });
+
+  // Notify driver of vehicle approval
+  const title = "Vehicle Approved";
+  const label = [vehicleData.make, vehicleData.model, vehicleData.licensePlate]
+    .map((v) => String(v ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const body = label
+    ? `Your vehicle (${label}) passed automated verification and is ready for trips.`
+    : "Your vehicle passed automated verification and is ready for trips.";
+
+  try {
+    await db().collection("notifications").add({
+      userId: driverId,
+      recipientUid: driverId,
+      title,
+      body,
+      type: "vehicle_approved",
+      read: false,
+      createdAt: now,
+    });
+  } catch (err) {
+    console.warn(`Vehicle AI approval notification write failed (${driverId}):`, err);
+  }
+
+  try {
+    const uSnap = await db().collection("users").doc(driverId).get();
+    const token = String(
+      driverData.fcmToken ?? uSnap.data()?.fcmToken ?? ""
+    ).trim();
+    if (token) {
+      await admin.messaging().send({
+        token,
+        notification: { title, body },
+        data: {
+          type: "vehicle_approved",
+          vehicleId,
+        },
+      });
+    }
+  } catch (err) {
+    console.warn(`Vehicle AI approval FCM push failed (${driverId}):`, err);
+  }
+}
+
+async function applyVehicleHumanEscalation(params: {
+  driverId: string;
+  vehicleId: string;
+  submission: DetectedSubmission;
+  report: AiReviewReport;
+}): Promise<void> {
+  const { driverId, vehicleId, submission, report } = params;
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+  const escalationReason =
+    report.humanReviewReasons.join(" | ") ||
+    "Vehicle submission requires manual human verification in SeSe Hub.";
+
+  await db()
+    .collection("drivers")
+    .doc(driverId)
+    .collection("vehicles")
+    .doc(vehicleId)
+    .set(
+      {
+        verificationStatus: "PENDING_HUMAN_REVIEW",
+        isVerified: false,
+        status: "pending_human_review",
+        aiEscalationReason: escalationReason,
+        aiReviewReport: storedReport,
+        aiReviewSummary: report.aiReviewSummary,
+        aiCheckSubmissionHash: submission.submissionHash,
+        aiCheckedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+  await writeOperationalAuditLog({
+    actorUid: "ai_gemini_3_5_flash_lite",
+    actorEmail: "ai_auto_verifier@sesetech.com",
+    action: "ai_escalated_to_human",
+    targetCollection: "vehicles",
+    targetDocId: `${driverId}/${vehicleId}`,
+    reason: escalationReason.slice(0, 300),
+  });
+}
+
+async function handleVehicleVerificationWrite(
+  driverId: string,
+  vehicleId: string,
+  afterData: Record<string, unknown> | undefined
+): Promise<void> {
+  if (!afterData) return;
+
+  let driverData: Record<string, unknown> | undefined;
+  try {
+    const dSnap = await db().collection("drivers").doc(driverId).get();
+    driverData = dSnap.data() as Record<string, unknown> | undefined;
+  } catch {
+    driverData = undefined;
+  }
+
+  const submission = detectPendingVehicleSubmission(
+    driverId,
+    vehicleId,
+    afterData,
+    driverData
+  );
+  if (!submission) return;
+
+  if (String(afterData.aiCheckSubmissionHash ?? "") === submission.submissionHash) {
+    return;
+  }
+
+  const unifiedSettings = await getUnifiedAiSettings();
+  const config: AiVerificationConfig = {
+    autoApproveEnabled: unifiedSettings.kycAiEnabled,
+    confidenceThreshold: unifiedSettings.confidenceThreshold,
+    checkConfidenceThreshold: unifiedSettings.checkConfidenceThreshold,
+    model: unifiedSettings.kycModelId,
+    useVertexFallback: unifiedSettings.useVertexFallback,
+  };
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  if (!config.autoApproveEnabled) {
+    const report = enforceAiVerificationGuardrails({
+      config,
+      submissionKind: "vehicle_registration",
+      isDriver: true,
+      hasVehicleEvidence: true,
+      modelOutput: null,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: submission.submittedExpiryDates,
+      todayIso,
+      submissionHash: submission.submissionHash,
+    });
+    await applyVehicleHumanEscalation({ driverId, vehicleId, submission, report });
+    return;
+  }
+
+  const fetchedImages: FetchedImage[] = [];
+  const missingOrUnreadableImages: string[] = [];
+
+  for (const item of submission.imageEntries.slice(0, 8)) {
+    if (!item.url) {
+      if (item.required) missingOrUnreadableImages.push(item.label);
+      continue;
+    }
+    const fetched = await fetchImageAsBase64(item.url);
+    if (!fetched) {
+      if (item.required) missingOrUnreadableImages.push(item.label);
+    } else {
+      fetchedImages.push({
+        label: item.label,
+        mimeType: fetched.mimeType,
+        base64Data: fetched.base64Data,
+      });
+    }
+  }
+
+  let modelOutput: AiModelRawOutput | null = null;
+  let modelError: string | undefined;
+
+  if (missingOrUnreadableImages.length === 0 && fetchedImages.length > 0) {
+    try {
+      modelOutput = await callGeminiMultimodal({
+        config,
+        kycSystemPrompt: unifiedSettings.kycSystemPrompt,
+        submission,
+        images: fetchedImages,
+        todayIso,
+      });
+    } catch (err) {
+      modelError = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `AI vehicle verification failed for drivers/${driverId}/vehicles/${vehicleId}; escalating:`,
+        modelError
+      );
+    }
+  } else if (fetchedImages.length === 0) {
+    missingOrUnreadableImages.push("At least one readable vehicle document or inspection photo");
+  }
+
+  const report = enforceAiVerificationGuardrails({
+    config,
+    submissionKind: "vehicle_registration",
+    isDriver: true,
+    hasVehicleEvidence: true,
+    modelOutput,
+    missingOrUnreadableImages,
+    submittedExpiryDates: submission.submittedExpiryDates,
+    todayIso,
+    submissionHash: submission.submissionHash,
+    modelError,
+  });
+
+  if (report.decision === "AUTO_APPROVE") {
+    await applyVehicleAutoApproval({
+      driverId,
+      vehicleId,
+      vehicleData: afterData,
+      submission,
+      report,
+    });
+  } else {
+    await applyVehicleHumanEscalation({ driverId, vehicleId, submission, report });
+  }
 }
 
 // =============================================================================
@@ -1910,5 +2328,22 @@ export const onCustomerVerificationSubmittedRunAiCheck = onDocumentWritten(
       | Record<string, unknown>
       | undefined;
     await handleVerificationWrite("users", uid, afterData);
+  }
+);
+
+export const onVehicleSubmittedRunAiCheck = onDocumentWritten(
+  {
+    document: "drivers/{driverId}/vehicles/{vehicleId}",
+    region: "us-central1",
+    memory: "512MiB",
+    timeoutSeconds: 60,
+  },
+  async (event) => {
+    const driverId = event.params.driverId;
+    const vehicleId = event.params.vehicleId;
+    const afterData = event.data?.after.data() as
+      | Record<string, unknown>
+      | undefined;
+    await handleVehicleVerificationWrite(driverId, vehicleId, afterData);
   }
 );
