@@ -54,7 +54,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
   final _scrollCtrl = ScrollController();
 
   Future<String>? _sessionFuture;
-  String? _chatId;
   String? _sessionError;
   bool _waiting = false;
   bool _sending = false;
@@ -70,7 +69,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
 
   void _openSession() {
     setState(() {
-      _chatId = null;
       _sessionError = null;
     });
     final future = _chat.openOrCreateSession(
@@ -82,7 +80,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
     future.then(
       (id) {
         SupportChatScreen.activeChatId = id;
-        if (mounted) setState(() => _chatId = id);
       },
       onError: (Object e) {
         // Keep the real reason. A blanket "check your connection" hid a
@@ -117,34 +114,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
         curve: Curves.easeOut,
       );
     });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Escalate to human agent
-  // ---------------------------------------------------------------------------
-
-  Future<void> _requestHumanAgent(String chatId) async {
-    if (_sending) return;
-    setState(() => _sending = true);
-    try {
-      await _chat.requestHumanAgent(
-        chatId: chatId,
-        userId: widget.user.uid,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-              'Connecting you to an available SeSe support agent…'),
-        ),
-      );
-    } on SupportChatException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.userMessage)));
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -270,30 +239,6 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
       resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: const Text('SeSe Assistant'),
-        actions: [
-          if (_chatId != null)
-            StreamBuilder<String>(
-              stream: _chat.statusStream(_chatId!),
-              builder: (context, statusSnap) {
-                final status =
-                    statusSnap.data ?? SupportChatStatus.aiActive;
-                // Show "Talk to Human Support" while AI is handling.
-                if (status != SupportChatStatus.aiActive) {
-                  return const SizedBox.shrink();
-                }
-                return TextButton.icon(
-                  key: const Key('connect_human_button'),
-                  icon: const Icon(Icons.support_agent_outlined, size: 18),
-                  label: const Text(
-                    'Talk to Human Support',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                  onPressed:
-                      _sending ? null : () => _requestHumanAgent(_chatId!),
-                );
-              },
-            ),
-        ],
       ),
       body: FutureBuilder<String>(
         future: _sessionFuture,
@@ -419,7 +364,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
                                       const SizedBox(height: 12),
                                       const Text(
                                         'Hi! Ask SeSe AI about your trips, bookings, '
-                                        'Sese Credits, verification, or tap Talk to Human Support.',
+                                        'Sese Credits, or verification — I will route you to a human agent if needed.',
                                         textAlign: TextAlign.center,
                                       ),
                                     ],

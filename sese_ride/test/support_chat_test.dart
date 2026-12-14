@@ -162,7 +162,7 @@ void main() {
       expect(find.byKey(const Key('typing_indicator')), findsNothing);
     });
 
-    testWidgets('connect button triggers requestHumanAgent', (tester) async {
+    testWidgets('hides manual Talk to Human Support header button (AI routes automatically)', (tester) async {
       final service = _StubChatService();
       addTearDown(service.dispose);
       await _pumpChat(tester, service);
@@ -171,17 +171,8 @@ void main() {
       service.statusCtrl.add(SupportChatStatus.aiActive);
       await tester.pumpAndSettle();
 
-      final button = find.byKey(const Key('connect_human_button'));
-      expect(button, findsOneWidget);
-      expect(find.text('Talk to Human Support'), findsOneWidget);
-      await tester.tap(button);
-      await tester.pumpAndSettle();
-
-      expect(service.requestedHuman, isTrue);
-      expect(
-        find.textContaining('Connecting you to an available SeSe support agent'),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('connect_human_button')), findsNothing);
+      expect(find.text('Talk to Human Support'), findsNothing);
     });
 
     testWidgets('shows pending_agent banner and hides connect button', (tester) async {
