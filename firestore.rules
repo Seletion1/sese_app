@@ -450,17 +450,11 @@ service cloud.firestore {
       // use the flat `driverId` shape — accepted alongside the nested one.
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid ||
-        ('participantUids' in resource.data &&
-          resource.data.participantUids is list &&
-          resource.data.participantUids.hasAny([request.auth.uid])) ||
+        request.auth.uid in resource.data.participantUids ||
         (resource.data.keys().hasAll(['pingDriverId']) &&
           resource.data.pingDriverId == request.auth.uid) ||
-        (resource.data.keys().hasAll(['pingDriverIds']) &&
-          resource.data.pingDriverIds is list &&
-          resource.data.pingDriverIds.hasAny([request.auth.uid])) ||
-        (resource.data.keys().hasAll(['attemptedDriverIds']) &&
-          resource.data.attemptedDriverIds is list &&
-          resource.data.attemptedDriverIds.hasAny([request.auth.uid])) ||
+        request.auth.uid in resource.data.pingDriverIds ||
+        request.auth.uid in resource.data.attemptedDriverIds ||
         (resource.data.keys().hasAll(['driver']) &&
           resource.data.driver is map &&
           resource.data.driver.keys().hasAll(['driverId']) &&
