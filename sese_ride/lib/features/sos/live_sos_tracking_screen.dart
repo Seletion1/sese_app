@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:sese_core/sese_core.dart';
+
+import '../../widgets/map_provider.dart';
 
 /// Real-time Live SOS Tracking Map screen for Emergency Contacts, Parents,
 /// and SeseHub Admins.
@@ -27,7 +29,8 @@ class LiveSosTrackingScreen extends StatefulWidget {
 }
 
 class _LiveSosTrackingScreenState extends State<LiveSosTrackingScreen> {
-  GoogleMapController? _mapCtrl;
+  final SeSeMapController _mapCtrl = SeSeMapController();
+  LatLng? _lastMovedTarget;
 
   String _formatUpdatedAgo(DateTime? dt) {
     if (dt == null) return 'Just now';
@@ -67,8 +70,14 @@ class _LiveSosTrackingScreenState extends State<LiveSosTrackingScreen> {
               .map((p) => LatLng(p.lat, p.lng))
               .toList();
 
-          if (_mapCtrl != null && loc != null) {
-            _mapCtrl!.animateCamera(CameraUpdate.newLatLng(target));
+          if (loc != null &&
+              (_lastMovedTarget == null ||
+                  _lastMovedTarget!.latitude != target.latitude ||
+                  _lastMovedTarget!.longitude != target.longitude)) {
+            _lastMovedTarget = target;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _mapCtrl.followTo(target);
+            });
           }
 
           final speedKmh = loc != null ? (loc.speed * 3.6).clamp(0, 200) : 0.0;
@@ -110,34 +119,35 @@ class _LiveSosTrackingScreenState extends State<LiveSosTrackingScreen> {
                 ),
               ),
 
-              // ── Live Google Map ─────────────────────────────────────────
+              // ── Live Map (Unified Google Maps & Mapbox Provider Parity) ──
               Expanded(
-                child: GoogleMap(
-                  initialCameraPosition:
-                      CameraPosition(target: target, zoom: 16),
-                  onMapCreated: (c) => _mapCtrl = c,
-                  myLocationEnabled: false,
-                  markers: {
+                child: SeSeMapView(
+                  mapContext: MapContext.realtimeTracking,
+                  mapController: _mapCtrl,
+                  initialCenter: target,
+                  initialZoom: 16.0,
+                  showMyLocation: false,
+                  showRecenterFab: false,
+                  userLocation: loc != null ? target : null,
+                  markers: [
                     if (loc != null)
-                      Marker(
-                        markerId: const MarkerId('sos_sender'),
-                        position: target,
-                        infoWindow: InfoWindow(
-                          title: alert.triggeredByName,
-                          snippet:
-                              'Updated ${_formatUpdatedAgo(loc.updatedAt)} • ${speedKmh.toStringAsFixed(0)} km/h',
-                        ),
+                      SeSeMapView.pin(
+                        id: 'sos_sender',
+                        point: target,
+                        color: Colors.red,
+                        label: alert.triggeredByName,
+                        avatarName: alert.triggeredByName,
                       ),
-                  },
-                  polylines: {
+                  ],
+                  polylines: [
                     if (trailPts.length >= 2)
-                      Polyline(
-                        polylineId: const PolylineId('sos_trail'),
+                      SeSeMapView.route(
+                        id: 'sos_trail',
                         points: trailPts,
                         color: Colors.red,
                         width: 5,
                       ),
-                  },
+                  ],
                 ),
               ),
 

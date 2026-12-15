@@ -41,7 +41,6 @@ class MapboxService {
         'https://api.mapbox.com/geocoding/v5/mapbox.places/$lng,$lat.json'
         '?access_token=$activeToken'
         '&types=address,poi,neighborhood,locality'
-        '&country=ng'
         '&language=en',
       );
 

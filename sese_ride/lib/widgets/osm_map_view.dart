@@ -780,9 +780,8 @@ class SeSeMapController {
         LatLng(offsetTarget.latitude, offsetTarget.longitude),
         currentZoom,
       );
-      if (currentBearing != 0.0) {
-        _native.rotate(currentBearing);
-      }
+      // flutter_map rotates clockwise, so negate bearing to match Google Maps heading-up
+      _native.rotate(-currentBearing);
     }
 
     if (!_ready && _google == null) {
@@ -839,7 +838,7 @@ class SeSeMapController {
         );
         return;
       }
-      _native.rotate(effectiveBearing);
+      _native.rotate(-effectiveBearing);
     }
 
     if (!_ready && _google == null) {
