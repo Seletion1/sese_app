@@ -67,6 +67,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
   double get activeRouteBearing => _activeRouteBearing;
   bool get isMuted => _isMuted;
   bool get isNavigating => _isNavigating;
+  bool get isFetchingRoute => _isFetching;
 
   NavigationManeuverStep? get currentStep =>
       (_currentStepIndex >= 0 && _currentStepIndex < _steps.length)
@@ -129,6 +130,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     if (_isFetching && _activeRouteKey == routeKey) return;
     _isFetching = true;
     _activeRouteKey = routeKey;
+    notifyListeners();
 
     try {
       final url = Uri.parse(
@@ -221,6 +223,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
       debugPrint('TurnByTurnNavigationEngine.syncActiveTripLeg error: $e');
     } finally {
       _isFetching = false;
+      notifyListeners();
     }
   }
 

@@ -42,6 +42,7 @@ class TurnByTurnBanner extends StatelessWidget {
         final engine = TurnByTurnNavigationEngine.instance;
         final step = engine.currentStep;
         if (step == null) {
+          if (!engine.isFetchingRoute) return const SizedBox.shrink();
           return Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
