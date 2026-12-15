@@ -48,6 +48,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
   double _remainingDistanceMeters = 0;
   double _remainingDurationSeconds = 0;
   ({double lat, double lng})? _snappedDriverCoord;
+  double _activeRouteBearing = 0.0;
   bool _isMuted = false;
   bool _isNavigating = false;
   String _activeRouteKey = '';
@@ -63,6 +64,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
   double get remainingDistanceMeters => _remainingDistanceMeters;
   double get remainingDurationSeconds => _remainingDurationSeconds;
   ({double lat, double lng})? get snappedDriverCoord => _snappedDriverCoord;
+  double get activeRouteBearing => _activeRouteBearing;
   bool get isMuted => _isMuted;
   bool get isNavigating => _isNavigating;
 
@@ -94,6 +96,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     _remainingDistanceMeters = 0;
     _remainingDurationSeconds = 0;
     _snappedDriverCoord = null;
+    _activeRouteBearing = 0.0;
     _announcedKeys.clear();
     _activeRouteKey = '';
     _isNavigating = false;
@@ -243,6 +246,25 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
         ? _routeCoords[bestIdx]
         : (lat: driverLat, lng: driverLng);
 
+    // Compute forward road azimuth ~25–45m ahead along the route polyline
+    // so the heading-up camera & vehicle always point straight up along the street.
+    if (bestIdx < _routeCoords.length - 1) {
+      final originPt = _routeCoords[bestIdx];
+      var lookAheadIdx = bestIdx + 1;
+      var accumM = 0.0;
+      while (lookAheadIdx < _routeCoords.length - 1 && accumM < 30.0) {
+        final a = _routeCoords[lookAheadIdx - 1];
+        final b = _routeCoords[lookAheadIdx];
+        accumM += _haversineMeters(a.lat, a.lng, b.lat, b.lng);
+        if (accumM < 30.0) lookAheadIdx++;
+      }
+      final targetPt = _routeCoords[lookAheadIdx];
+      final deg = _bearingDegrees(originPt.lat, originPt.lng, targetPt.lat, targetPt.lng);
+      if (deg.isFinite) {
+        _activeRouteBearing = deg;
+      }
+    }
+
     // 2. Remaining polyline distance & duration
     double remMeters = 0.0;
     for (int i = bestIdx; i < _routeCoords.length - 1; i++) {
@@ -373,6 +395,22 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
       default:
         return 'Continue straight';
     }
+  }
+
+  static double _bearingDegrees(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    final p1 = lat1 * math.pi / 180.0;
+    final p2 = lat2 * math.pi / 180.0;
+    final dLon = (lng2 - lng1) * math.pi / 180.0;
+    final y = math.sin(dLon) * math.cos(p2);
+    final x = math.cos(p1) * math.sin(p2) -
+        math.sin(p1) * math.cos(p2) * math.cos(dLon);
+    final deg = math.atan2(y, x) * 180.0 / math.pi;
+    return (deg + 360.0) % 360.0;
   }
 
   static double _haversineMeters(

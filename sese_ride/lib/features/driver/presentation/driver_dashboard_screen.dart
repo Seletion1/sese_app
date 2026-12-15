@@ -156,11 +156,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   /// Unified controller for immersive map interaction, UI autohide, and snap-to-edge sheet collapse.
   late final MapInteractionController _mapInteractionController =
       MapInteractionController(
-    inactivityDuration: const Duration(milliseconds: 2000),
+    inactivityDuration: const Duration(seconds: 3),
     sheetCollapsedExtent: _sheetCollapsedSize,
     sheetStandardExtent: _sheetStandardSize,
     sheetController: _activeTripSheetController,
     onRecenter: _recenterMap,
+    onRestoreSheet: () {
+      if (mounted && !_isFollowingUser && _currentActiveTrip != null) {
+        _recenterMap();
+      }
+    },
     onImmersiveChanged: (val) {
       if (mounted) setState(() {});
     },
@@ -2561,7 +2566,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                               active.status != TripStatus.cancelled) ...[
                             const Padding(
                               padding: EdgeInsets.symmetric(horizontal: 14),
-                              child: TurnByTurnBanner(),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TurnByTurnBanner(),
+                                  SizedBox(height: 8),
+                                  NavigationSpeakerToggleButton(),
+                                ],
+                              ),
                             ),
                           ] else if (active == null) ...[
                             Padding(
@@ -2691,18 +2704,6 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                     ],
                   ),
                 ),
-              ),
-
-            // Floating Voice Guidance Speaker Toggle positioned above the Navigate pill
-            if (active != null &&
-                (active.status == TripStatus.driverAccepted ||
-                    active.status == TripStatus.driverArriving ||
-                    active.status == TripStatus.driverArrived ||
-                    active.status == TripStatus.inProgress))
-              Positioned(
-                right: 14,
-                bottom: _navigateButtonBottom(context) + 54,
-                child: const NavigationSpeakerToggleButton(),
               ),
 
             // Floating "Navigate" button dynamically anchored just above the top-right
@@ -2951,6 +2952,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       }
     }
 
+    final resolvedNavBearing = hasActiveTrip &&
+            TurnByTurnNavigationEngine.instance.isNavigating &&
+            TurnByTurnNavigationEngine.instance.routeCoordinates.length >= 2
+        ? TurnByTurnNavigationEngine.instance.activeRouteBearing
+        : _driverBearing;
+
     // Always render the driver's custom rotated top-down vehicle icon (both
     // idle and during active trips — never a blue GPS dot or teardrop pin).
     if (_driverPosition.latitude != 0.0 && _driverPosition.longitude != 0.0) {
@@ -2966,7 +2973,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           point: markerPoint,
           color: AppColors.seseGold,
           label: vehicleLabel,
-          bearing: _driverBearing,
+          bearing: resolvedNavBearing,
         ),
       );
     }
@@ -2980,12 +2987,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       onInteractionStarted: _handleMapGestureStarted,
       onInteractionEnded: () => _mapInteractionController.notifyInteractionEnded(),
       initialCenter: _driverPosition,
-      initialZoom: hasActiveTrip ? 16.5 : 15.0,
+      initialZoom: hasActiveTrip ? 17.6 : 15.0,
       isDarkOverride: isDark,
       showMyLocation: false,
       showRecenterFab: false,
       userLocation: _driverPosition,
-      userBearing: _driverBearing,
+      userBearing: resolvedNavBearing,
       isNavigationMode: hasActiveTrip,
       mapTopPadding: hasActiveTrip
           ? (MediaQuery.paddingOf(context).top + 115.0)
