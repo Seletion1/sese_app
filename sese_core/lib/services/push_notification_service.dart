@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -281,17 +282,7 @@ class PushNotificationService {
       );
       final android = _local.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
-      for (final c in [
-        _driverOffersChannel,
-        _orderChannel,
-        _chatChannel,
-        _systemChannel,
-        _driverOnlineChannel,
-        _broadcastChannel,
-        _callChannel,
-      ]) {
-        await android?.createNotificationChannel(c);
-      }
+      await _registerChannels(android);
       _channelsReady = true;
     } catch (e) {
       debugPrint('PushNotificationService init failed: $e');
@@ -623,20 +614,45 @@ class PushNotificationService {
       );
       final android = _local.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
-      for (final c in [
-        _driverOffersChannel,
-        _orderChannel,
-        _chatChannel,
-        _systemChannel,
-        _driverOnlineChannel,
-        _broadcastChannel,
-        _callChannel,
-      ]) {
-        await android?.createNotificationChannel(c);
-      }
+      await _registerChannels(android);
       _channelsReady = true;
     } catch (e) {
       debugPrint('PushNotificationService background init error: $e');
+    }
+  }
+
+  static Future<void> _registerChannels(
+    AndroidFlutterLocalNotificationsPlugin? android,
+  ) async {
+    if (android == null) return;
+    for (final c in [
+      _driverOffersChannel,
+      _orderChannel,
+      _chatChannel,
+      _systemChannel,
+      _driverOnlineChannel,
+      _broadcastChannel,
+      _callChannel,
+    ]) {
+      try {
+        await android.createNotificationChannel(c);
+      } on PlatformException catch (e) {
+        if (e.code == 'invalid_sound' && c.sound != null) {
+          // Fallback to default notification sound if raw sound was stripped in an older build.
+          await android.createNotificationChannel(
+            AndroidNotificationChannel(
+              c.id,
+              c.name,
+              description: c.description,
+              importance: c.importance,
+              playSound: c.playSound,
+              enableVibration: c.enableVibration,
+            ),
+          );
+        } else {
+          rethrow;
+        }
+      }
     }
   }
 
@@ -772,67 +788,85 @@ class PushNotificationService {
         actions = null;
       }
 
-      await _local.show(
-        id: id,
-        title: title,
-        body: body,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            channel,
-            isCall
-                ? 'Incoming calls'
-                : isOffer
-                    ? 'Driver order offers'
-                    : isOrder
-                        ? 'Order alerts'
-                        : channel == PushChannels.chat
-                            ? 'Chat messages'
-                            : isBroadcast
-                                ? 'Announcements'
-                                : 'System announcements',
-            importance: (isCall || isOffer || isOrder || isBroadcast)
-                ? Importance.max
-                : Importance.high,
-            priority: (isCall || isOffer || isOrder)
-                ? Priority.max
-                : Priority.high,
-            // Broadcasts use the OS default sound per spec; other channels
-            // keep the branded SeSe chime.
-            playSound: true,
-            sound: isBroadcast
-                ? null
-                : const RawResourceAndroidNotificationSound(
-                    PushChannels.alertSound),
-            fullScreenIntent: false,
-            styleInformation: isOffer
-                ? BigTextStyleInformation(body, contentTitle: title)
-                : null,
-            timeoutAfter: isOffer ? timeoutAfterMs : null,
-            category: isCall
-                ? AndroidNotificationCategory.call
-                : (isOffer || isOrder)
-                    ? AndroidNotificationCategory.alarm
-                    : AndroidNotificationCategory.message,
-            visibility: NotificationVisibility.public,
-            enableVibration: true,
-            vibrationPattern: (isCall || isOffer || isOrder)
-                ? Int64List.fromList([0, 1000, 500, 1000, 500, 1000])
-                : null,
-            audioAttributesUsage: (isCall || isOffer || isOrder)
-                ? AudioAttributesUsage.notificationRingtone
-                : AudioAttributesUsage.notification,
-            actions: actions,
-          ),
-          iOS: DarwinNotificationDetails(
-            presentAlert: true,
-            presentBadge: true,
-            presentSound: true,
-            interruptionLevel: InterruptionLevel.timeSensitive,
-            categoryIdentifier: isOffer ? PushChannels.driverOffers : null,
-          ),
-        ),
-        payload: _payloadOf(message),
-      );
+      NotificationDetails buildDetails({required bool useCustomSound}) =>
+          NotificationDetails(
+            android: AndroidNotificationDetails(
+              channel,
+              isCall
+                  ? 'Incoming calls'
+                  : isOffer
+                      ? 'Driver order offers'
+                      : isOrder
+                          ? 'Order alerts'
+                          : channel == PushChannels.chat
+                              ? 'Chat messages'
+                              : isBroadcast
+                                  ? 'Announcements'
+                                  : 'System announcements',
+              importance: (isCall || isOffer || isOrder || isBroadcast)
+                  ? Importance.max
+                  : Importance.high,
+              priority: (isCall || isOffer || isOrder)
+                  ? Priority.max
+                  : Priority.high,
+              // Broadcasts use the OS default sound per spec; other channels
+              // keep the branded SeSe chime unless unavailable on this build.
+              playSound: true,
+              sound: (isBroadcast || !useCustomSound)
+                  ? null
+                  : const RawResourceAndroidNotificationSound(
+                      PushChannels.alertSound),
+              fullScreenIntent: false,
+              styleInformation: isOffer
+                  ? BigTextStyleInformation(body, contentTitle: title)
+                  : null,
+              timeoutAfter: isOffer ? timeoutAfterMs : null,
+              category: isCall
+                  ? AndroidNotificationCategory.call
+                  : (isOffer || isOrder)
+                      ? AndroidNotificationCategory.alarm
+                      : AndroidNotificationCategory.message,
+              visibility: NotificationVisibility.public,
+              enableVibration: true,
+              vibrationPattern: (isCall || isOffer || isOrder)
+                  ? Int64List.fromList([0, 1000, 500, 1000, 500, 1000])
+                  : null,
+              audioAttributesUsage: (isCall || isOffer || isOrder)
+                  ? AudioAttributesUsage.notificationRingtone
+                  : AudioAttributesUsage.notification,
+              actions: actions,
+            ),
+            iOS: DarwinNotificationDetails(
+              presentAlert: true,
+              presentBadge: true,
+              presentSound: true,
+              interruptionLevel: InterruptionLevel.timeSensitive,
+              categoryIdentifier: isOffer ? PushChannels.driverOffers : null,
+            ),
+          );
+
+      final payload = _payloadOf(message);
+      try {
+        await _local.show(
+          id: id,
+          title: title,
+          body: body,
+          notificationDetails: buildDetails(useCustomSound: true),
+          payload: payload,
+        );
+      } on PlatformException catch (e) {
+        if (e.code == 'invalid_sound' && !isBroadcast) {
+          await _local.show(
+            id: id,
+            title: title,
+            body: body,
+            notificationDetails: buildDetails(useCustomSound: false),
+            payload: payload,
+          );
+        } else {
+          rethrow;
+        }
+      }
     } catch (e) {
       debugPrint('PushNotificationService showFromMessage failed: $e');
     }
@@ -938,47 +972,68 @@ class PushNotificationService {
               '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
           .join('&');
 
-      await _local.show(
-        id: _incomingCallNotificationId,
-        title: callerName.isNotEmpty ? callerName : 'Incoming Call',
-        body: 'Incoming audio call...',
-        notificationDetails: const NotificationDetails(
-          android: AndroidNotificationDetails(
-            PushChannels.calls,
-            'Incoming calls',
-            channelDescription:
-                'High-priority heads-up alerts for incoming voice calls',
-            importance: Importance.max,
-            priority: Priority.high,
-            playSound: true,
-            sound: RawResourceAndroidNotificationSound(PushChannels.alertSound),
-            fullScreenIntent: false,
-            category: AndroidNotificationCategory.call,
-            visibility: NotificationVisibility.public,
-            enableVibration: true,
-            audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
-            actions: <AndroidNotificationAction>[
-              AndroidNotificationAction(
-                'accept_call',
-                'Accept',
-                showsUserInterface: true,
-              ),
-              AndroidNotificationAction(
-                'decline_call',
-                'Reject',
-                cancelNotification: true,
-              ),
-            ],
-          ),
-          iOS: DarwinNotificationDetails(
-            presentAlert: true,
-            presentBadge: true,
-            presentSound: true,
-            interruptionLevel: InterruptionLevel.timeSensitive,
-          ),
-        ),
-        payload: payload,
-      );
+      NotificationDetails buildCallDetails({required bool useCustomSound}) =>
+          NotificationDetails(
+            android: AndroidNotificationDetails(
+              PushChannels.calls,
+              'Incoming calls',
+              channelDescription:
+                  'High-priority heads-up alerts for incoming voice calls',
+              importance: Importance.max,
+              priority: Priority.high,
+              playSound: true,
+              sound: useCustomSound
+                  ? const RawResourceAndroidNotificationSound(
+                      PushChannels.alertSound)
+                  : null,
+              fullScreenIntent: false,
+              category: AndroidNotificationCategory.call,
+              visibility: NotificationVisibility.public,
+              enableVibration: true,
+              audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+              actions: const <AndroidNotificationAction>[
+                AndroidNotificationAction(
+                  'accept_call',
+                  'Accept',
+                  showsUserInterface: true,
+                ),
+                AndroidNotificationAction(
+                  'decline_call',
+                  'Reject',
+                  cancelNotification: true,
+                ),
+              ],
+            ),
+            iOS: const DarwinNotificationDetails(
+              presentAlert: true,
+              presentBadge: true,
+              presentSound: true,
+              interruptionLevel: InterruptionLevel.timeSensitive,
+            ),
+          );
+
+      final callTitle = callerName.isNotEmpty ? callerName : 'Incoming Call';
+      try {
+        await _local.show(
+          id: _incomingCallNotificationId,
+          title: callTitle,
+          body: 'Incoming audio call...',
+          notificationDetails: buildCallDetails(useCustomSound: true),
+          payload: payload,
+        );
+      } on PlatformException catch (e) {
+        if (e.code == 'invalid_sound') {
+          await _local.show(
+            id: _incomingCallNotificationId,
+            title: callTitle,
+            body: 'Incoming audio call...',
+            notificationDetails: buildCallDetails(useCustomSound: false),
+            payload: payload,
+          );
+        } else {
+          rethrow;
+        }
+      }
     } catch (e) {
       _activeCallBannerIds.remove(trimmedId);
       debugPrint('PushNotificationService showIncomingCallNotification failed: $e');

@@ -18,6 +18,10 @@ class HubPushRouter {
   static HubTab? tabForPayload(Map<String, String> data) {
     final targetTab = (data['targetTab'] ?? '').trim().toLowerCase();
     switch (targetTab) {
+      case 'trips':
+      case 'rides':
+      case 'active_rides':
+        return HubTab.activeRides;
       case 'support':
         return HubTab.support;
       case 'fleet':
@@ -34,6 +38,9 @@ class HubPushRouter {
     }
 
     final type = (data['type'] ?? '').trim().toLowerCase();
+    if (type == 'sos_alert') {
+      return HubTab.activeRides;
+    }
     if (type.startsWith('support_') || type.startsWith('chat_')) {
       return HubTab.support;
     }
