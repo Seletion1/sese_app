@@ -410,6 +410,7 @@ class CallServiceManager implements ICallService {
     await _serviceIncomingSub?.cancel();
     _serviceIncomingSub = null;
 
+    await _configRepo.clearUserSession();
     await _webrtcService.clearUserSession();
 
     _currentUserId = null;

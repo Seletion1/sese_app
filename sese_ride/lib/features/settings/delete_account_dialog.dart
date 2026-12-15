@@ -150,15 +150,22 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
       // 1. Invoke server-authoritative Cloud Function (0% user trust: fail closed on active trips/escrow)
       await FirebaseFunctions.instance.httpsCallable('deleteAccount').call();
 
-      // 2. Perform client deletion and re-auth via AuthRepository
-      await widget.auth.deleteAccount(
-        password: _isGoogleUser ? null : _passwordController.text.trim(),
-      );
-
-      // 3. Wipe all user-scoped session caches and local preferences.
+      // 2. Detach bound user push writes and tear down session listeners before account deletion.
+      UserSessionStateService.instance.beginSignOutTransition();
       await UserSessionStateService.instance.clearAllOnSignOut(
         userId: widget.user.uid,
       );
+
+      // 3. Perform client deletion and re-auth via AuthRepository
+      try {
+        await widget.auth.deleteAccount(
+          password: _isGoogleUser ? null : _passwordController.text.trim(),
+        );
+      } finally {
+        UserSessionStateService.instance.finishSignOutTransition();
+      }
+
+      // 4. Wipe remaining local preferences.
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.clear();

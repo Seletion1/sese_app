@@ -15,6 +15,7 @@ import '../models/user_role.dart';
 import '../services/awareness_tooltip_service.dart';
 import '../services/call/call_service_manager.dart';
 import '../services/local_cache_service.dart';
+import '../services/push_notification_service.dart';
 import '../services/uniqueness_service.dart';
 
 /// Production [AuthRepository] backed by Firebase Auth + Cloud Firestore.
@@ -1215,6 +1216,7 @@ class FirebaseAuthRepository implements AuthRepository {
     final uid = currentUser?.uid;
     final email = currentUser?.email;
     _pendingSelectedRole = UserRole.customer;
+    PushNotificationService.clearBoundUser();
 
     if (uid != null && uid.isNotEmpty) {
       try {

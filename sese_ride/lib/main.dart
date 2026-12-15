@@ -1245,8 +1245,14 @@ class _AuthGateState extends State<_AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<AppUser?>(
-      stream: _auth.authStateChanges,
+    return ValueListenableBuilder<bool>(
+      valueListenable: UserSessionStateService.instance.isSigningOutNotifier,
+      builder: (context, isSigningOut, _) {
+        if (isSigningOut) {
+          return const _BrandedWaitingScaffold();
+        }
+        return StreamBuilder<AppUser?>(
+          stream: _auth.authStateChanges,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const _BrandedWaitingScaffold();
@@ -1405,6 +1411,8 @@ class _AuthGateState extends State<_AuthGate> {
             );
           },
         );
+      },
+    );
       },
     );
   }

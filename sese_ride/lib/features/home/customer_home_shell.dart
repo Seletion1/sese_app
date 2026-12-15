@@ -95,6 +95,16 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
       uid: widget.user.uid,
       country: CountryDetectionService.instance.currentCountryCode,
     );
+    // Ensure session & call listener stay bound even if Login -> AuthScreen bypassed _AuthGate.
+    unawaited(
+      UserSessionStateService.instance.bindActiveUser(widget.user.uid).then((_) {
+        return CallServiceManager.instance.initialize(
+          currentUserId: widget.user.uid,
+          displayName: widget.user.fullName,
+          avatarUrl: widget.user.photoUrl,
+        );
+      }),
+    );
     // Approved drivers entering Customer Mode: mirror driver profile/KYC
     // into users/{uid} so verified drivers are never asked to re-verify.
     // Fire-and-forget; the banner + profile screens react to the live

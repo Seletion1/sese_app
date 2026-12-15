@@ -743,34 +743,31 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
         );
       }
     } else if (choice == 'sign_out') {
-      try {
-        PushNotificationService.cancelOnlineAlert();
-        await UserSessionStateService.instance.clearAllOnSignOut(
-          userId: widget.user.uid,
-        );
-      } catch (e) {
-        debugPrint('DriverOnboardingScreen sign-out cleanup error: $e');
-      }
-
-      try {
-        await widget.auth.signOut().timeout(const Duration(seconds: 10));
-      } catch (e) {
-        debugPrint('DriverOnboardingScreen signOut error: $e');
-      }
-
-      if (!mounted) return;
-
-      final rootNav = Navigator.of(context, rootNavigator: true);
-      if (rootNav.canPop()) {
-        rootNav.popUntil((route) => route.isFirst);
-      } else {
-        rootNav.pushAndRemoveUntil(
-          MaterialPageRoute(
-            builder: (_) => LoginPage(auth: widget.auth),
-          ),
-          (route) => false,
-        );
-      }
+      await UserSessionStateService.instance.performInteractiveSignOut(
+        userId: widget.user.uid,
+        unmountAuthenticatedUi: () {
+          PushNotificationService.cancelOnlineAlert();
+          if (!mounted) return;
+          final rootNav = Navigator.of(context, rootNavigator: true);
+          if (rootNav.canPop()) {
+            rootNav.popUntil((route) => route.isFirst);
+          } else {
+            rootNav.pushAndRemoveUntil(
+              MaterialPageRoute(
+                builder: (_) => LoginPage(auth: widget.auth),
+              ),
+              (route) => false,
+            );
+          }
+        },
+        authSignOut: () async {
+          try {
+            await widget.auth.signOut().timeout(const Duration(seconds: 10));
+          } catch (e) {
+            debugPrint('DriverOnboardingScreen signOut error: $e');
+          }
+        },
+      );
     }
   }
 

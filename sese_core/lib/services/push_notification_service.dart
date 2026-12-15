@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth;
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show PlatformException;
@@ -363,6 +364,12 @@ class PushNotificationService {
   static String? _tokenUid;
   static bool _refreshWired = false;
 
+  /// Detaches the active user UID from background `onTokenRefresh` writes
+  /// before FirebaseAuth sign-out revokes Firestore permissions.
+  static void clearBoundUser() {
+    _tokenUid = null;
+  }
+
   /// Registers this device's FCM token for targeted broadcasts.
   ///
   /// Merges `{fcmToken, fcmUpdatedAt, country}` into `users/{uid}` (and
@@ -401,7 +408,14 @@ class PushNotificationService {
     required bool isDriver,
     String? country,
   }) async {
+    if (uid.isEmpty) return;
     try {
+      try {
+        final currentUid = FirebaseAuth.instance.currentUser?.uid;
+        if (currentUid != uid) return;
+      } catch (_) {
+        // Ignore when Firebase app is not initialized (e.g. unit tests).
+      }
       final data = <String, dynamic>{
         'fcmToken': token,
         'fcmUpdatedAt': FieldValue.serverTimestamp(),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sese_core/sese_core.dart';
 import '../../core/services/user_session_state_service.dart';
+import '../auth/login_page.dart';
 import '../driver/presentation/driver_dashboard_screen.dart';
 import '../driver/presentation/driver_profile_screen.dart';
 import '../driver/services/driver_fleet_service.dart';
@@ -83,6 +84,16 @@ class _DriverHomeShellState extends State<DriverHomeShell>
       uid: widget.user.uid,
       isDriver: true,
       country: CountryDetectionService.instance.currentCountryCode,
+    );
+    // Ensure session & call listener stay bound even if Login -> AuthScreen bypassed _AuthGate.
+    unawaited(
+      UserSessionStateService.instance.bindActiveUser(widget.user.uid).then((_) {
+        return CallServiceManager.instance.initialize(
+          currentUserId: widget.user.uid,
+          displayName: widget.user.fullName,
+          avatarUrl: widget.user.photoUrl,
+        );
+      }),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -230,10 +241,22 @@ class _DriverHomeShellState extends State<DriverHomeShell>
                           user: widget.user,
                           driverId: widget.user.uid,
                           onSignOut: () async {
-                            await UserSessionStateService.instance.clearAllOnSignOut(
+                            await UserSessionStateService.instance
+                                .performInteractiveSignOut(
                               userId: widget.user.uid,
+                              unmountAuthenticatedUi: () {
+                                if (mounted) {
+                                  Navigator.of(context, rootNavigator: true)
+                                      .pushAndRemoveUntil(
+                                    MaterialPageRoute(
+                                      builder: (_) => LoginPage(auth: widget.auth),
+                                    ),
+                                    (route) => false,
+                                  );
+                                }
+                              },
+                              authSignOut: () => widget.auth.signOut(),
                             );
-                            await widget.auth.signOut();
                           },
                         ),
                         _TripsTab(

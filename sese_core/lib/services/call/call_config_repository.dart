@@ -236,6 +236,14 @@ class CallConfigRepository {
     }
   }
 
+  /// Cancels the remote `system_settings/calling` listener on sign-out so no
+  /// unauthenticated listener remains active after auth revocation.
+  Future<void> clearUserSession() async {
+    await _firestoreSub?.cancel();
+    _firestoreSub = null;
+    _initialized = false;
+  }
+
   /// Persists [config] to local [SharedPreferences] and syncs to Firestore.
   ///
   /// When [throwOnRemoteError] is true (e.g. SeseHub admin saves), any Firestore

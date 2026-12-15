@@ -261,29 +261,26 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      // 1. Tear down all user-scoped session/tab/route/draft/driver/role caches before auth sign-out.
-      await UserSessionStateService.instance.clearAllOnSignOut(
+      await UserSessionStateService.instance.performInteractiveSignOut(
         userId: user.uid,
+        unmountAuthenticatedUi: () {
+          if (context.mounted) {
+            Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+              MaterialPageRoute(
+                builder: (_) => LoginPage(auth: auth),
+              ),
+              (route) => false,
+            );
+          }
+        },
+        authSignOut: () async {
+          try {
+            await auth.signOut().timeout(const Duration(seconds: 15));
+          } catch (e) {
+            debugPrint('FirebaseAuth signOut error: $e');
+          }
+        },
       );
-
-      try {
-        // 4. Time-boxed Firebase Auth & Google Sign-In sign-out.
-        await auth.signOut().timeout(const Duration(seconds: 15));
-      } catch (e) {
-        debugPrint('FirebaseAuth signOut error: $e');
-      }
-
-      // 5. Clean, authoritative navigation back to LoginPage.
-      // pushAndRemoveUntil flushes all routes (CustomerHomeShell, DriverHomeShell,
-      // SettingsScreen) preventing any loop back into the authenticated dashboard.
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
-          MaterialPageRoute(
-            builder: (_) => LoginPage(auth: auth),
-          ),
-          (route) => false,
-        );
-      }
     }
   }
 

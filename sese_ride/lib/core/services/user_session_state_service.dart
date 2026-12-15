@@ -22,8 +22,42 @@ class UserSessionStateService {
   static const String _prefix = 'sese_uss_';
   static const Duration _maxAge = Duration(hours: 12);
 
+  /// Synchronous sign-out flag observed by [_AuthGate] to unmount all live
+  /// authenticated Firestore StreamBuilders *before* `auth.signOut()` revokes
+  /// credentials on the backend.
+  final ValueNotifier<bool> isSigningOutNotifier = ValueNotifier<bool>(false);
+
   String? _inMemoryActiveUid;
   int _sessionEpoch = 0;
+
+  void beginSignOutTransition() {
+    isSigningOutNotifier.value = true;
+    PushNotificationService.clearBoundUser();
+  }
+
+  void finishSignOutTransition() {
+    if (isSigningOutNotifier.value) {
+      isSigningOutNotifier.value = false;
+    }
+  }
+
+  /// Unmounts all authenticated listeners/caches *before* revoking Firebase Auth
+  /// so active Firestore streams never fail with `PERMISSION_DENIED` on logout.
+  Future<void> performInteractiveSignOut({
+    required String? userId,
+    required Future<void> Function() authSignOut,
+    VoidCallback? unmountAuthenticatedUi,
+  }) async {
+    beginSignOutTransition();
+    try {
+      await clearAllOnSignOut(userId: userId);
+      unmountAuthenticatedUi?.call();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await authSignOut();
+    } finally {
+      finishSignOutTransition();
+    }
+  }
 
   String _tabKey(String uid, UserRole role) => '$_prefix${uid}_tab_${role.name}';
   String _routeKey(String uid) => '$_prefix${uid}_route';
@@ -37,6 +71,7 @@ class UserSessionStateService {
   /// immediately before proceeding.
   Future<void> bindActiveUser(String userId) async {
     if (userId.isEmpty) return;
+    finishSignOutTransition();
     final epoch = ++_sessionEpoch;
     final previousUid = _inMemoryActiveUid ??
         LocalCacheService.instance.getString(_activeUidKey) ??
@@ -203,6 +238,7 @@ class UserSessionStateService {
       }
       AwarenessTooltipService.instance.resetSession();
       SosService.instance.stopGpsStreaming();
+      PushNotificationService.clearBoundUser();
       PushNotificationService.incomingOfferNotifier.value = null;
       LocationService.clearRouteCache();
     }
