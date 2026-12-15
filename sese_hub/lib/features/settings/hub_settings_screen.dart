@@ -323,11 +323,154 @@ class _HubSettingsScreenState extends State<HubSettingsScreen> {
               },
             ),
           ),
+          const SizedBox(height: 20),
+          _SectionHeader('App Release Versions (app_config/versions)'),
+          const _HubAppReleaseVersionsCard(),
           const SizedBox(height: 24),
           const _HubAppVersionFooter(appLabel: 'SeSe Hub'),
           const SizedBox(height: 16),
         ],
       ),
+    );
+  }
+}
+
+class _HubAppReleaseVersionsCard extends StatelessWidget {
+  const _HubAppReleaseVersionsCard();
+
+  Future<void> _openEditor(BuildContext context, AppVersionConfig cfg) async {
+    final iosVerCtrl = TextEditingController(text: cfg.iosLatestVersion);
+    final iosBuildCtrl = TextEditingController(text: '${cfg.iosLatestBuild}');
+    final andVerCtrl = TextEditingController(text: cfg.androidLatestVersion);
+    final andBuildCtrl =
+        TextEditingController(text: '${cfg.androidLatestBuild}');
+    final maxBehindCtrl =
+        TextEditingController(text: '${cfg.maxBehindReleases}');
+    final iosUrlCtrl = TextEditingController(text: cfg.iosStoreUrl);
+    final andUrlCtrl = TextEditingController(text: cfg.androidStoreUrl);
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Update App Release Versions'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: iosVerCtrl,
+                decoration: const InputDecoration(labelText: 'iOS Latest Version'),
+              ),
+              TextField(
+                controller: iosBuildCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'iOS Latest Build'),
+              ),
+              TextField(
+                controller: andVerCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Android Latest Version'),
+              ),
+              TextField(
+                controller: andBuildCtrl,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Android Latest Build'),
+              ),
+              TextField(
+                controller: maxBehindCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: 'Max Behind Releases (Force Update)'),
+              ),
+              TextField(
+                controller: iosUrlCtrl,
+                decoration: const InputDecoration(labelText: 'iOS Store URL'),
+              ),
+              TextField(
+                controller: andUrlCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Android Store URL'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (saved == true) {
+      final updated = AppVersionConfig(
+        iosLatestVersion: iosVerCtrl.text.trim().isEmpty
+            ? cfg.iosLatestVersion
+            : iosVerCtrl.text.trim(),
+        iosLatestBuild:
+            int.tryParse(iosBuildCtrl.text.trim()) ?? cfg.iosLatestBuild,
+        androidLatestVersion: andVerCtrl.text.trim().isEmpty
+            ? cfg.androidLatestVersion
+            : andVerCtrl.text.trim(),
+        androidLatestBuild:
+            int.tryParse(andBuildCtrl.text.trim()) ?? cfg.androidLatestBuild,
+        maxBehindReleases:
+            int.tryParse(maxBehindCtrl.text.trim()) ?? cfg.maxBehindReleases,
+        iosStoreUrl: iosUrlCtrl.text.trim().isEmpty
+            ? cfg.iosStoreUrl
+            : iosUrlCtrl.text.trim(),
+        androidStoreUrl: andUrlCtrl.text.trim().isEmpty
+            ? cfg.androidStoreUrl
+            : andUrlCtrl.text.trim(),
+      );
+      await AppVersionService.instance.saveVersions(updated);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Updated app_config/versions live.')),
+        );
+      }
+    }
+
+    iosVerCtrl.dispose();
+    iosBuildCtrl.dispose();
+    andVerCtrl.dispose();
+    andBuildCtrl.dispose();
+    maxBehindCtrl.dispose();
+    iosUrlCtrl.dispose();
+    andUrlCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<AppVersionConfig>(
+      stream: AppVersionService.instance.streamVersions(),
+      initialData: const AppVersionConfig(),
+      builder: (context, snap) {
+        final cfg = snap.data ?? const AppVersionConfig();
+        return Card(
+          child: ListTile(
+            leading: Icon(Icons.system_update_rounded, color: AppColors.seseGold),
+            title: Text(
+              'iOS ${cfg.iosLatestVersion} (${cfg.iosLatestBuild}) • Android ${cfg.androidLatestVersion} (${cfg.androidLatestBuild})',
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+            ),
+            subtitle: Text(
+              'Force-update threshold: ${cfg.maxBehindReleases} releases behind',
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: TextButton(
+              onPressed: () => _openEditor(context, cfg),
+              child: const Text('Edit'),
+            ),
+          ),
+        );
+      },
     );
   }
 }

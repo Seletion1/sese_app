@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:sese_core/sese_core.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/services/user_session_state_service.dart';
 import '../../auth/login_page.dart';
@@ -341,51 +343,137 @@ class _AppVersionFooterState extends State<_AppVersionFooter> {
       future: _infoFuture,
       builder: (context, snapshot) {
         final info = snapshot.data;
-        final versionText = info != null
-            ? 'Version ${info.version} (Build ${info.buildNumber})'
-            : 'Version —';
-        final fullLabel = '${widget.appLabel} • $versionText';
-        return Center(
-          child: InkWell(
-            key: const Key('settings_app_version_footer'),
-            borderRadius: BorderRadius.circular(12),
-            onTap: info == null
-                ? null
-                : () async {
-                    await Clipboard.setData(ClipboardData(text: fullLabel));
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Copied: $fullLabel'),
-                        duration: const Duration(seconds: 2),
+        final installedVer = info?.version ?? '—';
+        final installedBuild = int.tryParse(info?.buildNumber ?? '') ?? 0;
+        final platformLabel = kIsWeb
+            ? 'Web'
+            : (defaultTargetPlatform == TargetPlatform.iOS ? 'iOS' : 'Android');
+        final inUseText = info != null
+            ? 'In Use: $platformLabel $installedVer ($installedBuild)'
+            : 'In Use: $platformLabel —';
+
+        return StreamBuilder<AppVersionConfig>(
+          stream: AppVersionService.instance.streamVersions(),
+          initialData: const AppVersionConfig(),
+          builder: (context, verSnap) {
+            final cfg = verSnap.data ?? const AppVersionConfig();
+            final latestLine =
+                'Latest Release: iOS ${cfg.iosLatestVersion} (${cfg.iosLatestBuild}) • Android ${cfg.androidLatestVersion} (${cfg.androidLatestBuild})';
+            final latestForThisPlatform =
+                defaultTargetPlatform == TargetPlatform.iOS
+                    ? cfg.iosLatestBuild
+                    : cfg.androidLatestBuild;
+            final storeUrl = defaultTargetPlatform == TargetPlatform.iOS
+                ? cfg.iosStoreUrl
+                : cfg.androidStoreUrl;
+            final hasUpdate = !kIsWeb &&
+                installedBuild > 0 &&
+                latestForThisPlatform > 0 &&
+                installedBuild < latestForThisPlatform;
+            final copyPayload = '${widget.appLabel} • $inUseText • $latestLine';
+
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InkWell(
+                      key: const Key('settings_app_version_footer'),
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: info == null
+                          ? null
+                          : () async {
+                              await Clipboard.setData(
+                                  ClipboardData(text: copyPayload));
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Copied: $inUseText'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              widget.appLabel,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              inUseText,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant
+                                    .withValues(alpha: 0.9),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              latestLine,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: scheme.onSurfaceVariant
+                                    .withValues(alpha: 0.8),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    );
-                  },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    widget.appLabel,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurfaceVariant,
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    versionText,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
-                    ),
-                  ),
-                ],
+                    if (hasUpdate) ...[
+                      const SizedBox(height: 8),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () async {
+                          final uri = Uri.tryParse(storeUrl);
+                          if (uri != null) {
+                            await launchUrl(uri,
+                                mode: LaunchMode.externalApplication);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: AppColors.seseGold,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.arrow_circle_down_rounded,
+                                  size: 15, color: Colors.black),
+                              SizedBox(width: 6),
+                              Text(
+                                'New Release Available — Tap to Update',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );

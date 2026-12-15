@@ -116,6 +116,7 @@ export 'services/network_timeout_helper.dart';
 export 'widgets/network_status_banner.dart';
 export 'services/security_bootstrap_service.dart';
 export 'services/fake_gps_guard.dart';
+export 'services/app_version_service.dart';
 export 'utils/optimistic_state.dart';
 
 /// A Calculator.

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:sese_core/sese_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../screens/force_update_screen.dart';
@@ -76,13 +77,34 @@ class UpdatePromptService {
     int? currentBuildNumberOverride,
     Future<bool> Function(Uri)? launchUrlOverride,
     bool bypassSessionGuard = false,
-  }) {
+  }) async {
+    int latestBuild = RemoteConfigService.latestBuildNumber;
+    int lag = RemoteConfigService.updatePromptLagThreshold;
+    int forceLag = RemoteConfigService.forceUpdateLagThreshold;
+    String storeUrl = ForceUpdateScreen.defaultUpdateUrl;
+
+    // Also consult shared Firestore `/app_config/versions` (1-to-1 with Swift AppVersionService)
+    final shared = await AppVersionService.instance.fetchVersions();
+    if (shared != null) {
+      if (shared.androidLatestBuild > latestBuild) {
+        latestBuild = shared.androidLatestBuild;
+      }
+      if (shared.maxBehindReleases > 0) {
+        lag = shared.maxBehindReleases;
+        if (forceLag <= 0) forceLag = shared.maxBehindReleases;
+      }
+      if (shared.androidStoreUrl.isNotEmpty) {
+        storeUrl = shared.androidStoreUrl;
+      }
+    }
+
+    if (!context.mounted) return;
     return checkAndPromptUpdate(
       context: context,
-      latestBuildNumber: RemoteConfigService.latestBuildNumber,
-      playStoreUrl: ForceUpdateScreen.defaultUpdateUrl,
-      lagThreshold: RemoteConfigService.updatePromptLagThreshold,
-      forceThreshold: RemoteConfigService.forceUpdateLagThreshold,
+      latestBuildNumber: latestBuild,
+      playStoreUrl: storeUrl,
+      lagThreshold: lag,
+      forceThreshold: forceLag,
       currentBuildNumberOverride: currentBuildNumberOverride,
       launchUrlOverride: launchUrlOverride,
       bypassSessionGuard: bypassSessionGuard,
