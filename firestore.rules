@@ -3069,9 +3069,20 @@ service cloud.firestore {
         isValidPendingPinRequestUpdate();
     }
 
+    function resolveUserPhone(userData) {
+      let p1 = userData.get('phoneNormalized', '');
+      let p2 = userData.get('phoneNumberE164', '');
+      let p3 = userData.get('phoneNumber', '');
+      return (p1 is string && p1.size() >= 8)
+        ? p1
+        : ((p2 is string && p2.size() >= 8)
+          ? p2
+          : ((p3 is string && p3.size() >= 8) ? p3 : ''));
+    }
+
     function getCallerPhoneNormalized() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('phoneNormalized', '')
+        ? resolveUserPhone(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
         : '';
     }
 
@@ -3079,8 +3090,7 @@ service cloud.firestore {
     match /family_links/{linkId} {
       function isFamilyLinkPhoneParticipant(data) {
         let callerPhone = getCallerPhoneNormalized();
-        return callerPhone is string &&
-          callerPhone.size() >= 8 &&
+        return callerPhone.size() >= 8 &&
           (data.parentPhoneNormalized == callerPhone ||
            data.childPhoneNormalized == callerPhone);
       }
@@ -3114,7 +3124,10 @@ service cloud.firestore {
       allow read: if (isAuthenticated() && isNotSuspended() && (
           resource.data.parentUid == request.auth.uid ||
           resource.data.childUid == request.auth.uid ||
-          isFamilyLinkPhoneParticipant(resource.data)
+          (getCallerPhoneNormalized().size() >= 8 && (
+            resource.data.parentPhoneNormalized == getCallerPhoneNormalized() ||
+            resource.data.childPhoneNormalized == getCallerPhoneNormalized()
+          ))
         )) ||
         isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
 
@@ -3210,19 +3223,11 @@ service cloud.firestore {
           isOptionalBoundedSosString(data, 'resolvedByUid', 128);
       }
 
-      function isSosNotifiedPhone(data) {
-        let callerPhone = getCallerPhoneNormalized();
-        return data.notifiedContactPhones is list &&
-          callerPhone is string &&
-          callerPhone.size() >= 8 &&
-          callerPhone in data.notifiedContactPhones;
-      }
-
       allow read: if (isAuthenticated() && isNotSuspended() && (
           resource.data.triggeredByUid == request.auth.uid ||
-          (resource.data.notifiedContactUids is list &&
-           request.auth.uid in resource.data.notifiedContactUids) ||
-          isSosNotifiedPhone(resource.data)
+          request.auth.uid in resource.data.notifiedContactUids ||
+          (getCallerPhoneNormalized().size() >= 8 &&
+           getCallerPhoneNormalized() in resource.data.notifiedContactPhones)
         )) ||
         isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
 
