@@ -3070,6 +3070,58 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     );
   }
 
+  /// Quick "Use current location" action row mirroring Native Swift's CustomerDispatchView.
+  Widget _buildUseCurrentLocationRow(ThemeData theme) {
+    return InkWell(
+      key: const Key('use_current_location_action_row'),
+      onTap: () {
+        final targetPickup = _pickupFocusNode.hasFocus ||
+            (!_dropoffFocusNode.hasFocus && !_isReceivePackageMode);
+        if (targetPickup) {
+          unawaited(_initPickupLocation(forceRefresh: true));
+        } else {
+          unawaited(_initDropoffLocation(forceRefresh: true));
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: const Color(0xFF2563EB).withValues(alpha: 0.14),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.my_location,
+                size: 17,
+                color: Color(0xFF2563EB),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                'Use current location',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+            Icon(
+              Icons.chevron_right,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// Clean "Pick on map" list item directly on the white sheet (no background card box,
   /// no yellow background fill, and no sub-explanation text). Follows seamlessly with recent places.
   Widget _buildPickOnMapRow(ThemeData theme) {
@@ -3162,7 +3214,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                 ),
               ),
               const SizedBox(height: 2),
-              // ── Clean "Pick on map" List Item ──
+              // ── Clean "Use current location" & "Pick on map" List Items ──
+              _buildUseCurrentLocationRow(theme),
+              const Divider(height: 1, thickness: 0.6),
               _buildPickOnMapRow(theme),
               const Divider(height: 1, thickness: 0.8),
               // ── Recent Places / Autocomplete Search Results ──
