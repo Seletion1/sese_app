@@ -35,8 +35,73 @@ class AdminApplicationService {
     }
   }
 
+  static const int defaultMinReferralsForAdmin = 10;
+
   CollectionReference<Map<String, dynamic>>? get _collection =>
       _db?.collection('admin_applications');
+
+  /// Fetches the Hub-configured minimum referral threshold from
+  /// `system_config/referral_settings.minReferralsForAdmin` (default 10)
+  /// and counts the user's unique referrals across customer & driver subcollections
+  /// and `referredBy` records.
+  Future<({int currentReferrals, int minRequired, bool isEligible})>
+      checkReferralEligibility(String uid) async {
+    final db = _db;
+    int minRequired = defaultMinReferralsForAdmin;
+    if (db == null || uid.isEmpty) {
+      return (
+        currentReferrals: 0,
+        minRequired: minRequired,
+        isEligible: minRequired <= 0,
+      );
+    }
+
+    try {
+      final cfgSnap = await db
+          .collection('system_config')
+          .doc('referral_settings')
+          .get();
+      final cfg = cfgSnap.data();
+      if (cfg != null) {
+        final raw = cfg['minReferralsForAdmin'];
+        if (raw is num && raw >= 0) {
+          minRequired = raw.toInt();
+        }
+      }
+    } catch (e) {
+      debugPrint('AdminApplicationService.checkReferralEligibility config: $e');
+    }
+
+    final seenReferees = <String>{};
+    Future<void> collectIds(Future<QuerySnapshot<Map<String, dynamic>>> q) async {
+      try {
+        final snap = await q;
+        for (final doc in snap.docs) {
+          if (doc.id.isNotEmpty && doc.id != uid) {
+            seenReferees.add(doc.id);
+          }
+        }
+      } catch (_) {}
+    }
+
+    await Future.wait([
+      collectIds(db.collection('users').doc(uid).collection('referrals').get()),
+      collectIds(db.collection('drivers').doc(uid).collection('referrals').get()),
+      collectIds(
+        db.collection('users').where('referredBy', isEqualTo: uid).get(),
+      ),
+      collectIds(
+        db.collection('drivers').where('referredBy', isEqualTo: uid).get(),
+      ),
+    ]);
+
+    final count = seenReferees.length;
+    return (
+      currentReferrals: count,
+      minRequired: minRequired,
+      isEligible: count >= minRequired,
+    );
+  }
 
   /// Streams the application status for a given user [uid].
   Stream<AdminApplication?> applicationStream(String uid) {
@@ -107,6 +172,15 @@ class AdminApplicationService {
     required dynamic selfieFile,
     Map<String, dynamic> deviceMetadata = const {},
   }) async {
+    final eligibility = await checkReferralEligibility(uid);
+    if (!eligibility.isEligible) {
+      final remaining = eligibility.minRequired - eligibility.currentReferrals;
+      throw StateError(
+        'You need at least ${eligibility.minRequired} referrals to apply as an Admin. '
+        'You currently have ${eligibility.currentReferrals} ($remaining more needed).',
+      );
+    }
+
     final fullName = [firstName, middleName, lastName]
         .where((s) => s.trim().isNotEmpty)
         .join(' ')

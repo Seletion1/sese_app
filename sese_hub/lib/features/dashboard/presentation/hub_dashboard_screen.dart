@@ -554,7 +554,14 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
               ],
             ),
             const VerticalDivider(thickness: 1, width: 1),
-            Expanded(child: stackBody),
+            Expanded(
+              child: Column(
+                children: [
+                  _HubActiveSosBanner(adminUid: widget.user?.uid ?? 'hub_admin'),
+                  Expanded(child: stackBody),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -591,7 +598,12 @@ class _HubDashboardScreenState extends State<HubDashboardScreen>
         onOpenProfile: _openProfile,
         onOpenSettings: _openSettings,
       ),
-      body: stackBody,
+      body: Column(
+        children: [
+          _HubActiveSosBanner(adminUid: widget.user?.uid ?? 'hub_admin'),
+          Expanded(child: stackBody),
+        ],
+      ),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
@@ -1559,6 +1571,102 @@ class _ProfilePage extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// High-priority red Active SOS Monitor Banner for SeseHub Admins.
+/// Streams `sos_alerts` where `status == 'active'` and lets admins inspect
+/// live coordinates, trip/driver metadata, and mark alerts resolved.
+class _HubActiveSosBanner extends StatelessWidget {
+  final String adminUid;
+
+  const _HubActiveSosBanner({required this.adminUid});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<SosAlert>>(
+      stream: SosService.instance.streamAllActiveSosAlerts(),
+      builder: (context, snap) {
+        final alerts = snap.data ?? const <SosAlert>[];
+        if (alerts.isEmpty) return const SizedBox.shrink();
+
+        return Material(
+          color: Colors.red.shade900,
+          child: SafeArea(
+            bottom: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: alerts.take(3).map((alert) {
+                final loc = alert.currentLocation;
+                final coords = loc != null
+                    ? '${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)}'
+                    : 'Locating...';
+                return Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: Colors.white24),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded,
+                          color: Colors.amber, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ACTIVE SOS: ${alert.triggeredByName} (${alert.isMinor ? "MINOR • " : ""}${alert.triggeredByRole.toUpperCase()})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                            Text(
+                              'Phone: ${alert.triggeredByPhone} • Pin: $coords'
+                              '${alert.activeTripId != null ? " • Trip #${alert.activeTripId}" : ""}'
+                              '${alert.activeTripVehiclePlate != null ? " (${alert.activeTripVehiclePlate})" : ""}',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.red.shade900,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                        ),
+                        onPressed: () async {
+                          await SosService.instance.resolveSos(
+                            alertId: alert.alertId,
+                            resolvedByUid: adminUid,
+                          );
+                        },
+                        child: const Text(
+                          'Mark Resolved',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        );
+      },
     );
   }
 }

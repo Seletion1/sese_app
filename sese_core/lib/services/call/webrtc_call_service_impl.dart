@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -589,7 +590,32 @@ class WebRtcCallServiceImpl implements ICallService {
     Map<String, dynamic>? metadata,
   }) async {
     if (_currentUserId == null) {
+      try {
+        final fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser != null && fbUser.uid.isNotEmpty) {
+          await initialize(
+            currentUserId: fbUser.uid,
+            displayName: fbUser.displayName,
+            avatarUrl: fbUser.photoURL,
+          );
+        }
+      } catch (_) {}
+    }
+    if (_currentUserId == null) {
       throw StateError('WebRtcCallServiceImpl: Call service not initialized with current user.');
+    }
+
+    if (_currentUserId == null) {
+      try {
+        final fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser != null && fbUser.uid.isNotEmpty) {
+          await initialize(
+            currentUserId: fbUser.uid,
+            displayName: fbUser.displayName,
+            avatarUrl: fbUser.photoURL,
+          );
+        }
+      } catch (_) {}
     }
 
     // Ensure no leftover media/signaling resources from a prior call remain.
@@ -617,11 +643,19 @@ class WebRtcCallServiceImpl implements ICallService {
     _setCallState(CallState.outgoing);
 
     try {
-      // 1. Capture local audio track with optimized audio constraints
-      _localStream = await navigator.mediaDevices.getUserMedia({
-        'audio': defaultAudioConstraints,
-        'video': false,
-      });
+      // 1. Capture local audio track with optimized audio constraints (fallback to basic audio: true on strict OEMs)
+      try {
+        _localStream = await navigator.mediaDevices.getUserMedia({
+          'audio': defaultAudioConstraints,
+          'video': false,
+        });
+      } catch (audioConstraintErr) {
+        debugPrint('WebRtcCallServiceImpl: fallback to basic audio constraints ($audioConstraintErr)');
+        _localStream = await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': false,
+        });
+      }
       for (final track in _localStream!.getAudioTracks()) {
         track.enabled = !_isMuted;
       }
@@ -669,10 +703,10 @@ class WebRtcCallServiceImpl implements ICallService {
         }
       };
 
-      // 6. Generate SDP Offer
+      // 6. Generate SDP Offer (boolean constraints required on Android flutter_webrtc)
       final offer = await _peerConnection!.createOffer({
-        'offerToReceiveAudio': 1,
-        'offerToReceiveVideo': 0,
+        'offerToReceiveAudio': true,
+        'offerToReceiveVideo': false,
       });
       await _peerConnection!.setLocalDescription(offer);
 
@@ -803,6 +837,19 @@ class WebRtcCallServiceImpl implements ICallService {
       return;
     }
 
+    if (_currentUserId == null) {
+      try {
+        final fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser != null && fbUser.uid.isNotEmpty) {
+          await initialize(
+            currentUserId: fbUser.uid,
+            displayName: fbUser.displayName,
+            avatarUrl: fbUser.photoURL,
+          );
+        }
+      } catch (_) {}
+    }
+
     // Ensure no leftover media/signaling resources from a prior call remain.
     await abortForFallback();
 
@@ -876,11 +923,19 @@ class WebRtcCallServiceImpl implements ICallService {
               : <String, dynamic>{},
       );
 
-      // 1. Capture local audio track with optimized audio constraints
-      _localStream = await navigator.mediaDevices.getUserMedia({
-        'audio': defaultAudioConstraints,
-        'video': false,
-      });
+      // 1. Capture local audio track with optimized audio constraints (fallback to basic audio: true on strict OEMs)
+      try {
+        _localStream = await navigator.mediaDevices.getUserMedia({
+          'audio': defaultAudioConstraints,
+          'video': false,
+        });
+      } catch (audioConstraintErr) {
+        debugPrint('WebRtcCallServiceImpl: fallback to basic audio constraints ($audioConstraintErr)');
+        _localStream = await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': false,
+        });
+      }
       for (final track in _localStream!.getAudioTracks()) {
         track.enabled = !_isMuted;
       }
@@ -922,10 +977,10 @@ class WebRtcCallServiceImpl implements ICallService {
       );
       await _peerConnection!.setRemoteDescription(rtcOffer);
 
-      // 7. Create and set local answer
+      // 7. Create and set local answer (boolean constraints required on Android flutter_webrtc)
       final answer = await _peerConnection!.createAnswer({
-        'offerToReceiveAudio': 1,
-        'offerToReceiveVideo': 0,
+        'offerToReceiveAudio': true,
+        'offerToReceiveVideo': false,
       });
       await _peerConnection!.setLocalDescription(answer);
 

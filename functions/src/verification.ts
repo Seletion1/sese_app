@@ -22,21 +22,20 @@ function _isDocVerified(data: Record<string, unknown> | undefined): boolean {
 /**
  * Trigger: onUserCreated
  *
- * Runs upon user registration document creation in users/{userId}.
- * Unverified signups do NOT receive a sequential Member ID (`SC...`).
- * The Member ID is assigned strictly when the account transitions to `verified`.
+ * Runs upon customer profile creation in users/{userId}.
+ * Immediately assigns the customer's chronological Sequential ID (`SC0001`, ...)
+ * stamped with the exact date/time this customer profile was created.
  */
 export const onUserCreated = onDocumentCreated(
   "users/{userId}",
   async (event) => {
     const userId = event.params.userId;
     const data = event.data?.data();
-    if (_isDocVerified(data)) {
-      try {
-        await _assignSequentialId(userId, "customer");
-      } catch (err) {
-        console.warn(`onUserCreated sequential ID assignment failed for ${userId}:`, err);
-      }
+    if (!data) return;
+    try {
+      await _assignSequentialId(userId, "customer");
+    } catch (err) {
+      console.warn(`onUserCreated sequential ID assignment failed for ${userId}:`, err);
     }
   }
 );
@@ -44,21 +43,20 @@ export const onUserCreated = onDocumentCreated(
 /**
  * Trigger: onDriverCreated
  *
- * Runs upon driver registration document creation in drivers/{driverId}.
- * Unverified signups do NOT receive a sequential Member ID (`SD...`).
- * The Member ID is assigned strictly when the account transitions to `verified`.
+ * Runs upon driver profile creation in drivers/{driverId}.
+ * Immediately assigns the driver's chronological Sequential ID (`SD0001`, ...)
+ * stamped with the exact date/time this driver profile was created.
  */
 export const onDriverCreated = onDocumentCreated(
   "drivers/{driverId}",
   async (event) => {
     const driverId = event.params.driverId;
     const data = event.data?.data();
-    if (_isDocVerified(data)) {
-      try {
-        await _assignSequentialId(driverId, "driver");
-      } catch (err) {
-        console.warn(`onDriverCreated sequential ID assignment failed for ${driverId}:`, err);
-      }
+    if (!data) return;
+    try {
+      await _assignSequentialId(driverId, "driver");
+    } catch (err) {
+      console.warn(`onDriverCreated sequential ID assignment failed for ${driverId}:`, err);
     }
   }
 );

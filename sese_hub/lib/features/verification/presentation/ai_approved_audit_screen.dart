@@ -866,6 +866,52 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
                         ),
                       ),
                     ],
+                  )
+                else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.check_circle_outline, size: 18),
+                          label: const Text('Review & Approve'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF059669),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: () => _approveFlaggedAccount(
+                            sheetCtx,
+                            collection: collection,
+                            uid: uid,
+                            displayName: displayName,
+                            data: data,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.cancel_outlined, size: 18),
+                          label: const Text('Accept Rejection'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red.shade700,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: () => _acceptRejectionForAccount(
+                            sheetCtx,
+                            collection: collection,
+                            uid: uid,
+                            displayName: displayName,
+                            aiReason: (data['aiEscalationReason'] ??
+                                    data['aiReviewSummary'] ??
+                                    'Submitted documents did not match account details.')
+                                .toString()
+                                .trim(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
               ],
             );
@@ -1003,6 +1049,50 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
                       docRef: docRef,
                       displayName: vehicleTitle,
                     ),
+                  )
+                else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.check_circle_outline, size: 18),
+                          label: const Text('Review & Approve'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF059669),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: () => _approveFlaggedVehicle(
+                            sheetCtx,
+                            docRef: docRef,
+                            driverId: driverId,
+                            vehicleTitle: vehicleTitle,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.cancel_outlined, size: 18),
+                          label: const Text('Accept Rejection'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red.shade700,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: () => _acceptRejectionForVehicle(
+                            sheetCtx,
+                            docRef: docRef,
+                            vehicleTitle: vehicleTitle,
+                            aiReason: (data['aiEscalationReason'] ??
+                                    data['aiReviewSummary'] ??
+                                    'Vehicle documents or photos did not pass verification.')
+                                .toString()
+                                .trim(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
               ],
             );
@@ -1010,6 +1100,253 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
         );
       },
     );
+  }
+
+  Future<void> _approveFlaggedAccount(
+    BuildContext sheetCtx, {
+    required String collection,
+    required String uid,
+    required String displayName,
+    required Map<String, dynamic> data,
+  }) async {
+    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? 'admin';
+    final now = FieldValue.serverTimestamp();
+    try {
+      if (collection == 'drivers') {
+        await _db.collection('drivers').doc(uid).set({
+          'verificationStatus': 'approved',
+          'profileStatus': 'approved',
+          'isVerified': true,
+          'isProfileVerified': true,
+          'approved': true,
+          'isActive': true,
+          'isPendingReview': false,
+          'rejectionReason': '',
+          'verifiedBy': adminUid,
+          'reviewedBy': adminUid,
+          'reviewedAt': now,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      } else {
+        await _db.collection('users').doc(uid).set({
+          'customerVerificationStatus': 'verified',
+          'verificationStatus': 'approved',
+          'isVerifiedCustomer': true,
+          'isProfileVerified': true,
+          'isVerified': true,
+          'isPendingReview': false,
+          'kycRejectionReason': '',
+          'rejectionReason': '',
+          'verifiedBy': adminUid,
+          'reviewedBy': adminUid,
+          'reviewedAt': now,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      }
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Approved $displayName after manual review.'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to approve $displayName: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _acceptRejectionForAccount(
+    BuildContext sheetCtx, {
+    required String collection,
+    required String uid,
+    required String displayName,
+    required String aiReason,
+  }) async {
+    final reason = await _confirmRejectionReasonDialog(
+      sheetCtx,
+      title: 'Accept AI Rejection for $displayName?',
+      initialReason: aiReason,
+    );
+    if (reason == null) return;
+    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? 'admin';
+    final now = FieldValue.serverTimestamp();
+    try {
+      if (collection == 'drivers') {
+        await _db.collection('drivers').doc(uid).set({
+          'verificationStatus': 'rejected',
+          'profileStatus': 'rejected',
+          'isVerified': false,
+          'isProfileVerified': false,
+          'approved': false,
+          'isPendingReview': false,
+          'rejectionReason': reason,
+          'reviewedBy': adminUid,
+          'reviewedAt': now,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      } else {
+        await _db.collection('users').doc(uid).set({
+          'customerVerificationStatus': 'rejected',
+          'verificationStatus': 'rejected',
+          'isVerifiedCustomer': false,
+          'isProfileVerified': false,
+          'isVerified': false,
+          'isPendingReview': false,
+          'kycRejectionReason': reason,
+          'rejectionReason': reason,
+          'reviewedBy': adminUid,
+          'reviewedAt': now,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      }
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejected $displayName with reason saved.'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to reject $displayName: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _approveFlaggedVehicle(
+    BuildContext sheetCtx, {
+    required DocumentReference<Map<String, dynamic>> docRef,
+    required String driverId,
+    required String vehicleTitle,
+  }) async {
+    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? 'admin';
+    final now = FieldValue.serverTimestamp();
+    try {
+      await docRef.set({
+        'verificationStatus': 'APPROVED',
+        'isVerified': true,
+        'rejectionReason': '',
+        'verifiedBy': adminUid,
+        'reviewedBy': adminUid,
+        'reviewedAt': now,
+        'updatedAt': now,
+      }, SetOptions(merge: true));
+      if (driverId.isNotEmpty) {
+        await _db.collection('drivers').doc(driverId).set({
+          'isVehicleVerified': true,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      }
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Approved vehicle $vehicleTitle after manual review.'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to approve vehicle: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _acceptRejectionForVehicle(
+    BuildContext sheetCtx, {
+    required DocumentReference<Map<String, dynamic>> docRef,
+    required String vehicleTitle,
+    required String aiReason,
+  }) async {
+    final reason = await _confirmRejectionReasonDialog(
+      sheetCtx,
+      title: 'Accept AI Rejection for $vehicleTitle?',
+      initialReason: aiReason,
+    );
+    if (reason == null) return;
+    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? 'admin';
+    final now = FieldValue.serverTimestamp();
+    try {
+      await docRef.set({
+        'verificationStatus': 'REJECTED',
+        'isVerified': false,
+        'rejectionReason': reason,
+        'reviewedBy': adminUid,
+        'reviewedAt': now,
+        'updatedAt': now,
+      }, SetOptions(merge: true));
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejected vehicle $vehicleTitle with reason saved.'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to reject vehicle: $e')),
+        );
+      }
+    }
+  }
+
+  Future<String?> _confirmRejectionReasonDialog(
+    BuildContext ctx, {
+    required String title,
+    required String initialReason,
+  }) async {
+    final ctrl = TextEditingController(text: initialReason);
+    final res = await showDialog<String>(
+      context: ctx,
+      builder: (dCtx) => AlertDialog(
+        title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Rejection reason sent to user',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () {
+              final text = ctrl.text.trim();
+              Navigator.of(dCtx).pop(
+                text.isEmpty ? 'Verification documents could not be approved.' : text,
+              );
+            },
+            child: const Text('Confirm Rejection'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return res;
   }
 
   Widget _detailRow(String label, String value) {

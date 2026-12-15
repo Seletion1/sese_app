@@ -14,6 +14,7 @@ import '../trips/presentation/customer_trips_screen.dart';
 import '../trips/services/trip_service.dart';
 import '../customer/presentation/customer_home_map_screen.dart';
 import '../permissions/permission_onboarding_gate.dart';
+import '../sos/sos_shield_button.dart';
 import '../settings/role_controller.dart';
 import '../trips/models/trip_models.dart';
 import '../trips/presentation/live_trip_screen.dart';
@@ -236,6 +237,7 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
       child: Scaffold(
         body: Column(
           children: [
+            ActiveSosTopBanner(user: widget.user),
             _VerificationBanner(
               userId: widget.user.uid,
               dismissed: _verificationBannerDismissed,
@@ -274,24 +276,37 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
               },
             ),
             Expanded(
-              child: IndexedStack(
-                index: _selectedNavIndex,
+              child: Stack(
                 children: [
-                  CustomerTripsScreen(
-                    customerId: widget.user.uid,
-                    tripRepository: widget.tripRepository,
-                    onBack: () => _handlePopInvoked(false),
+                  IndexedStack(
+                    index: _selectedNavIndex,
+                    children: [
+                      CustomerTripsScreen(
+                        customerId: widget.user.uid,
+                        tripRepository: widget.tripRepository,
+                        onBack: () => _handlePopInvoked(false),
+                      ),
+                      CustomerHomeMapScreen(
+                        user: widget.user,
+                        tripRepository: widget.tripRepository,
+                      ),
+                      CustomerProfileScreen(
+                        user: widget.user,
+                        auth: widget.auth,
+                        onSelectTab: _onTabTapped,
+                        onBack: () => _handlePopInvoked(false),
+                      ),
+                    ],
                   ),
-                  CustomerHomeMapScreen(
-                    user: widget.user,
-                    tripRepository: widget.tripRepository,
-                  ),
-                  CustomerProfileScreen(
-                    user: widget.user,
-                    auth: widget.auth,
-                    onSelectTab: _onTabTapped,
-                    onBack: () => _handlePopInvoked(false),
-                  ),
+                  if (_selectedNavIndex == _homeIndex)
+                    Positioned(
+                      top: MediaQuery.paddingOf(context).top + 64,
+                      right: 14,
+                      child: SosShieldButton(
+                        user: widget.user,
+                        role: 'customer',
+                      ),
+                    ),
                 ],
               ),
             ),

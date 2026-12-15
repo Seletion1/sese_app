@@ -306,6 +306,110 @@ export const onHubAgentApplicationAlert = onDocumentCreated(
 );
 
 /**
+ * Server-side 0%-trust gate + Hub alert for `admin_applications/{uid}` ("Work With Us").
+ *
+ * Enforces the Hub-configurable `system_config/referral_settings.minReferralsForAdmin`
+ * threshold (default 10). If a tampered client submits with fewer than the required
+ * unique referrals, the server immediately marks the application rejected; otherwise
+ * it stamps `verifiedReferralCount` and alerts SeseHub reviewers.
+ */
+export const onAdminApplicationSubmitted = onDocumentWritten(
+  "admin_applications/{uid}",
+  async (event) => {
+    const afterSnap = event.data?.after;
+    if (!afterSnap?.exists) return;
+
+    const after = afterSnap.data() as Record<string, unknown> | undefined;
+    if (!after) return;
+
+    const before = event.data?.before?.exists
+      ? (event.data.before.data() as Record<string, unknown>)
+      : undefined;
+
+    const afterStatus = normStatus(after.status || "pending");
+    const beforeStatus = before ? normStatus(before.status) : "";
+
+    // Only run on initial creation or resubmission into `pending`.
+    if (afterStatus !== "pending") return;
+    if (before && beforeStatus === "pending" && typeof after.verifiedReferralCount === "number") {
+      return;
+    }
+
+    const uid = event.params.uid;
+    const firestore = admin.firestore();
+
+    let minRequired = 10;
+    try {
+      const cfgSnap = await firestore
+        .collection("system_config")
+        .doc("referral_settings")
+        .get();
+      const raw = cfgSnap.data()?.minReferralsForAdmin;
+      if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+        minRequired = Math.floor(raw);
+      }
+    } catch (err) {
+      console.warn("[onAdminApplicationSubmitted] referral_settings read failed:", err);
+    }
+
+    const seenReferees = new Set<string>();
+    const collect = (snap: admin.firestore.QuerySnapshot) => {
+      for (const doc of snap.docs) {
+        if (doc.id && doc.id !== uid) {
+          seenReferees.add(doc.id);
+        }
+      }
+    };
+
+    const [uSub, dSub, uQuery, dQuery] = await Promise.all([
+      firestore.collection("users").doc(uid).collection("referrals").get().catch(() => null),
+      firestore.collection("drivers").doc(uid).collection("referrals").get().catch(() => null),
+      firestore.collection("users").where("referredBy", "==", uid).get().catch(() => null),
+      firestore.collection("drivers").where("referredBy", "==", uid).get().catch(() => null),
+    ]);
+    if (uSub) collect(uSub);
+    if (dSub) collect(dSub);
+    if (uQuery) collect(uQuery);
+    if (dQuery) collect(dQuery);
+
+    const referralCount = seenReferees.size;
+
+    if (referralCount < minRequired) {
+      await afterSnap.ref.set(
+        {
+          status: "rejected",
+          rejectionReason: `Minimum referral requirement not met (${referralCount}/${minRequired} referrals).`,
+          verifiedReferralCount: referralCount,
+          minReferralsRequiredAtSubmission: minRequired,
+          autoRejectedByServer: true,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      return;
+    }
+
+    await afterSnap.ref.set(
+      {
+        verifiedReferralCount: referralCount,
+        minReferralsRequiredAtSubmission: minRequired,
+        autoRejectedByServer: false,
+      },
+      { merge: true }
+    );
+
+    const name = displayNameOf(after, "An applicant");
+    await sendHubReviewAlert({
+      title: "New Agent Application",
+      body: `${name} (${referralCount} referrals) applied to join SeSe as an agent.`,
+      type: "agent_application",
+      targetTab: "onboarding",
+      docId: uid,
+    });
+  }
+);
+
+/**
  * Notifies SeseHub when a trip receives a 1-2 star low rating requiring review.
  */
 export const onHubLowRatingAlert = onDocumentCreated(
@@ -343,5 +447,245 @@ export const onHubWithdrawalRequestAlert = onDocumentCreated(
       targetTab: "config",
       docId: event.params.requestId,
     });
+  }
+);
+
+/**
+ * Two-way Family Profile push + in-app notification trigger on `family_links/{linkId}`.
+ *
+ * Sends targeted notifications to `users/{targetUid}/notifications` and FCM topic
+ * `user_{targetUid}` when a child lists a parent, when a parent requests a child,
+ * or when either side confirms the link.
+ */
+export const onFamilyLinkWritten = onDocumentWritten(
+  "family_links/{linkId}",
+  async (event) => {
+    const afterSnap = event.data?.after;
+    if (!afterSnap?.exists) return;
+    const after = afterSnap.data() as Record<string, unknown> | undefined;
+    if (!after) return;
+
+    const before = event.data?.before?.exists
+      ? (event.data.before.data() as Record<string, unknown>)
+      : undefined;
+
+    const afterStatus = normStatus(after.status);
+    const beforeStatus = before ? normStatus(before.status) : "";
+    if (before && afterStatus === beforeStatus) return;
+
+    const linkId = event.params.linkId;
+    const parentUid = String(after.parentUid ?? "").trim();
+    const childUid = String(after.childUid ?? "").trim();
+    const parentName = String(after.parentName ?? "Your Parent/Guardian").trim() || "Your Parent/Guardian";
+    const childName = String(after.childName ?? "Your Child").trim() || "Your Child";
+    const initiatedBy = normStatus(after.initiatedBy);
+
+    let targetUid = "";
+    let title = "";
+    let body = "";
+
+    if (afterStatus === "pending_parent_approval" && parentUid) {
+      targetUid = parentUid;
+      title = "Family Profile Confirmation Needed";
+      body = `${childName} listed you as their Parent/Emergency Contact on SeSe Ride. Tap to confirm in Family Profile.`;
+    } else if (afterStatus === "pending_child_approval" && childUid) {
+      targetUid = childUid;
+      title = "Family Profile Link Request";
+      body = `${parentName} wants to link with you in Family Profile. Tap to review and confirm.`;
+    } else if (afterStatus === "linked") {
+      if (initiatedBy === "parent" && parentUid) {
+        targetUid = parentUid;
+        title = "Family Link Confirmed";
+        body = `${childName} confirmed your Family Profile link.`;
+      } else if (childUid) {
+        targetUid = childUid;
+        title = "Family Link Confirmed";
+        body = `${parentName} confirmed your Family Profile link.`;
+      }
+    }
+
+    if (!targetUid || !title) return;
+
+    const firestore = admin.firestore();
+    try {
+      await firestore
+        .collection("users")
+        .doc(targetUid)
+        .collection("notifications")
+        .add({
+          title,
+          body,
+          type: "family_link",
+          linkId,
+          read: false,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+    } catch (err) {
+      console.warn("[onFamilyLinkWritten] in-app notification write failed:", err);
+    }
+
+    try {
+      await admin.messaging().send({
+        topic: `user_${targetUid}`,
+        notification: { title, body },
+        data: {
+          type: "family_link",
+          linkId,
+          status: afterStatus,
+          click_action: "FLUTTER_NOTIFICATION_CLICK",
+        },
+        android: {
+          priority: "high",
+          notification: { sound: "default" },
+        },
+        apns: {
+          payload: { aps: { sound: "default" } },
+        },
+      });
+    } catch (err) {
+      console.warn("[onFamilyLinkWritten] FCM send failed:", err);
+    }
+  }
+);
+
+/**
+ * Real-time SOS Emergency Alert dispatcher on `sos_alerts/{alertId}`.
+ *
+ * - On creation (`status == "active"`): pushes high-priority FCM + in-app alerts
+ *   to every notified contact UID (and linked parents) AND escalates to SeseHub.
+ * - On resolution (`active` -> `resolved`): notifies contacts/parents that the
+ *   user is marked safe.
+ */
+export const onSosAlertWritten = onDocumentWritten(
+  "sos_alerts/{alertId}",
+  async (event) => {
+    const afterSnap = event.data?.after;
+    if (!afterSnap?.exists) return;
+    const after = afterSnap.data() as Record<string, unknown> | undefined;
+    if (!after) return;
+
+    const before = event.data?.before?.exists
+      ? (event.data.before.data() as Record<string, unknown>)
+      : undefined;
+
+    const afterStatus = normStatus(after.status);
+    const beforeStatus = before ? normStatus(before.status) : "";
+    if (before && afterStatus === beforeStatus) return;
+
+    const alertId = event.params.alertId;
+    const triggeredByUid = String(after.triggeredByUid ?? "").trim();
+    const triggeredByName = String(after.triggeredByName ?? "SeSe User").trim() || "SeSe User";
+    const triggeredByRole = String(after.triggeredByRole ?? "customer").trim();
+    const isMinor = after.isMinor === true;
+    const trackingUrl = `https://seseride.com/sos/${alertId}`;
+
+    const rawUids = Array.isArray(after.notifiedContactUids) ? after.notifiedContactUids : [];
+    const recipientUids = new Set<string>(
+      rawUids.map((u) => String(u ?? "").trim()).filter((u) => u.length > 0 && u !== triggeredByUid)
+    );
+
+    const firestore = admin.firestore();
+
+    // Ensure linked parents in family_links are always included for minors
+    if (isMinor && triggeredByUid) {
+      try {
+        const famSnap = await firestore
+          .collection("family_links")
+          .where("childUid", "==", triggeredByUid)
+          .where("status", "==", "linked")
+          .get();
+        for (const doc of famSnap.docs) {
+          const pUid = String(doc.data().parentUid ?? "").trim();
+          if (pUid && pUid !== triggeredByUid) recipientUids.add(pUid);
+        }
+      } catch (err) {
+        console.warn("[onSosAlertWritten] family_links lookup failed:", err);
+      }
+    }
+
+    if (afterStatus === "active") {
+      const title = "EMERGENCY SOS";
+      const body = `EMERGENCY SOS: ${triggeredByName} needs help! Tap to view live location.`;
+
+      await Promise.all(
+        Array.from(recipientUids).map(async (targetUid) => {
+          try {
+            await firestore
+              .collection("users")
+              .doc(targetUid)
+              .collection("notifications")
+              .add({
+                title,
+                body,
+                type: "sos_alert",
+                alertId,
+                trackingUrl,
+                read: false,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+              });
+          } catch (err) {
+            console.warn(`[onSosAlertWritten] in-app notif (${targetUid}) failed:`, err);
+          }
+          try {
+            await admin.messaging().send({
+              topic: `user_${targetUid}`,
+              notification: { title, body },
+              data: {
+                type: "sos_alert",
+                alertId,
+                trackingUrl,
+                click_action: "FLUTTER_NOTIFICATION_CLICK",
+              },
+              android: {
+                priority: "high",
+                notification: { sound: "default" },
+              },
+              apns: {
+                payload: { aps: { sound: "default", "interruption-level": "time-sensitive" } },
+              },
+            });
+          } catch (err) {
+            console.warn(`[onSosAlertWritten] FCM (${targetUid}) failed:`, err);
+          }
+        })
+      );
+
+      await sendHubReviewAlert({
+        title: "EMERGENCY SOS ALERT",
+        body: `${triggeredByName} (${isMinor ? "MINOR • " : ""}${triggeredByRole}) triggered an active SOS alert.`,
+        type: "sos_alert",
+        targetTab: "trips",
+        docId: alertId,
+      });
+    } else if (afterStatus === "resolved" && beforeStatus === "active") {
+      const title = "SOS Alert Resolved";
+      const body = `${triggeredByName} ended the SOS alert and is marked safe.`;
+      await Promise.all(
+        Array.from(recipientUids).map(async (targetUid) => {
+          try {
+            await firestore
+              .collection("users")
+              .doc(targetUid)
+              .collection("notifications")
+              .add({
+                title,
+                body,
+                type: "sos_resolved",
+                alertId,
+                read: false,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+              });
+          } catch (_) {}
+          try {
+            await admin.messaging().send({
+              topic: `user_${targetUid}`,
+              notification: { title, body },
+              data: { type: "sos_resolved", alertId },
+              android: { priority: "high" },
+            });
+          } catch (_) {}
+        })
+      );
+    }
   }
 );

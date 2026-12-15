@@ -27,6 +27,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
   final _minAmountCtrl = TextEditingController(text: '5000');
   final _maxAmountCtrl = TextEditingController(text: '500000');
   final _cooldownHoursCtrl = TextEditingController(text: '0');
+  final _minReferralsForAdminCtrl = TextEditingController(text: '10');
   final _noticeCtrl = TextEditingController(
     text:
         'Payouts are processed after verification and may take up to 72 working hours to reflect in your bank account.',
@@ -51,6 +52,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
     _minAmountCtrl.dispose();
     _maxAmountCtrl.dispose();
     _cooldownHoursCtrl.dispose();
+    _minReferralsForAdminCtrl.dispose();
     _noticeCtrl.dispose();
     _secretKeyLock.dispose();
     super.dispose();
@@ -78,6 +80,10 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
           if (cd is num && cd >= 0) {
             _cooldownHoursCtrl.text = cd.toStringAsFixed(0);
           }
+          final minRefAdmin = d['minReferralsForAdmin'];
+          if (minRefAdmin is num && minRefAdmin >= 0) {
+            _minReferralsForAdminCtrl.text = minRefAdmin.toInt().toString();
+          }
           final notice = (d['processingTimeNotice'] ?? '').toString().trim();
           if (notice.isNotEmpty) _noticeCtrl.text = notice;
         });
@@ -104,6 +110,8 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
     final minAmt = double.tryParse(_minAmountCtrl.text.trim()) ?? 5000;
     final maxAmt = double.tryParse(_maxAmountCtrl.text.trim()) ?? 500000;
     final cooldown = int.tryParse(_cooldownHoursCtrl.text.trim()) ?? 0;
+    final minRefAdmin =
+        int.tryParse(_minReferralsForAdminCtrl.text.trim()) ?? 10;
 
     if (minAmt <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -126,6 +134,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
         'minReferralCashOutNaira': minAmt,
         'maxWithdrawalAmount': maxAmt,
         'withdrawalCooldownHours': cooldown < 0 ? 0 : cooldown,
+        'minReferralsForAdmin': minRefAdmin < 0 ? 0 : minRefAdmin,
         'processingTimeNotice': _noticeCtrl.text.trim(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -621,6 +630,22 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: 'Cooldown Between Requests (Hours, 0 = none)',
+                    filled: true,
+                    fillColor: scheme.surfaceContainerHighest,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _minReferralsForAdminCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'Minimum Referrals to Apply as Admin / Agent',
+                    helperText:
+                        'Default: 10. Users must refer at least this many people before they can submit the Admin application form (0 = no minimum).',
                     filled: true,
                     fillColor: scheme.surfaceContainerHighest,
                     border: OutlineInputBorder(

@@ -803,6 +803,10 @@ service cloud.firestore {
           (!isApprovedDriver && areDriverRegistrationFieldsValid(request.resource.data));
 
         return isAuthenticated() && isNotSuspended() &&
+          request.resource.data.get('isMinor', false) != true &&
+          (!('isMinor' in request.resource.data) ||
+            request.resource.data.isMinor == null ||
+            request.resource.data.isMinor == false) &&
           canTransitionVerification &&
           areDirectRegFieldsAllowed &&
           areStagedDriverProfileUpdatesValid(affected) &&
@@ -848,8 +852,12 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() || isOperationsAdmin() || isAgent()
       );
-      // On creation, driver cannot pre-seed approved verification, AI review authority fields, compliance overrides, balances, ratings, sequential ID, or referral ID
+      // On creation, driver cannot pre-seed approved verification, AI review authority fields, compliance overrides, balances, ratings, sequential ID, referral ID, or underage flag
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
+        request.resource.data.get('isMinor', false) != true &&
+        (!('isMinor' in request.resource.data) ||
+          request.resource.data.isMinor == null ||
+          request.resource.data.isMinor == false) &&
         areDriverRegistrationFieldsValid(request.resource.data) &&
         (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
@@ -880,9 +888,10 @@ service cloud.firestore {
           'isAdmin', 'isHubStaff', 'linkedUid',
           'paystackAuthorizationCode', 'paystackAuthCode'
         ]));
-      // Owner may update their profile, but cannot self-approve verification or alter safety/ratings
-      allow update: if (isAuthenticated() && request.auth.uid == userId && isValidDriverProfileUpdate()) ||
-        (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin()));
+      // Owner may update their profile, but cannot self-approve verification, alter safety/ratings, or write underage driver records
+      allow update: if request.resource.data.get('isMinor', false) != true &&
+        ((isAuthenticated() && request.auth.uid == userId && isValidDriverProfileUpdate()) ||
+        (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin())));
       allow delete: if isSuperAdmin();
     }
 
@@ -1106,6 +1115,95 @@ service cloud.firestore {
              request.resource.data.profileUpdateRejectionReason == ''));
       }
 
+      function isNotUnderageDriverOrCommercial(data) {
+        return !(data.get('role', '') in ['driver', 'commercial'] &&
+          data.get('isMinor', false) == true);
+      }
+
+      function isValidUserEmergencyContact(ec) {
+        return ec is map &&
+          ec.keys().size() <= 10 &&
+          ec.keys().hasOnly([
+            'fullName', 'name', 'relationship', 'phoneNumber', 'phone',
+            'phoneNormalized', 'guardianConfirmed', 'addedAt', 'address'
+          ]) &&
+          isOptionalBoundedUserString(ec, 'fullName', 120) &&
+          isOptionalBoundedUserString(ec, 'name', 120) &&
+          isOptionalBoundedUserString(ec, 'relationship', 64) &&
+          isOptionalBoundedUserString(ec, 'phoneNumber', 32) &&
+          isOptionalBoundedUserString(ec, 'phone', 32) &&
+          isOptionalBoundedUserString(ec, 'phoneNormalized', 32) &&
+          isOptionalBoundedUserString(ec, 'address', 300) &&
+          (!('guardianConfirmed' in ec) || ec.guardianConfirmed == null || ec.guardianConfirmed is bool) &&
+          isOptionalBoundedUserDate(ec, 'addedAt');
+      }
+
+      function areUserAgeAndContactFieldsValid(data) {
+        return (!('phoneNormalized' in data) ||
+            data.phoneNormalized == null ||
+            (data.phoneNormalized is string && data.phoneNormalized.size() <= 32)) &&
+          (!('isMinor' in data) ||
+            data.isMinor == null ||
+            data.isMinor is bool) &&
+          (!('emergencyContact' in data) ||
+            data.emergencyContact == null ||
+            isValidUserEmergencyContact(data.emergencyContact));
+      }
+
+      function areUserAgeAndContactFieldsValidOnUpdate(affected) {
+        return (!affected.hasAny(['phoneNormalized']) ||
+            request.resource.data.phoneNormalized == null ||
+            (request.resource.data.phoneNormalized is string &&
+             request.resource.data.phoneNormalized.size() <= 32)) &&
+          (!affected.hasAny(['isMinor']) ||
+            request.resource.data.isMinor == null ||
+            request.resource.data.isMinor is bool) &&
+          (!affected.hasAny(['emergencyContact']) ||
+            request.resource.data.emergencyContact == null ||
+            isValidUserEmergencyContact(request.resource.data.emergencyContact));
+      }
+
+      function areUserSosFieldsValidOnCreate(data) {
+        return (!('showSosOnIdleHome' in data) ||
+            (data.showSosOnIdleHome is bool &&
+             (data.get('isMinor', false) != true || data.showSosOnIdleHome == true))) &&
+          (!('sosEmergencyContacts' in data) ||
+            (data.sosEmergencyContacts is list &&
+             data.sosEmergencyContacts.size() <= 5));
+      }
+
+      function areUserSosFieldsValidOnUpdate(affected) {
+        let effectiveIsMinor =
+          request.resource.data.get('isMinor', resource.data.get('isMinor', false)) == true;
+        return (!affected.hasAny(['showSosOnIdleHome']) ||
+            (request.resource.data.showSosOnIdleHome is bool &&
+             (!effectiveIsMinor || request.resource.data.showSosOnIdleHome == true))) &&
+          (!affected.hasAny(['isMinor']) ||
+            !effectiveIsMinor ||
+            request.resource.data.get('showSosOnIdleHome', true) != false) &&
+          (!affected.hasAny(['sosEmergencyContacts']) ||
+            (request.resource.data.sosEmergencyContacts is list &&
+             request.resource.data.sosEmergencyContacts.size() <= 5));
+      }
+
+      function isValidMinorVerificationEmergencyContact(data) {
+        let isPendingVerification =
+          data.get('verificationStatus', '') == 'pending_review' ||
+          data.get('customerVerificationStatus', '') == 'pending_review';
+        return data.get('isMinor', false) != true ||
+          !isPendingVerification ||
+          (('emergencyContact' in data) &&
+           data.emergencyContact is map &&
+           ('fullName' in data.emergencyContact) &&
+           data.emergencyContact.fullName is string &&
+           data.emergencyContact.fullName.size() >= 2 &&
+           data.emergencyContact.fullName.size() <= 120 &&
+           ('phoneNumber' in data.emergencyContact) &&
+           data.emergencyContact.phoneNumber is string &&
+           data.emergencyContact.phoneNumber.size() >= 8 &&
+           data.emergencyContact.phoneNumber.size() <= 32);
+      }
+
       function isValidUserProfileUpdate() {
         let affected = request.resource.data.diff(resource.data).affectedKeys();
         let prevVerificationStatus = resource.data.get('verificationStatus', '');
@@ -1132,6 +1230,10 @@ service cloud.firestore {
            request.resource.data.get('isPendingReview', true) == true);
 
         return isAuthenticated() && isNotSuspended() &&
+          isNotUnderageDriverOrCommercial(request.resource.data) &&
+          areUserAgeAndContactFieldsValidOnUpdate(affected) &&
+          areUserSosFieldsValidOnUpdate(affected) &&
+          isValidMinorVerificationEmergencyContact(request.resource.data) &&
           canTransitionVerificationStatus &&
           canTransitionCustomerVerificationStatus &&
           areStagedUserProfileUpdatesValid(affected) &&
@@ -1169,6 +1271,10 @@ service cloud.firestore {
       allow read: if isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
       // On creation, users cannot pre-seed debt, AI review authority fields, un-suspended state bypass, elevated role, sequential ID, or referral ID
       allow create: if isAuthenticated() && request.auth.uid == userId &&
+        isNotUnderageDriverOrCommercial(request.resource.data) &&
+        areUserAgeAndContactFieldsValid(request.resource.data) &&
+        areUserSosFieldsValidOnCreate(request.resource.data) &&
+        isValidMinorVerificationEmergencyContact(request.resource.data) &&
         (!request.resource.data.keys().hasAny(['isSuspended']) || request.resource.data.isSuspended == false) &&
         (!request.resource.data.keys().hasAny(['outstandingNegativeBalance']) || request.resource.data.outstandingNegativeBalance == 0) &&
         (!request.resource.data.keys().hasAny(['completedTrips', 'completedTripCount', 'rating', 'averageRating', 'totalRatings', 'totalRatingSum', 'totalRatingCount'])) &&
@@ -1194,9 +1300,10 @@ service cloud.firestore {
           'complianceBlocked', 'complianceBlockedReason', 'isHubStaff', 'status',
           'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode'
         ]));
-      // Owner may update their profile, but cannot wipe debt, self-unsuspend, or alter completed trips
-      allow update: if (isAuthenticated() && request.auth.uid == userId && isValidUserProfileUpdate()) ||
-        (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin()));
+      // Owner may update their profile, but cannot wipe debt, self-unsuspend, alter completed trips, or violate role-based age rules
+      allow update: if isNotUnderageDriverOrCommercial(request.resource.data) &&
+        ((isAuthenticated() && request.auth.uid == userId && isValidUserProfileUpdate()) ||
+        (request.auth != null && (request.auth.token.admin == true || isAgent() || isAdminAuthClaim() || isSuperAdmin() || isHubStaff() || isOperationsAdmin())));
       allow delete: if isSuperAdmin();
 
       // Safe public projection — name and avatar may be mirrored by owner;
@@ -2960,6 +3067,188 @@ service cloud.firestore {
       allow create, delete: if false;
       allow update: if isAuthenticated() && isNotSuspended() &&
         isValidPendingPinRequestUpdate();
+    }
+
+    function getCallerPhoneNormalized() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('phoneNormalized', '')
+        : '';
+    }
+
+    // ===== FAMILY LINKS (Two-Way Parent / Child Emergency & Guardian Links) =====
+    match /family_links/{linkId} {
+      function isFamilyLinkPhoneParticipant(data) {
+        let callerPhone = getCallerPhoneNormalized();
+        return callerPhone is string &&
+          callerPhone.size() >= 8 &&
+          (data.parentPhoneNormalized == callerPhone ||
+           data.childPhoneNormalized == callerPhone);
+      }
+
+      function isOptionalBoundedLinkString(data, field, maxLen) {
+        return !(field in data) ||
+          data[field] == null ||
+          (data[field] is string && data[field].size() <= maxLen);
+      }
+
+      function isValidFamilyLink(data) {
+        return data.keys().hasOnly([
+            'parentUid', 'parentName', 'parentPhoneNormalized',
+            'childUid', 'childName', 'childPhoneNormalized',
+            'relationship', 'initiatedBy', 'status',
+            'createdAt', 'confirmedAt', 'updatedAt'
+          ]) &&
+          isOptionalBoundedLinkString(data, 'parentUid', 128) &&
+          isOptionalBoundedLinkString(data, 'childUid', 128) &&
+          isOptionalBoundedLinkString(data, 'parentName', 150) &&
+          isOptionalBoundedLinkString(data, 'childName', 150) &&
+          isOptionalBoundedLinkString(data, 'parentPhoneNormalized', 32) &&
+          isOptionalBoundedLinkString(data, 'childPhoneNormalized', 32) &&
+          isOptionalBoundedLinkString(data, 'relationship', 64) &&
+          data.initiatedBy in ['child', 'parent'] &&
+          (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+          (!('confirmedAt' in data) || data.confirmedAt == null || data.confirmedAt is timestamp) &&
+          (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+      }
+
+      allow read: if (isAuthenticated() && isNotSuspended() && (
+          resource.data.parentUid == request.auth.uid ||
+          resource.data.childUid == request.auth.uid ||
+          isFamilyLinkPhoneParticipant(resource.data)
+        )) ||
+        isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+
+      allow create: if isAuthenticated() && isNotSuspended() &&
+        isValidFamilyLink(request.resource.data) &&
+        (request.resource.data.get('parentUid', '') == request.auth.uid ||
+         request.resource.data.get('childUid', '') == request.auth.uid) &&
+        !(request.resource.data.get('parentUid', '') != '' &&
+          request.resource.data.get('parentUid', '') == request.resource.data.get('childUid', '')) &&
+        request.resource.data.status in [
+          'pending_parent_approval', 'pending_child_approval', 'unregistered', 'invited'
+        ] &&
+        request.resource.data.initiatedBy in ['child', 'parent'] &&
+        (!('confirmedAt' in request.resource.data) || request.resource.data.confirmedAt == null);
+
+      allow update: if isAuthenticated() && isNotSuspended() &&
+        (resource.data.parentUid == request.auth.uid ||
+         resource.data.childUid == request.auth.uid ||
+         isFamilyLinkPhoneParticipant(resource.data)) &&
+        isValidFamilyLink(request.resource.data) &&
+        request.resource.data.status in [
+          'pending_parent_approval', 'pending_child_approval', 'linked',
+          'unregistered', 'invited', 'declined'
+        ] &&
+        request.resource.data.initiatedBy == resource.data.initiatedBy &&
+        !(request.resource.data.get('parentUid', '') != '' &&
+          request.resource.data.get('parentUid', '') == request.resource.data.get('childUid', '')) &&
+        (resource.data.get('parentUid', null) == null ||
+         resource.data.get('parentUid', '') == '' ||
+         request.resource.data.get('parentUid', null) == resource.data.get('parentUid', null)) &&
+        (resource.data.get('childUid', null) == null ||
+         resource.data.get('childUid', '') == '' ||
+         request.resource.data.get('childUid', null) == resource.data.get('childUid', null));
+
+      allow delete: if isSuperAdmin() ||
+        (isAuthenticated() && isNotSuspended() && (
+          resource.data.parentUid == request.auth.uid ||
+          resource.data.childUid == request.auth.uid
+        ));
+    }
+
+    // ===== SOS ALERTS (Real-Time Emergency & Live GPS Tracking) =====
+    match /sos_alerts/{alertId} {
+      function isOptionalBoundedSosString(data, field, maxLen) {
+        return !(field in data) ||
+          data[field] == null ||
+          (data[field] is string && data[field].size() <= maxLen);
+      }
+
+      function isValidSosLocationMap(loc) {
+        return loc is map &&
+          loc.keys().hasOnly(['lat', 'lng', 'speed', 'heading', 'updatedAt', 'timestamp']) &&
+          ('lat' in loc) && loc.lat is number && loc.lat >= -90 && loc.lat <= 90 &&
+          ('lng' in loc) && loc.lng is number && loc.lng >= -180 && loc.lng <= 180 &&
+          (!('speed' in loc) || loc.speed == null || loc.speed is number) &&
+          (!('heading' in loc) || loc.heading == null || loc.heading is number) &&
+          (!('updatedAt' in loc) || loc.updatedAt == null || loc.updatedAt is timestamp ||
+            (loc.updatedAt is string && loc.updatedAt.size() <= 64)) &&
+          (!('timestamp' in loc) || loc.timestamp == null || loc.timestamp is timestamp ||
+            (loc.timestamp is string && loc.timestamp.size() <= 64));
+      }
+
+      function isValidSosAlert(data) {
+        return data.keys().hasOnly([
+            'alertId', 'triggeredByUid', 'triggeredByName', 'triggeredByPhone',
+            'triggeredByRole', 'isMinor', 'status',
+            'activeTripId', 'activeTripDriverUid', 'activeTripDriverName', 'activeTripVehiclePlate',
+            'currentLocation', 'locationTrail',
+            'notifiedContacts', 'notifiedContactUids', 'notifiedContactPhones',
+            'createdAt', 'resolvedAt', 'resolvedByUid', 'updatedAt'
+          ]) &&
+          data.triggeredByUid is string &&
+          data.triggeredByUid.size() > 0 &&
+          data.triggeredByUid.size() <= 128 &&
+          isOptionalBoundedSosString(data, 'alertId', 128) &&
+          isOptionalBoundedSosString(data, 'triggeredByName', 150) &&
+          isOptionalBoundedSosString(data, 'triggeredByPhone', 32) &&
+          isOptionalBoundedSosString(data, 'triggeredByRole', 32) &&
+          (!('isMinor' in data) || data.isMinor is bool) &&
+          data.status in ['active', 'resolved'] &&
+          isOptionalBoundedSosString(data, 'activeTripId', 128) &&
+          isOptionalBoundedSosString(data, 'activeTripDriverUid', 128) &&
+          isOptionalBoundedSosString(data, 'activeTripDriverName', 150) &&
+          isOptionalBoundedSosString(data, 'activeTripVehiclePlate', 32) &&
+          (!('currentLocation' in data) || data.currentLocation == null || isValidSosLocationMap(data.currentLocation)) &&
+          (!('locationTrail' in data) || (data.locationTrail is list && data.locationTrail.size() <= 2000)) &&
+          (!('notifiedContacts' in data) || (data.notifiedContacts is list && data.notifiedContacts.size() <= 25)) &&
+          (!('notifiedContactUids' in data) || (data.notifiedContactUids is list && data.notifiedContactUids.size() <= 25)) &&
+          (!('notifiedContactPhones' in data) || (data.notifiedContactPhones is list && data.notifiedContactPhones.size() <= 25)) &&
+          (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+          (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp) &&
+          (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+          isOptionalBoundedSosString(data, 'resolvedByUid', 128);
+      }
+
+      function isSosNotifiedPhone(data) {
+        let callerPhone = getCallerPhoneNormalized();
+        return data.notifiedContactPhones is list &&
+          callerPhone is string &&
+          callerPhone.size() >= 8 &&
+          callerPhone in data.notifiedContactPhones;
+      }
+
+      allow read: if (isAuthenticated() && isNotSuspended() && (
+          resource.data.triggeredByUid == request.auth.uid ||
+          (resource.data.notifiedContactUids is list &&
+           request.auth.uid in resource.data.notifiedContactUids) ||
+          isSosNotifiedPhone(resource.data)
+        )) ||
+        isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+
+      allow create: if isAuthenticated() && isNotSuspended() &&
+        isValidSosAlert(request.resource.data) &&
+        request.resource.data.triggeredByUid == request.auth.uid &&
+        request.resource.data.status == 'active' &&
+        (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null) &&
+        (!('resolvedByUid' in request.resource.data) || request.resource.data.resolvedByUid == null);
+
+      allow update: if isValidSosAlert(request.resource.data) && (
+        isHubStaff() || isAdminAuthClaim() || isSuperAdmin() ||
+        (isAuthenticated() && isNotSuspended() &&
+         resource.data.triggeredByUid == request.auth.uid &&
+         request.resource.data.triggeredByUid == resource.data.triggeredByUid &&
+         request.resource.data.status in ['active', 'resolved'] &&
+         (resource.data.status == 'active' || request.resource.data.status == resource.data.status) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'currentLocation', 'locationTrail', 'status', 'resolvedAt', 'resolvedByUid', 'updatedAt'
+         ]) &&
+         (!('resolvedByUid' in request.resource.data) ||
+          request.resource.data.resolvedByUid == null ||
+          request.resource.data.resolvedByUid == request.auth.uid))
+      );
+
+      allow delete: if isSuperAdmin();
     }
 
     // ===== DENY ALL UNMATCHED =====

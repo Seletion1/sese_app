@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Voice notes in Support Chat and In-App VoIP audio calls. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Scoped contacts access: used ONLY when the user taps the Contacts icon
          next to a recipient phone field to select a contact from their device.
          The app reads ONLY the chosen contact's name + number; the full address

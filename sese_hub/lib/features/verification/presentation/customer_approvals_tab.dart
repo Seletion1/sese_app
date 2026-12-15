@@ -537,7 +537,94 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
 
                     // ── Personal info ───────────────────────────────────────
                     _sectionLabel('Personal Information'),
-                    _fact('DOB', kycMap['dateOfBirth'] ?? ''),
+                    Builder(builder: (context) {
+                      final rawDob = kycMap['dateOfBirth'] ?? data['dateOfBirth'] ?? '';
+                      final parsedDob = AgeVerificationRules.parseDob(rawDob);
+                      final age = parsedDob != null
+                          ? AgeVerificationRules.calculateAge(parsedDob)
+                          : null;
+                      final isMinor = data['isMinor'] == true ||
+                          (age != null && age < AgeVerificationRules.minAdultAge);
+                      final ec = EmergencyContactModel.fromMap(
+                        data['emergencyContact'] ?? kycMap['emergencyContact'],
+                      );
+                      final phoneNorm = (data['phoneNormalized'] ??
+                              AgeVerificationRules.normalizePhone(
+                                  (data['phoneNumber'] ?? '').toString()))
+                          .toString();
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (isMinor) ...[
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.deepPurple.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: Colors.deepPurple.shade200),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.family_restroom,
+                                      size: 16,
+                                      color: Colors.deepPurple.shade700),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    age != null
+                                        ? 'MINOR ACCOUNT (Age $age)'
+                                        : 'MINOR ACCOUNT (Under 18)',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.deepPurple.shade800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          _fact('DOB', rawDob.toString()),
+                          if (ec != null) ...[
+                            _sectionLabel('Parent / Guardian Emergency Contact'),
+                            _fact('Contact Name', ec.fullName),
+                            _fact('Relationship', ec.relationship),
+                            _fact('Phone', ec.phoneNormalized),
+                            _fact(
+                              'Guardian Confirmed',
+                              ec.guardianConfirmed ? 'Yes' : 'No',
+                            ),
+                          ],
+                          StreamBuilder<List<FamilyLink>>(
+                            stream: FamilyProfileService().streamFamilyLinks(
+                              uid: doc.id,
+                              phoneNormalized: phoneNorm,
+                            ),
+                            builder: (ctx, famSnap) {
+                              final famLinks = famSnap.data ?? const [];
+                              if (famLinks.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _sectionLabel(
+                                      'Linked Family Status (${famLinks.length})'),
+                                  ...famLinks.map((l) => _fact(
+                                        l.relationship,
+                                        '${l.parentName.isNotEmpty ? l.parentName : l.parentPhoneNormalized} (${l.status})',
+                                      )),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      );
+                    }),
                     _fact('Gender', kycMap['gender'] ?? ''),
                     _fact('Address', kycMap['residentialAddress'] ?? data['homeAddress'] ?? ''),
 

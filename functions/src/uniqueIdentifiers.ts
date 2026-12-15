@@ -1630,6 +1630,25 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
     }
     await requireAccountActive(driverId, "driver");
 
+    // Server-side 18+ age verification for Driver / Commercial Partner accounts
+    if (data.dateOfBirth) {
+      const dob = new Date(String(data.dateOfBirth));
+      if (!Number.isNaN(dob.getTime())) {
+        const now = new Date();
+        let age = now.getUTCFullYear() - dob.getUTCFullYear();
+        const mDiff = now.getUTCMonth() - dob.getUTCMonth();
+        if (mDiff < 0 || (mDiff === 0 && now.getUTCDate() < dob.getUTCDate())) {
+          age--;
+        }
+        if (age < 18) {
+          throw new HttpsError(
+            "failed-precondition",
+            "You must be at least 18 years old to register or verify a Driver / Commercial Partner account."
+          );
+        }
+      }
+    }
+
     const normPhone = normalizeIdentifier("phone", String(data.phone ?? ""));
     const idEntry = mapIdTypeToIdentifier(data.idType, data.idNumber);
     if (!normPhone) {
@@ -1702,6 +1721,8 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           ...(effectiveDriverEmail ? { email: effectiveDriverEmail } : {}),
           phoneNumber: normPhone,
           phoneNumberE164: normPhone,
+          phoneNormalized: normPhone,
+          isMinor: false,
           dateOfBirth: data.dateOfBirth,
           gender: data.gender,
           country: data.country,
@@ -1826,6 +1847,56 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
     }
     await requireAccountActive(userId, "customer");
 
+    // Server-side age verification (13+ floor, 13-17 minor emergency contact requirement)
+    let computedIsMinor = (data as any).isMinor === true;
+    const rawDobStr = String(data.dateOfBirth ?? "").trim();
+    if (rawDobStr) {
+      const dob = new Date(rawDobStr);
+      if (!Number.isNaN(dob.getTime())) {
+        const now = new Date();
+        let age = now.getUTCFullYear() - dob.getUTCFullYear();
+        const mDiff = now.getUTCMonth() - dob.getUTCMonth();
+        if (mDiff < 0 || (mDiff === 0 && now.getUTCDate() < dob.getUTCDate())) {
+          age--;
+        }
+        if (age < 13) {
+          throw new HttpsError(
+            "failed-precondition",
+            "You must be at least 13 years old to create a SeSe Ride customer account."
+          );
+        }
+        computedIsMinor = age < 18;
+      }
+    }
+
+    const rawEmergency = (data as any).emergencyContact;
+    let sanitizedEmergencyContact: Record<string, unknown> | null = null;
+    if (rawEmergency && typeof rawEmergency === "object") {
+      const ec = rawEmergency as Record<string, unknown>;
+      const ecName = String(ec.fullName ?? "").trim();
+      const ecRel = String(ec.relationship ?? "Parent").trim() || "Parent";
+      const ecPhone = String(ec.phoneNumber ?? "").trim();
+      const ecNorm = String(ec.phoneNormalized ?? "").trim() || (ecPhone ? normalizeIdentifier("phone", ecPhone) : "");
+      const ecConfirmed = ec.guardianConfirmed === true;
+      if (ecName.length >= 2 && ecNorm) {
+        sanitizedEmergencyContact = {
+          fullName: ecName,
+          relationship: ecRel,
+          phoneNumber: ecPhone || ecNorm,
+          phoneNormalized: ecNorm,
+          guardianConfirmed: ecConfirmed,
+          addedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+      }
+    }
+
+    if (computedIsMinor && !sanitizedEmergencyContact) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Riders under 18 must provide a Parent / Guardian emergency contact before submitting verification."
+      );
+    }
+
     const idEntry = mapIdTypeToIdentifier(data.idType, data.idNumber);
     if (!idEntry) {
       throw new HttpsError("invalid-argument", "Government ID type and number are required.");
@@ -1885,6 +1956,8 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
         lastName,
         fullName,
         dateOfBirth: data.dateOfBirth,
+        isMinor: computedIsMinor,
+        ...(sanitizedEmergencyContact ? { emergencyContact: sanitizedEmergencyContact } : {}),
         residentialAddress,
         ...(normNin ? { nationalIdentificationNumber: normNin } : {}),
         ...(data.selfieUrl ? { photoUrl: data.selfieUrl } : {}),
@@ -1923,8 +1996,10 @@ export const submitCustomerKyc = guardedOnCall<SubmitCustomerKycData>(
         updates.email = effectiveEmail;
       }
       if (effectivePhone) {
+        const normPhone = normalizeIdentifier("phone", effectivePhone);
         updates.phoneNumber = effectivePhone;
-        updates.phoneNumberE164 = effectivePhone;
+        updates.phoneNumberE164 = normPhone || effectivePhone;
+        updates.phoneNormalized = normPhone || effectivePhone;
       }
 
       tx.set(userRef, updates, { merge: true });

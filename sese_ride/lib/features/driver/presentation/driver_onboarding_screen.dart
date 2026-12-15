@@ -523,8 +523,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       _snack('Select your date of birth.', isError: true);
       return;
     }
-    if (!DriverOnboardingService.isAdult(_dob!)) {
-      _snack('Drivers must be at least 18 years old.', isError: true);
+    if (!AgeVerificationRules.isDriverEligible(_dob!)) {
+      _snack(AgeVerificationRules.driverUnderageMessage, isError: true);
       return;
     }
     // Require map pin when the address was typed manually without selecting a
@@ -1465,9 +1465,9 @@ class DriverOnboardingService {
       throw const DriverOnboardingException(
           'invalid-driver', 'Missing driver account reference.');
     }
-    if (!isAdult(dateOfBirth)) {
+    if (!AgeVerificationRules.isDriverEligible(dateOfBirth)) {
       throw const DriverOnboardingException(
-          'underage', 'Drivers must be at least 18 years old.');
+          'underage', AgeVerificationRules.driverUnderageMessage);
     }
     if (selfie == null) {
       throw const DriverOnboardingException(

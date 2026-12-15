@@ -110,6 +110,17 @@ export async function _assignSequentialId(
           ? "Staff"
           : "Member";
 
+    const isDocVerified =
+      snapData?.isVerified === true ||
+      snapData?.isVerifiedCustomer === true ||
+      snapData?.isProfileVerified === true ||
+      snapData?.approved === true ||
+      ["verified", "approved"].includes(
+        String(snapData?.verificationStatus ?? snapData?.customerVerificationStatus ?? "").toLowerCase()
+      ) ||
+      role === "staff" ||
+      role === "hub";
+
     if (existing && existing.startsWith(expectedPrefix)) {
       // Ensure the lookup indexes exist even if sequentialId was already assigned
       const uniqueIndexRef = firestore.collection("unique_sequential_ids").doc(existing);
@@ -120,8 +131,8 @@ export async function _assignSequentialId(
           role: role === "hub" ? "staff" : role,
           sequentialId: existing,
           firstName,
-          isVerified: true,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          isVerified: isDocVerified,
+          createdAt: snapData?.createdAt ?? admin.firestore.FieldValue.serverTimestamp(),
         });
       }
       const refCodeRef = firestore.collection("referral_codes").doc(existing);
@@ -133,8 +144,8 @@ export async function _assignSequentialId(
           role: role === "hub" ? "staff" : role,
           code: existing,
           firstName,
-          isVerified: true,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          isVerified: isDocVerified,
+          createdAt: snapData?.createdAt ?? admin.firestore.FieldValue.serverTimestamp(),
         });
       }
       return existing;
@@ -173,14 +184,15 @@ export async function _assignSequentialId(
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
 
-    // 5. Reserve unique sequential ID index (also serves as verified referral lookup)
+    // 5. Reserve unique sequential ID index (also serves as referral lookup)
+    const assignedTs = snapData?.createdAt ?? admin.firestore.FieldValue.serverTimestamp();
     tx.set(uniqueIndexRef, {
       ownerUid: uid,
       role: role === "hub" ? "staff" : role,
       sequentialId,
       firstName,
-      isVerified: true,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      isVerified: isDocVerified,
+      createdAt: assignedTs,
     });
 
     // Also mirror to referral_codes for legacy/backward compatibility
@@ -191,15 +203,22 @@ export async function _assignSequentialId(
       role: role === "hub" ? "staff" : role,
       code: sequentialId,
       firstName,
-      isVerified: true,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      isVerified: isDocVerified,
+      createdAt: assignedTs,
     });
 
-    // 6. Update target user/driver/staff document
+    // 6. Update target user/driver/staff document with sequentialId + registration timestamp
+    const profilePatch: Record<string, unknown> = {
+      sequentialId,
+      sequentialIdAssignedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (!snapData?.createdAt) {
+      profilePatch.createdAt = admin.firestore.FieldValue.serverTimestamp();
+    }
     if (snap.exists) {
-      tx.update(docRef, { sequentialId });
+      tx.update(docRef, profilePatch);
     } else {
-      tx.set(docRef, { sequentialId }, { merge: true });
+      tx.set(docRef, profilePatch, { merge: true });
     }
 
     return sequentialId;

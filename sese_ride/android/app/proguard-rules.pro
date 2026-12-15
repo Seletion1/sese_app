@@ -60,6 +60,13 @@
 -keepattributes SourceFile,LineNumberTable
 -keep public class * extends java.lang.Exception
 
+# ── WebRTC (flutter_webrtc / libwebrtc JNI) ───────────────────────────────────
+# Native libjingle_peerconnection_so.so looks up org.webrtc.* classes by exact
+# JNI class name; -repackageclasses '' would otherwise break release VoIP calls.
+-keep class org.webrtc.** { *; }
+-keep class com.cloudwebrtc.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # ── Third-party & Local Flutter Plugins ───────────────────────────────────────
 -keep,allowobfuscation class com.sesetech.sese_ride.app_launcher.** { *; }
 -dontwarn androidx.camera.**

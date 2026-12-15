@@ -211,9 +211,13 @@ class _InAppCallScreenState extends State<InAppCallScreen>
       if (mounted) {
         _watchdogTimer?.cancel();
         _pulseController.stop();
+        final rawErr = e.toString().replaceFirst('Exception: ', '').trim();
+        final displayErr = rawErr.isNotEmpty && rawErr.length <= 120
+            ? rawErr
+            : 'Call connection failed. Please try again.';
         setState(() {
           _state = CallState.error;
-          _errorMessage = 'Call connection failed. Please try again.';
+          _errorMessage = displayErr;
         });
         unawaited(_service.endCall(reason: 'Connection error: $e'));
         Future.delayed(const Duration(seconds: 2), () {

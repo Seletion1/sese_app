@@ -11,6 +11,7 @@ import '../../auth/login_page.dart';
 import '../../driver/presentation/driver_fleet_screen.dart';
 import '../../driver/services/driver_fleet_service.dart';
 import '../../permissions/permission_onboarding_screen.dart';
+import '../../sos/emergency_safety_contacts_screen.dart';
 import '../auto_online_schedule_card.dart';
 import '../delete_account_dialog.dart';
 import '../mode_switcher.dart';
@@ -98,6 +99,29 @@ class SettingsScreen extends StatelessWidget {
                 user: user,
                 role: isDriver ? UserRole.driver : UserRole.customer,
                 autoCloseOnComplete: false,
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          const _SectionHeader('Emergency & Safety'),
+          Card(
+            child: SettingsTile(
+              tileKey: const Key('settings_emergency_safety_contacts_tile'),
+              leading: Icon(
+                Icons.shield_outlined,
+                color: Colors.red.shade700,
+              ),
+              title: 'Emergency & Safety Contacts',
+              infoDescription:
+                  'Manage up to 5 SOS emergency contacts, Family Profile links, and SOS shield settings.',
+              trailing: const Icon(
+                Icons.chevron_right,
+                color: AppColors.seseGold,
+              ),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => EmergencySafetyContactsScreen(user: user),
+                ),
               ),
             ),
           ),

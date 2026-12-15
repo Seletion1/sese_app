@@ -9,6 +9,8 @@ import '../driver/presentation/driver_profile_screen.dart';
 import '../driver/services/driver_fleet_service.dart';
 import '../settings/screens/settings_screen.dart';
 import '../referral/referral_hub_screen.dart';
+import '../family/family_profile_screen.dart';
+import '../sos/sos_shield_button.dart';
 import '../support/support_chat_screen.dart';
 import '../trips/presentation/customer_trips_screen.dart';
 import '../trips/presentation/live_trip_screen.dart';
@@ -202,37 +204,51 @@ class _DriverHomeShellState extends State<DriverHomeShell>
           bottom: false,
           child: Column(
             children: [
+              ActiveSosTopBanner(user: widget.user),
               Expanded(
-                child: IndexedStack(
-                  index: _currentIndex,
+                child: Stack(
                   children: [
-                    _MenuTab(
-                      user: widget.user,
-                      auth: widget.auth,
-                      onGoTrips: () => _onTabTapped(2),
-                      onGoHelp: () => _onTabTapped(3),
-                      onBackToHome: () => _handlePopInvoked(false),
+                    IndexedStack(
+                      index: _currentIndex,
+                      children: [
+                        _MenuTab(
+                          user: widget.user,
+                          auth: widget.auth,
+                          onGoTrips: () => _onTabTapped(2),
+                          onGoHelp: () => _onTabTapped(3),
+                          onBackToHome: () => _handlePopInvoked(false),
+                        ),
+                        DriverDashboardScreen(
+                          fleetService: DriverFleetService(),
+                          user: widget.user,
+                          driverId: widget.user.uid,
+                          onSignOut: () async {
+                            await UserSessionStateService.instance.clearAllOnSignOut(
+                              userId: widget.user.uid,
+                            );
+                            await widget.auth.signOut();
+                          },
+                        ),
+                        _TripsTab(
+                          user: widget.user,
+                          tripRepository: widget.tripRepository,
+                          onBack: () => _handlePopInvoked(false),
+                        ),
+                        _HelpTab(
+                          user: widget.user,
+                          onBack: () => _handlePopInvoked(false),
+                        ),
+                      ],
                     ),
-                    DriverDashboardScreen(
-                      fleetService: DriverFleetService(),
-                      user: widget.user,
-                      driverId: widget.user.uid,
-                      onSignOut: () async {
-                        await UserSessionStateService.instance.clearAllOnSignOut(
-                          userId: widget.user.uid,
-                        );
-                        await widget.auth.signOut();
-                      },
-                    ),
-                    _TripsTab(
-                      user: widget.user,
-                      tripRepository: widget.tripRepository,
-                      onBack: () => _handlePopInvoked(false),
-                    ),
-                    _HelpTab(
-                      user: widget.user,
-                      onBack: () => _handlePopInvoked(false),
-                    ),
+                    if (_currentIndex == 1)
+                      Positioned(
+                        top: 68,
+                        right: 14,
+                        child: SosShieldButton(
+                          user: widget.user,
+                          role: 'driver',
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -437,6 +453,55 @@ class _MenuTab extends StatelessWidget {
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => ReferralHubScreen(user: user),
             )),
+          ),
+          StreamBuilder<int>(
+            stream: FamilyProfileService().streamPendingActionCount(
+              uid: user.uid,
+              phoneNormalized:
+                  AgeVerificationRules.normalizePhone(user.phoneNumber),
+            ),
+            builder: (ctx, badgeSnap) {
+              final pendingCount = badgeSnap.data ?? 0;
+              return SettingsTile(
+                tileKey: const Key('driver_menu_family_profile_tile'),
+                tooltipId: 'menu_family_profile',
+                userId: user.uid,
+                leading: const Icon(Icons.family_restroom_outlined,
+                    color: AppColors.seseGold),
+                title: 'Family Profile',
+                infoDescription:
+                    'Confirm parent/guardian links and view your linked family.',
+                trailing: pendingCount > 0
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.red,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '$pendingCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(Icons.chevron_right,
+                              color: AppColors.seseGold),
+                        ],
+                      )
+                    : const Icon(Icons.chevron_right, color: AppColors.seseGold),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => FamilyProfileScreen(user: user),
+                )),
+              );
+            },
           ),
           SettingsTile(
             tileKey: const Key('menu_trips_history_tile'),

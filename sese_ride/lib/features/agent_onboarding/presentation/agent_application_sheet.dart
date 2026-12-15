@@ -40,6 +40,10 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
   dynamic _liveSelfieFile; // XFile or File
 
   bool _submitting = false;
+  bool _checkingEligibility = true;
+  int _currentReferrals = 0;
+  int _minReferralsRequired = AdminApplicationService.defaultMinReferralsForAdmin;
+  bool _isReferralEligible = false;
   final _picker = ImagePicker();
   final _service = AdminApplicationService();
 
@@ -64,6 +68,18 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
     _phoneCtrl = TextEditingController(text: widget.user.phoneNumber);
     _emailCtrl = TextEditingController(text: widget.user.email);
     _dobCtrl = TextEditingController(text: widget.initialDob);
+    _loadReferralEligibility();
+  }
+
+  Future<void> _loadReferralEligibility() async {
+    final result = await _service.checkReferralEligibility(widget.user.uid);
+    if (!mounted) return;
+    setState(() {
+      _currentReferrals = result.currentReferrals;
+      _minReferralsRequired = result.minRequired;
+      _isReferralEligible = result.isEligible;
+      _checkingEligibility = false;
+    });
   }
 
   @override
@@ -125,6 +141,19 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
   }
 
   Future<void> _submit() async {
+    if (!_isReferralEligible) {
+      final remaining = (_minReferralsRequired - _currentReferrals)
+          .clamp(1, _minReferralsRequired);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'You need at least $_minReferralsRequired referrals to apply as an Admin ($remaining more needed).',
+          ),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
 
     if (_idFile == null) {
@@ -296,6 +325,10 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
               ),
               const Divider(height: 24),
 
+              // ── Referral Eligibility Requirement Banner ───────────────────
+              _buildReferralEligibilityCard(theme, cs),
+              const SizedBox(height: 16),
+
               // ── Verified Identity Section (Auto-populated & Locked) ───────
               _sectionHeader('1. Verified Identity Information'),
               const SizedBox(height: 8),
@@ -462,7 +495,10 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
 
               // ── Submit Action ───────────────────────────────────────────
               FilledButton.icon(
-                onPressed: _submitting ? null : _submit,
+                onPressed:
+                    (_submitting || _checkingEligibility || !_isReferralEligible)
+                        ? null
+                        : _submit,
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   backgroundColor: AppColors.seseGold,
@@ -480,9 +516,19 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
                           color: Colors.black,
                         ),
                       )
-                    : const Icon(Icons.send_outlined),
+                    : Icon(
+                        _isReferralEligible
+                            ? Icons.send_outlined
+                            : Icons.lock_outline,
+                      ),
                 label: Text(
-                  _submitting ? 'Submitting Application…' : 'Submit Agent Profile',
+                  _submitting
+                      ? 'Submitting Application…'
+                      : _checkingEligibility
+                          ? 'Checking Eligibility…'
+                          : !_isReferralEligible
+                              ? 'Requires $_minReferralsRequired Referrals ($_currentReferrals/$_minReferralsRequired)'
+                              : 'Submit Agent Profile',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
               ),
@@ -490,6 +536,97 @@ class _AgentApplicationSheetState extends State<AgentApplicationSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildReferralEligibilityCard(ThemeData theme, ColorScheme cs) {
+    if (_checkingEligibility) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const Row(
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 12),
+            Text('Checking referral eligibility…'),
+          ],
+        ),
+      );
+    }
+
+    final target = _minReferralsRequired <= 0 ? 1 : _minReferralsRequired;
+    final progress = (_currentReferrals / target).clamp(0.0, 1.0);
+    final remaining = (_minReferralsRequired - _currentReferrals).clamp(0, target);
+    final accentColor = _isReferralEligible ? Colors.green : Colors.orange.shade800;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accentColor.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _isReferralEligible
+                    ? Icons.verified_outlined
+                    : Icons.people_outline,
+                color: accentColor,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _isReferralEligible
+                      ? 'Referral Requirement Met'
+                      : 'Minimum $_minReferralsRequired Referrals Required',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+              Text(
+                '$_currentReferrals / $_minReferralsRequired',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: accentColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 7,
+              backgroundColor: accentColor.withValues(alpha: 0.2),
+              valueColor: AlwaysStoppedAnimation<Color>(accentColor),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _isReferralEligible
+                ? 'You have referred $_currentReferrals users and are eligible to apply as a SeSe Admin.'
+                : 'Refer $remaining more ${remaining == 1 ? 'person' : 'people'} with your SeSe Member ID to unlock the Admin application form.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
       ),
     );
   }

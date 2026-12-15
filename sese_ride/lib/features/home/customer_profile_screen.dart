@@ -8,6 +8,7 @@ import '../settings/screens/settings_screen.dart';
 import '../support/support_chat_screen.dart';
 import '../../widgets/verified_badge.dart';
 import '../referral/referral_hub_screen.dart';
+import '../family/family_profile_screen.dart';
 import 'profile_details_screen.dart';
 
 /// Customer Profile tab: account details + preferences + sign-out.
@@ -190,6 +191,58 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => ReferralHubScreen(user: widget.user),
                   )),
+                ),
+                const SizedBox(height: 12),
+
+                // ── Family Profile ────────────────────────────────────────
+                StreamBuilder<int>(
+                  stream: FamilyProfileService().streamPendingActionCount(
+                    uid: widget.user.uid,
+                    phoneNormalized: AgeVerificationRules.normalizePhone(
+                      widget.user.phoneNumber,
+                    ),
+                  ),
+                  builder: (ctx, badgeSnap) {
+                    final pendingCount = badgeSnap.data ?? 0;
+                    return SettingsTile(
+                      tileKey: const Key('customer_family_profile_tile'),
+                      tooltipId: 'menu_family_profile',
+                      userId: widget.user.uid,
+                      leading: const Icon(Icons.family_restroom_outlined,
+                          color: AppColors.seseGold),
+                      title: 'Family Profile',
+                      infoDescription:
+                          'Manage linked parents, guardians, children, and emergency contacts.',
+                      trailing: pendingCount > 0
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    '$pendingCount',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                const Icon(Icons.chevron_right),
+                              ],
+                            )
+                          : const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => FamilyProfileScreen(user: widget.user),
+                      )),
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
 

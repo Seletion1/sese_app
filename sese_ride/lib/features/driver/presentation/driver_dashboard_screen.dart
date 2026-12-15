@@ -130,6 +130,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
 
   /// Live GPS position stream subscription for continuous tracking & movement detection.
   StreamSubscription<Position>? _livePositionSubscription;
+  LatLng? _lastServerSyncedIdlePos;
+  DateTime? _lastServerIdleSyncAt;
+  bool _idleLocationSyncInFlight = false;
 
   /// Sheet controller for the full-width draggable active trip bottom sheet.
   final DraggableScrollableController _activeTripSheetController =
@@ -991,6 +994,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
 
           // Evaluate vehicle movement to auto-collapse the bottom sheet
           _checkMovementAndAutoCollapse(pos);
+
+          // Keep server-side driver_status/{uid}.lastFix fresh when idle online
+          // (on first fix after restore/auto-online or after moving > 150m).
+          if (_isOnline && _currentActiveTrip == null && !pos.isMocked) {
+            unawaited(_syncIdleOnlineLocationToServer(pos));
+          }
         },
         onError: (e) {
           debugPrint('DriverDashboard live position stream error: $e');
@@ -998,6 +1007,56 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       );
     } catch (e) {
       debugPrint('Could not start live position tracking: $e');
+    }
+  }
+
+  Future<void> _syncIdleOnlineLocationToServer(Position pos) async {
+    if (_idleLocationSyncInFlight || !_isOnline || _currentActiveTrip != null) {
+      return;
+    }
+    final newPos = LatLng(pos.latitude, pos.longitude);
+    final now = DateTime.now();
+    final hasSynced = _lastServerSyncedIdlePos != null;
+    final elapsedSec = _lastServerIdleSyncAt == null
+        ? 999
+        : now.difference(_lastServerIdleSyncAt!).inSeconds;
+    final movedM = _lastServerSyncedIdlePos == null
+        ? double.infinity
+        : const Distance().as(LengthUnit.Meter, _lastServerSyncedIdlePos!, newPos);
+
+    if (hasSynced && (movedM < 150.0 || elapsedSec < 30)) {
+      return;
+    }
+
+    _idleLocationSyncInFlight = true;
+    _lastServerSyncedIdlePos = newPos;
+    _lastServerIdleSyncAt = now;
+    try {
+      final effectiveDriverId = widget.driverId.isNotEmpty && widget.driverId != 'current_driver'
+          ? widget.driverId
+          : (widget.user?.uid ?? fb.FirebaseAuth.instance.currentUser?.uid ?? widget.driverId);
+      if (effectiveDriverId.isEmpty) return;
+      final fix = DriverGpsFix(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracyMeters: pos.accuracy > 0 ? pos.accuracy : 10.0,
+        timestamp: now,
+        isMocked: false,
+      );
+      final decision = await _status.requestGoOnline(
+        driverId: effectiveDriverId,
+        fix: fix,
+        vehicleId: _activeVehicle?.id,
+      );
+      if (mounted && decision.granted && decision.sessionId != null) {
+        _currentSessionId = decision.sessionId;
+        _streaks.activeSessionId = decision.sessionId;
+        unawaited(_persistOnlineSession(decision.sessionId));
+      }
+    } catch (e) {
+      debugPrint('DriverDashboard idle GPS sync non-fatal error: $e');
+    } finally {
+      _idleLocationSyncInFlight = false;
     }
   }
 

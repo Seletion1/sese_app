@@ -7,6 +7,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sese_core/sese_core.dart';
+import '../../family/emergency_contact_sheet.dart';
 
 /// Full KYC verification screen for customers.
 ///
@@ -83,6 +84,20 @@ class _CustomerVerificationScreenState
 
   // ── 4. Biometric ─────────────────────────────────────────────────────────
   XFile? _selfie;
+
+  // ── Age & Minor Emergency Contact ────────────────────────────────────────
+  DateTime? _parsedDob;
+  EmergencyContactModel? _emergencyContact;
+
+  bool get _isUnder13 =>
+      _parsedDob != null && !AgeVerificationRules.isCustomerEligible(_parsedDob!);
+
+  bool get _isMinor =>
+      _parsedDob != null &&
+      AgeVerificationRules.requiresMinorEmergencyContact(_parsedDob!);
+
+  String get _userPhoneNormalized =>
+      AgeVerificationRules.normalizePhone(widget.user.phoneNumber);
 
   // ── UI state ──────────────────────────────────────────────────────────────
   bool _submitting = false;
@@ -308,18 +323,38 @@ class _CustomerVerificationScreenState
     final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime(now.year - 20),
+      initialDate: _parsedDob ?? DateTime(now.year - 20),
       firstDate: DateTime(1920),
-      lastDate: DateTime(now.year - 16),
+      lastDate: DateTime(now.year - 10, now.month, now.day),
       helpText: 'Date of Birth',
     );
     if (picked == null) return;
-    setState(() =>
-        _dob.text =
-            '${picked.year.toString().padLeft(4, '0')}-'
-            '${picked.month.toString().padLeft(2, '0')}-'
-            '${picked.day.toString().padLeft(2, '0')}');
+    setState(() {
+      _parsedDob = picked;
+      _dob.text = AgeVerificationRules.formatIsoDate(picked);
+    });
     _scheduleAutoSave();
+
+    if (!AgeVerificationRules.isCustomerEligible(picked)) {
+      _snack(AgeVerificationRules.customerUnderageMessage, isError: true);
+      return;
+    }
+
+    if (AgeVerificationRules.requiresMinorEmergencyContact(picked)) {
+      await _promptMinorEmergencyContact();
+    }
+  }
+
+  Future<bool> _promptMinorEmergencyContact() async {
+    if (!mounted) return false;
+    final contact = await showMinorEmergencyContactSheet(
+      context,
+      userPhoneNormalized: _userPhoneNormalized,
+      initialContact: _emergencyContact,
+    );
+    if (contact == null || !mounted) return false;
+    setState(() => _emergencyContact = contact);
+    return true;
   }
 
   // ── Submission ────────────────────────────────────────────────────────────
@@ -327,6 +362,26 @@ class _CustomerVerificationScreenState
   Future<void> _submit() async {
     if (_isLocked) return;
     if (!_formKey.currentState!.validate()) return;
+
+    final dobDate = _parsedDob ?? AgeVerificationRules.parseDob(_dob.text);
+    if (dobDate != null) {
+      if (!AgeVerificationRules.isCustomerEligible(dobDate)) {
+        _snack(AgeVerificationRules.customerUnderageMessage, isError: true);
+        return;
+      }
+      if (AgeVerificationRules.requiresMinorEmergencyContact(dobDate) &&
+          (_emergencyContact == null || !_emergencyContact!.isValid)) {
+        final saved = await _promptMinorEmergencyContact();
+        if (!saved || _emergencyContact == null) {
+          _snack(
+            'A Parent / Guardian emergency contact is required for riders under 18.',
+            isError: true,
+          );
+          return;
+        }
+      }
+    }
+
     if (_selfie == null) {
       _snack('A live selfie is required for identity verification.',
           isError: true);
@@ -334,6 +389,8 @@ class _CustomerVerificationScreenState
     }
     setState(() => _submitting = true);
     try {
+      final isMinorUser =
+          dobDate != null && AgeVerificationRules.isMinor(dobDate);
       await _service.submitKyc(
         userId: widget.user.uid,
         email: widget.user.email,
@@ -352,7 +409,20 @@ class _CustomerVerificationScreenState
         idFront: _idFront,
         idBack: _idBack,
         selfie: _selfie!,
+        isMinor: isMinorUser,
+        emergencyContact: isMinorUser ? _emergencyContact : null,
       );
+
+      if (isMinorUser && _emergencyContact != null) {
+        try {
+          await FamilyProfileService().createChildEmergencyLink(
+            childUid: widget.user.uid,
+            childName: '${_firstName.text.trim()} ${_lastName.text.trim()}'.trim(),
+            childPhone: widget.user.phoneNumber,
+            contact: _emergencyContact!,
+          );
+        } catch (_) {}
+      }
 
       // Clean up local draft upon successful verification submission
       await FormDraftManager.instance
@@ -518,6 +588,105 @@ class _CustomerVerificationScreenState
                 validator: (v) =>
                     (v == null || v.trim().isEmpty) ? 'Required' : null,
               ),
+              if (_isUnder13) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.red.withValues(alpha: 0.4)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.block, color: Colors.red, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          AgeVerificationRules.customerUnderageMessage,
+                          style: TextStyle(
+                              color: Colors.red,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_isMinor) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.seseGold.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _emergencyContact != null
+                          ? Colors.green.withValues(alpha: 0.5)
+                          : AppColors.seseGold.withValues(alpha: 0.5),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            _emergencyContact != null
+                                ? Icons.verified_user_outlined
+                                : Icons.family_restroom,
+                            color: _emergencyContact != null
+                                ? Colors.green.shade700
+                                : AppColors.seseGold,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _emergencyContact != null
+                                  ? 'Parent / Guardian Contact Saved'
+                                  : 'Parent / Guardian Contact Required (Under 18)',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13.5),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _isLocked
+                                ? null
+                                : _promptMinorEmergencyContact,
+                            child: Text(
+                                _emergencyContact != null ? 'Edit' : 'Add'),
+                          ),
+                        ],
+                      ),
+                      if (_emergencyContact != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_emergencyContact!.fullName} (${_emergencyContact!.relationship})',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          _emergencyContact!.phoneNormalized,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ] else
+                        Text(
+                          'Riders aged 13–17 must add one Parent/Guardian emergency contact before submitting verification.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: _gender,
@@ -682,7 +851,7 @@ class _CustomerVerificationScreenState
               const SizedBox(height: 24),
               if (!_isLocked)
                 FilledButton(
-                  onPressed: _submitting ? null : _submit,
+                  onPressed: (_submitting || _isUnder13) ? null : _submit,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(56),
                   ),
@@ -914,6 +1083,8 @@ class CustomerKycService {
     XFile? idFront,
     XFile? idBack,
     required XFile selfie,
+    bool isMinor = false,
+    EmergencyContactModel? emergencyContact,
     DateTime? now,
   }) async {
     if (userId.isEmpty) {
@@ -965,6 +1136,9 @@ class CustomerKycService {
           'idFrontUrl': idFrontUrl,
           'idBackUrl': idBackUrl,
           'selfieUrl': selfieUrl,
+          'isMinor': isMinor,
+          if (emergencyContact != null)
+            'emergencyContact': emergencyContact.toCallableMap(),
         });
         await _syncSelfiePhoto(userId, selfieUrl);
         return;
@@ -995,6 +1169,9 @@ class CustomerKycService {
       'firstName': firstName,
       'lastName': lastName,
       'fullName': '$firstName $lastName'.trim(),
+      'dateOfBirth': dateOfBirth,
+      'isMinor': isMinor,
+      if (emergencyContact != null) 'emergencyContact': emergencyContact.toMap(),
       if (selfieUrl.isNotEmpty) 'photoUrl': selfieUrl,
       'verificationStatus': CustomerVerification.pendingReview,
       CustomerVerification.fieldStatus: CustomerVerification.pendingReview,

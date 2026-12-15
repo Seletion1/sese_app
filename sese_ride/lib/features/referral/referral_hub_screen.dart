@@ -164,7 +164,16 @@ class ReferralHubScreen extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           // ── Accumulated Sese Credits + Web-Only Withdraw Card ────────────
-          StreamBuilder<({bool enabled, double minAmount, String notice})>(
+          StreamBuilder<({bool isVerified, String memberId})>(
+            stream: _memberStatusStream(),
+            initialData: (
+              isVerified: user.isVerified,
+              memberId: user.sequentialId,
+            ),
+            builder: (context, memberSnap) {
+              final memberState = memberSnap.data ??
+                  (isVerified: user.isVerified, memberId: user.sequentialId);
+              return StreamBuilder<({bool enabled, double minAmount, String notice})>(
             stream: _withdrawalConfigStream(),
             initialData: (
               enabled: true,
@@ -178,8 +187,9 @@ class ReferralHubScreen extends StatelessWidget {
                 stream: _seseCreditsStream(),
                 builder: (context, snap) {
                   final credits = snap.data ?? 0.0;
-                  final canWithdraw =
-                      cfg.enabled && credits >= cfg.minAmount;
+                  final canWithdraw = memberState.isVerified &&
+                      cfg.enabled &&
+                      credits >= cfg.minAmount;
                   final remaining = (cfg.minAmount - credits).clamp(0.0, cfg.minAmount);
                   return Card(
                     color: Colors.amber.shade50.withValues(alpha: 0.9),
@@ -264,11 +274,13 @@ class ReferralHubScreen extends StatelessWidget {
                           const SizedBox(height: 10),
                           if (kIsWeb)
                             Text(
-                              !cfg.enabled
-                                  ? 'Referral withdrawals are temporarily paused.'
-                                  : credits < cfg.minAmount
-                                      ? 'Minimum withdrawal balance is ₦${cfg.minAmount.toStringAsFixed(2)} — earn ₦${remaining.toStringAsFixed(2)} more to withdraw.'
-                                      : 'Eligible to withdraw (minimum ₦${cfg.minAmount.toStringAsFixed(2)}). Transfers process within 24–72 working hours.',
+                              !memberState.isVerified
+                                  ? 'Verify your profile to unlock referral withdrawals (minimum ₦${cfg.minAmount.toStringAsFixed(2)}). You can still refer friends and watch your balance grow.'
+                                  : !cfg.enabled
+                                      ? 'Referral withdrawals are temporarily paused.'
+                                      : credits < cfg.minAmount
+                                          ? 'Minimum withdrawal balance is ₦${cfg.minAmount.toStringAsFixed(2)} — earn ₦${remaining.toStringAsFixed(2)} more to withdraw.'
+                                          : 'Eligible to withdraw (minimum ₦${cfg.minAmount.toStringAsFixed(2)}). Transfers process within 24–72 working hours.',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
@@ -277,7 +289,9 @@ class ReferralHubScreen extends StatelessWidget {
                             )
                           else
                             Text(
-                              'Manage referral payouts on web at sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).',
+                              !memberState.isVerified
+                                  ? 'Verify your profile to unlock referral withdrawals on sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).'
+                                  : 'Manage referral payouts on web at sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Colors.grey.shade700,
@@ -289,6 +303,8 @@ class ReferralHubScreen extends StatelessWidget {
                   );
                 },
               );
+            },
+          );
             },
           ),
           const SizedBox(height: 12),
@@ -448,10 +464,9 @@ class ReferralHubScreen extends StatelessWidget {
             builder: (context, snap) {
               final state = snap.data ??
                   (isVerified: user.isVerified, memberId: user.sequentialId);
-              final isVerifiedWithId =
-                  state.isVerified && state.memberId.isNotEmpty;
+              final hasMemberId = state.memberId.isNotEmpty;
 
-              if (!isVerifiedWithId) {
+              if (!hasMemberId) {
                 return Card(
                   key: const Key('referral_verification_prompt_card'),
                   shape: RoundedRectangleBorder(

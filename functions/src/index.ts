@@ -170,6 +170,9 @@ export {
   onHubCustomerReviewAlert,
   onHubVehicleReviewAlert,
   onHubAgentApplicationAlert,
+  onAdminApplicationSubmitted,
+  onFamilyLinkWritten,
+  onSosAlertWritten,
   onHubLowRatingAlert,
   onHubWithdrawalRequestAlert,
 } from "./hubAlerts";

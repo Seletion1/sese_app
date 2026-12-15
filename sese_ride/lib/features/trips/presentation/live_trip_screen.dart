@@ -1502,8 +1502,16 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
           if (!mounted) return;
           final list = <_NearbyDriverMarker>[];
           final stageRadius = _activeStageRadiusKm;
+          final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
           for (final doc in snapshot.docs) {
+            if (doc.id == widget.trip.customerId ||
+                (myUid.isNotEmpty && doc.id == myUid)) {
+              continue;
+            }
             final data = doc.data();
+            if (data['isAvailable'] == false) continue;
+            final busyTripId = (data['activeTripId'] ?? '').toString().trim();
+            if (busyTripId.isNotEmpty) continue;
             final fix = data['lastFix'] as Map<String, dynamic>?;
             final lat = safeNum(fix?['latitude'])?.toDouble() ??
                 safeNum(data['lat'])?.toDouble();
