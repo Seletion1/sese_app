@@ -172,7 +172,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                 SettingsTile(
                   tooltipId: 'menu_trip_history',
                   userId: widget.user.uid,
-                  leading: const Icon(Icons.history),
+                  leading: const Icon(Icons.history, color: AppColors.seseGold),
                   title: 'Trip history',
                   infoDescription: 'Completed trips and ride receipts appear here.',
                   onTap: () => widget.onSelectTab?.call(0),
@@ -255,9 +255,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                     showVerified
                         ? Icons.verified
                         : Icons.verified_outlined,
-                    color: showVerified
-                        ? AppColors.seseGold
-                        : null,
+                    color: AppColors.seseGold,
                   ),
                   title: (driverVerified && !isVerified)
                       ? 'Account Verified'
@@ -297,7 +295,8 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                 // not inline — the profile stays focused on identity.
                 SettingsTile(
                   tileKey: const Key('customer_settings_tile'),
-                  leading: const Icon(Icons.settings_outlined),
+                  leading: const Icon(Icons.settings_outlined,
+                      color: AppColors.seseGold),
                   title: 'Settings',
                   infoDescription: 'Theme, phone privacy, and account security.',
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(
@@ -312,7 +311,8 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
 
                 // ── Support ───────────────────────────────────────────────
                 ListTile(
-                  leading: const Icon(Icons.help_outline),
+                  leading: const Icon(Icons.help_outline,
+                      color: AppColors.seseGold),
                   title: Builder(
                     builder: (ctx) => Row(children: [
                       const Text('Help & Support'),
@@ -381,7 +381,8 @@ Future<void> showSupportContactSheet(BuildContext context, AppUser user) {
               ),
               ListTile(
                 key: const Key('chat_support_ai_tile'),
-                leading: const Icon(Icons.smart_toy_outlined),
+                leading: const Icon(Icons.smart_toy_outlined,
+                    color: AppColors.seseGold),
                 title: const Text('Chat with SeSe Assistant'),
                 subtitle: const Text('Live AI help + human agent backup'),
                 trailing: const Icon(Icons.chevron_right),
