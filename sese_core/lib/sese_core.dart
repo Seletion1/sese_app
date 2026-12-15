@@ -25,6 +25,7 @@ export 'models/dispatch_tuning.dart';
 export 'services/admin_application_service.dart';
 export 'services/family_profile_service.dart';
 export 'services/sos_service.dart';
+export 'services/turn_by_turn_navigation_engine.dart';
 export 'models/pricing_config.dart';
 export 'models/driver_verification.dart';
 export 'models/field_review_status.dart';

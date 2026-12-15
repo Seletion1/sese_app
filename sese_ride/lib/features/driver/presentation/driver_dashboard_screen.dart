@@ -36,6 +36,7 @@ import 'widgets/incoming_offer_sheet.dart';
 import 'widgets/order_feed.dart';
 import 'widgets/order_pool_sheet.dart';
 import 'widgets/slide_to_offline.dart';
+import 'widgets/turn_by_turn_banner.dart';
 import '../../payments/sese_service.dart';
 import 'earnings_screen.dart';
 import '../services/earnings_service.dart';
@@ -278,6 +279,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       _lastTrackedStatus = null;
       _activeRoutePoints = [];
     });
+    TurnByTurnNavigationEngine.instance.reset();
     _collapseActiveTripSheet();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -312,6 +314,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     final destLat = isDropoffStage ? active.dropoffLat : active.pickupLat;
     final destLng = isDropoffStage ? active.dropoffLng : active.pickupLng;
     if (destLat == 0.0 || destLng == 0.0) return;
+
+    // Keep the in-app Turn-by-Turn voice & maneuver engine synced with the active leg
+    unawaited(
+      TurnByTurnNavigationEngine.instance.syncActiveTripLeg(
+        routeKey: '${active.tripId}_${isDropoffStage ? 'dropoff' : 'pickup'}',
+        driverLat: _driverPosition.latitude,
+        driverLng: _driverPosition.longitude,
+        destLat: destLat,
+        destLng: destLng,
+      ),
+    );
 
     final dest = LatLng(destLat, destLng);
     final now = DateTime.now();
@@ -716,6 +729,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     _networkReconnectSub?.cancel();
     _pushMessageSub?.cancel();
     _tripReconciliationHeartbeatTimer?.cancel();
+    TurnByTurnNavigationEngine.instance.reset();
     super.dispose();
   }
 
@@ -981,6 +995,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
             _currentSpeedKmh = speedKmh;
             _driverBearing = nextBearing;
           });
+
+          if (_currentActiveTrip != null &&
+              TurnByTurnNavigationEngine.instance.isNavigating) {
+            TurnByTurnNavigationEngine.instance.updateDriverPosition(
+              driverLat: pos.latitude,
+              driverLng: pos.longitude,
+            );
+          }
 
           // Persist GPS fix for zero-latency cold-start map centering.
           DriverSessionCache.instance.saveGpsFix(pos.latitude, pos.longitude);
@@ -2441,6 +2463,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           if (_activeRoutePoints.isNotEmpty) {
             _activeRoutePoints = [];
           }
+          if (TurnByTurnNavigationEngine.instance.isNavigating) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              TurnByTurnNavigationEngine.instance.reset();
+            });
+          }
         }
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final double screenH = MediaQuery.sizeOf(context).height;
@@ -2528,6 +2555,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 16),
                               child: _buildCashSettlementBanner(active),
+                            ),
+                          ] else if (active != null &&
+                              active.status != TripStatus.completed &&
+                              active.status != TripStatus.cancelled) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 14),
+                              child: TurnByTurnBanner(),
                             ),
                           ] else if (active == null) ...[
                             Padding(
@@ -2657,6 +2691,18 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                     ],
                   ),
                 ),
+              ),
+
+            // Floating Voice Guidance Speaker Toggle positioned above the Navigate pill
+            if (active != null &&
+                (active.status == TripStatus.driverAccepted ||
+                    active.status == TripStatus.driverArriving ||
+                    active.status == TripStatus.driverArrived ||
+                    active.status == TripStatus.inProgress))
+              Positioned(
+                right: 14,
+                bottom: _navigateButtonBottom(context) + 54,
+                child: const NavigationSpeakerToggleButton(),
               ),
 
             // Floating "Navigate" button dynamically anchored just above the top-right
@@ -2877,22 +2923,30 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           ),
         );
 
-        // Road-snapped turn-by-turn route polyline path
+        // Road-snapped turn-by-turn route polyline path (never draw a straight line)
         if (_driverPosition.latitude != 0.0 &&
             _driverPosition.longitude != 0.0) {
-          final isFallback =
-              _activeRoutePoints.isEmpty || _activeRouteIsFallback;
-          final routePoints = _activeRoutePoints.isNotEmpty
-              ? _activeRoutePoints
-              : [_driverPosition, destPoint];
-          polylines.add(
-            SeSeMapView.route(
-              points: routePoints,
-              color: AppColors.seseGold,
-              width: 6,
-              isDashed: isFallback,
-            ),
-          );
+          final tbtCoords = TurnByTurnNavigationEngine.instance.routeCoordinates;
+          final List<LatLng> routePoints;
+          if (_activeRoutePoints.length >= 2 && !_activeRouteIsFallback) {
+            routePoints = _activeRoutePoints;
+          } else if (tbtCoords.length >= 2) {
+            routePoints = tbtCoords
+                .map((c) => LatLng(c.lat, c.lng))
+                .toList(growable: false);
+          } else {
+            routePoints = const [];
+          }
+          if (routePoints.length >= 2) {
+            polylines.add(
+              SeSeMapView.route(
+                points: routePoints,
+                color: AppColors.seseGold,
+                width: 6,
+                isDashed: false,
+              ),
+            );
+          }
         }
       }
     }
@@ -2900,10 +2954,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     // Always render the driver's custom rotated top-down vehicle icon (both
     // idle and during active trips — never a blue GPS dot or teardrop pin).
     if (_driverPosition.latitude != 0.0 && _driverPosition.longitude != 0.0) {
+      final snapped = hasActiveTrip
+          ? TurnByTurnNavigationEngine.instance.snappedDriverCoord
+          : null;
+      final markerPoint = snapped != null
+          ? LatLng(snapped.lat, snapped.lng)
+          : _driverPosition;
       markers.add(
         SeSeMapView.pin(
           id: 'driver_self',
-          point: _driverPosition,
+          point: markerPoint,
           color: AppColors.seseGold,
           label: vehicleLabel,
           bearing: _driverBearing,

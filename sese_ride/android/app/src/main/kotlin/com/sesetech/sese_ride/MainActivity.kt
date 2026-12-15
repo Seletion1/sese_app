@@ -11,7 +11,9 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import androidx.core.view.WindowCompat
+import java.util.Locale
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -21,6 +23,7 @@ import android.view.WindowManager
 class MainActivity : FlutterActivity() {
 
     private var driverWakeChannel: MethodChannel? = null
+    private var navTts: TextToSpeech? = null
     private var pendingWakeOrder: Map<String, String>? = null
     private var pendingCallAction: Map<String, String>? = null
 
@@ -61,6 +64,13 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         setAppInForeground(false)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        navTts?.stop()
+        navTts?.shutdown()
+        navTts = null
+        super.onDestroy()
     }
 
     private fun setAppInForeground(inForeground: Boolean) {
@@ -176,6 +186,31 @@ class MainActivity : FlutterActivity() {
                 }
                 "initializeMapbox", "setMapboxToken" -> {
                     // Mapbox options / token injection handler
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.sesetech.sese/tts").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "speak" -> {
+                    val text = call.argument<String>("text")?.trim().orEmpty()
+                    if (text.isNotEmpty()) {
+                        if (navTts == null) {
+                            navTts = TextToSpeech(applicationContext) { status ->
+                                if (status == TextToSpeech.SUCCESS) {
+                                    navTts?.language = Locale.US
+                                    navTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sese_nav")
+                                }
+                            }
+                        } else {
+                            navTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sese_nav")
+                        }
+                    }
+                    result.success(true)
+                }
+                "stop" -> {
+                    navTts?.stop()
                     result.success(true)
                 }
                 else -> result.notImplemented()
