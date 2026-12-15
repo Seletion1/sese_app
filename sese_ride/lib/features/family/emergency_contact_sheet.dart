@@ -111,13 +111,12 @@ class _MinorEmergencyContactSheetState
     final cs = theme.colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 14, 20, bottomInset + 20),
+    return Material(
+      color: theme.scaffoldBackgroundColor,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      clipBehavior: Clip.antiAlias,
       child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 14, 20, bottomInset + 20),
         child: Form(
           key: _formKey,
           child: Column(
