@@ -61,10 +61,30 @@ class DriverToCustomerSync {
       final userSnap = await userRef.get();
       final user = userSnap.data() ?? {};
 
-      await userRef.set(
-        buildMirrorUpdate(driver: driver!, user: user),
-        SetOptions(merge: true),
-      );
+      // Exclude server-authoritative verification/phone fields that Firestore
+      // rules restrict to backend Cloud Functions (`isVerifiedCustomer`,
+      // `customerVerificationStatus`, `phoneNumber`, `phoneNumberE164`) so client
+      // syncs never hit PERMISSION_DENIED.
+      final mirror = buildMirrorUpdate(driver: driver!, user: user)
+        ..remove(CustomerVerification.fieldStatus)
+        ..remove(CustomerVerification.fieldIsVerified)
+        ..remove(CustomerVerification.fieldRejectionReason)
+        ..remove('phoneNumber')
+        ..remove('phoneNumberE164');
+
+      final existingKyc = (user[CustomerVerification.fieldKycData] as Map?)
+              ?.map((k, v) => MapEntry(k.toString(), v)) ??
+          const <String, dynamic>{};
+      final nextKyc = (mirror[CustomerVerification.fieldKycData] as Map?)
+              ?.map((k, v) => MapEntry(k.toString(), v)) ??
+          const <String, dynamic>{};
+      if (mapEquals(existingKyc, nextKyc)) {
+        mirror.remove(CustomerVerification.fieldKycData);
+      }
+
+      if (mirror.isNotEmpty) {
+        await userRef.set(mirror, SetOptions(merge: true));
+      }
       return true;
     } catch (e) {
       debugPrint('DriverToCustomerSync: sync skipped ($e)');
