@@ -364,6 +364,38 @@ class MainActivity : FlutterActivity() {
                         FloatingBubbleService.hide(applicationContext)
                         result.success(true)
                     }
+                    "vibrate" -> {
+                        val durationMs = ((call.argument<Number>("durationMs")?.toLong()) ?: 420L)
+                            .coerceIn(50L, 1500L)
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val mgr = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+                                mgr?.defaultVibrator?.vibrate(
+                                    android.os.VibrationEffect.createOneShot(
+                                        durationMs,
+                                        android.os.VibrationEffect.DEFAULT_AMPLITUDE,
+                                    )
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    vibrator?.vibrate(
+                                        android.os.VibrationEffect.createOneShot(
+                                            durationMs,
+                                            android.os.VibrationEffect.DEFAULT_AMPLITUDE,
+                                        )
+                                    )
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    vibrator?.vibrate(durationMs)
+                                }
+                            }
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     "bringAppToForeground" -> {
                         try {
                             configureLockScreenFlags()

@@ -45,6 +45,9 @@ class SosShieldButton extends StatefulWidget {
 
 class _SosShieldButtonState extends State<SosShieldButton>
     with TickerProviderStateMixin {
+  static const _nativeWakeChannel =
+      MethodChannel('com.sesetech.sese_ride/driver_wake');
+
   late final AnimationController _holdCtrl;
   late final AnimationController _pulseCtrl;
   Timer? _holdHapticTimer;
@@ -152,12 +155,26 @@ class _SosShieldButtonState extends State<SosShieldButton>
     _showHintBriefly();
   }
 
+  static Future<void> _triggerSilentVibration({int durationMs = 420}) async {
+    try {
+      await _nativeWakeChannel.invokeMethod<bool>(
+        'vibrate',
+        {'durationMs': durationMs},
+      );
+    } catch (_) {}
+    await HapticFeedback.vibrate();
+    await HapticFeedback.heavyImpact();
+  }
+
   Future<void> _openSosCountdownOverlay() async {
     if (!mounted || _isCountdownOpen || _isFiring) return;
     _isCountdownOpen = true;
     try {
-      HapticFeedback.vibrate();
-      HapticFeedback.heavyImpact();
+      // Strong silent vibration fires immediately when 2.5s/triple-tap completes,
+      // before the 3-2-1 countdown overlay starts counting.
+      await _triggerSilentVibration(durationMs: 420);
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      if (!mounted) return;
       final shouldFire = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
@@ -533,8 +550,8 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
   @override
   void initState() {
     super.initState();
-    HapticFeedback.vibrate();
-    HapticFeedback.heavyImpact();
+    // Leading silent vibration already played right before countdown appeared;
+    // pulse cleanly on each countdown tick (2, 1, and final dispatch).
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -542,12 +559,10 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
       }
       if (_secondsLeft <= 1) {
         t.cancel();
-        HapticFeedback.vibrate();
-        HapticFeedback.heavyImpact();
+        unawaited(_SosShieldButtonState._triggerSilentVibration(durationMs: 260));
         Navigator.of(context).pop(true);
       } else {
-        HapticFeedback.vibrate();
-        HapticFeedback.heavyImpact();
+        unawaited(_SosShieldButtonState._triggerSilentVibration(durationMs: 200));
         setState(() => _secondsLeft--);
       }
     });
