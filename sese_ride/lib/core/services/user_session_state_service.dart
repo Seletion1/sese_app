@@ -224,7 +224,7 @@ class UserSessionStateService {
   }) async {
     if (stopServices) {
       try {
-        await DriverPresenceService.instance.onDriverSignOut();
+        await DriverPresenceService.instance.onDriverSignOut(userId: userId);
       } catch (_) {}
       try {
         await DriverWakeService.instance.clearSession();

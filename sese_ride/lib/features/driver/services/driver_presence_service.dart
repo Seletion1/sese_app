@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../settings/role_controller.dart';
+import 'driver_status_service.dart';
 import 'driver_wake_service.dart';
 
 /// Cross-Platform Driver Background Presence and Quick-Return Abstraction Service.
@@ -122,8 +125,71 @@ class DriverPresenceService {
   }
 
   /// Called when the driver signs out or switches away from Driver mode.
-  Future<void> onDriverSignOut() async {
+  ///
+  /// Ensures any active online driver session (`driver_status/{uid}` &
+  /// `drivers/{uid}`) is transitioned to `isOnline: false` on the backend
+  /// *before* FirebaseAuth revokes credentials so dispatched orders never target
+  /// a signed-out driver.
+  Future<void> onDriverSignOut({String? userId}) async {
+    await _ensureDriverOfflineOnBackend(userId);
     await onDriverOffline();
+  }
+
+  Future<void> _ensureDriverOfflineOnBackend(String? userId) async {
+    if (forceUnsupported) return;
+    try {
+      final authUid = fb.FirebaseAuth.instance.currentUser?.uid;
+      final targetUid =
+          (userId != null && userId.isNotEmpty) ? userId : (authUid ?? '');
+      if (targetUid.isEmpty || authUid != targetUid) return;
+
+      var shouldGoOffline = isOnline ||
+          (DriverSessionCache.instance.isOnline &&
+              DriverSessionCache.instance.driverUid == targetUid);
+      if (!shouldGoOffline) {
+        try {
+          final statusSnap = await FirebaseFirestore.instance
+              .collection('driver_status')
+              .doc(targetUid)
+              .get()
+              .timeout(const Duration(seconds: 3));
+          shouldGoOffline = statusSnap.data()?['isOnline'] == true;
+          if (!shouldGoOffline) {
+            final driverSnap = await FirebaseFirestore.instance
+                .collection('drivers')
+                .doc(targetUid)
+                .get()
+                .timeout(const Duration(seconds: 3));
+            shouldGoOffline = driverSnap.data()?['isOnline'] == true;
+          }
+        } catch (_) {}
+      }
+
+      if (!shouldGoOffline) return;
+
+      await PushNotificationService.unsubscribe('driver_$targetUid')
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      try {
+        await CloudFunctionsDriverStatusBackend()
+            .callGoOffline(driverId: targetUid)
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('DriverPresenceService: backend goOffline on sign-out skipped: $e');
+      }
+      DriverSessionCache.instance.saveSessionState(
+        isOnline: false,
+        driverUid: targetUid,
+        sessionId: '',
+        activeTripId: '',
+      );
+      await DriverWakeService.instance.syncForegroundServiceState(
+        isOnline: false,
+        hasActiveTrip: false,
+        driverUid: targetUid,
+      );
+    } catch (e) {
+      debugPrint('DriverPresenceService: _ensureDriverOfflineOnBackend error: $e');
+    }
   }
 
   /// Updates active trip status for background awareness.
