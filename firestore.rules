@@ -3315,20 +3315,27 @@ service cloud.firestore {
         (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null) &&
         (!('resolvedByUid' in request.resource.data) || request.resource.data.resolvedByUid == null);
 
-      allow update: if isValidSosAlert(request.resource.data) && (
-        isHubStaff() || isAdminAuthClaim() || isSuperAdmin() ||
-        (isAuthenticated() && isNotSuspended() &&
-         resource.data.triggeredByUid == request.auth.uid &&
-         request.resource.data.triggeredByUid == resource.data.triggeredByUid &&
-         request.resource.data.status in ['active', 'resolved'] &&
-         (resource.data.status == 'active' || request.resource.data.status == resource.data.status) &&
-         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-           'currentLocation', 'locationTrail', 'status', 'resolvedAt', 'resolvedByUid', 'updatedAt'
-         ]) &&
-         (!('resolvedByUid' in request.resource.data) ||
-          request.resource.data.resolvedByUid == null ||
-          request.resource.data.resolvedByUid == request.auth.uid))
-      );
+      // Split `allow update` into flat, independent rules (matching `allow read`
+      // above) so an alert owner streaming GPS or self-resolving does not evaluate
+      // `isHubStaff()` / `isAdminAuthClaim()` / `isSuperAdmin()` first and hit
+      // Firestore's 1,000-expression evaluation cap.
+      allow update: if isAuthenticated() && isNotSuspended() &&
+        resource.data.triggeredByUid == request.auth.uid &&
+        request.resource.data.triggeredByUid == resource.data.triggeredByUid &&
+        request.resource.data.status in ['active', 'resolved'] &&
+        (resource.data.status == 'active' || request.resource.data.status == resource.data.status) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'currentLocation', 'locationTrail', 'status', 'resolvedAt', 'resolvedByUid', 'updatedAt'
+        ]) &&
+        (!('resolvedByUid' in request.resource.data) ||
+         request.resource.data.resolvedByUid == null ||
+         request.resource.data.resolvedByUid == request.auth.uid) &&
+        isValidSosAlert(request.resource.data);
+
+      // Admin / Hub Staff update (note: `isAdminAuthClaim()` already includes
+      // `isSuperAdmin()`, avoiding duplicate evaluation before `isHubStaff()`).
+      allow update: if (isAdminAuthClaim() || isHubStaff()) &&
+        isValidSosAlert(request.resource.data);
 
       allow delete: if isSuperAdmin();
     }

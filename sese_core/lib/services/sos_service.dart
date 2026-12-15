@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:sese_core/models/family_link.dart';
@@ -11,10 +12,13 @@ import 'package:sese_core/services/family_profile_service.dart';
 class SosService {
   static final SosService instance = SosService();
   static const int maxSavedContacts = 5;
+  static const int _maxTrailPoints = 1950;
 
   final FirebaseFirestore? _customFirestore;
   Timer? _gpsStreamTimer;
   String? _streamingAlertId;
+  int _knownTrailCount = 0;
+  int _consecutivePermissionErrors = 0;
 
   /// True while an active SOS emergency GPS stream is running for the current user.
   bool get isSosStreamingActive => _streamingAlertId != null;
@@ -298,7 +302,10 @@ class SosService {
     };
 
     await docRef.set(payload);
-    _startGpsStreaming(alertId);
+    _startGpsStreaming(
+      alertId,
+      initialTrailCount: initialLoc != null ? 1 : 0,
+    );
 
     return SosAlert(
       alertId: alertId,
@@ -321,21 +328,46 @@ class SosService {
     );
   }
 
-  void _startGpsStreaming(String alertId) {
+  void _startGpsStreaming(String alertId, {int initialTrailCount = 0}) {
     stopGpsStreaming();
     _streamingAlertId = alertId;
+    _knownTrailCount = initialTrailCount;
+    _consecutivePermissionErrors = 0;
     _gpsStreamTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       final col = _alerts;
       if (col == null || _streamingAlertId != alertId) return;
+      if (_customFirestore == null) {
+        try {
+          if (FirebaseAuth.instance.currentUser == null) {
+            stopGpsStreaming();
+            return;
+          }
+        } catch (_) {}
+      }
       final point = await _captureCurrentGps();
       if (point == null) return;
       try {
-        await col.doc(alertId).update({
+        final updateData = <String, dynamic>{
           'currentLocation': point.toCurrentLocationMap(),
-          'locationTrail': FieldValue.arrayUnion([point.toTrailMap()]),
-        });
+        };
+        if (_knownTrailCount < _maxTrailPoints) {
+          updateData['locationTrail'] = FieldValue.arrayUnion([point.toTrailMap()]);
+          _knownTrailCount++;
+        }
+        await col.doc(alertId).update(updateData);
+        _consecutivePermissionErrors = 0;
       } catch (e) {
         debugPrint('SosService GPS stream tick error: $e');
+        if (e is FirebaseException) {
+          if (e.code == 'not-found') {
+            stopGpsStreaming();
+          } else if (e.code == 'permission-denied') {
+            _consecutivePermissionErrors++;
+            if (_consecutivePermissionErrors >= 3) {
+              stopGpsStreaming();
+            }
+          }
+        }
       }
     });
   }
@@ -344,6 +376,8 @@ class SosService {
     _gpsStreamTimer?.cancel();
     _gpsStreamTimer = null;
     _streamingAlertId = null;
+    _knownTrailCount = 0;
+    _consecutivePermissionErrors = 0;
   }
 
   /// Marks an active SOS alert as resolved and stops GPS streaming.
@@ -379,8 +413,12 @@ class SosService {
       }
       final doc = snap.docs.first;
       final alert = SosAlert.fromMap(doc.id, doc.data());
+      _knownTrailCount = alert.locationTrail.length;
       if (_streamingAlertId != alert.alertId) {
-        _startGpsStreaming(alert.alertId);
+        _startGpsStreaming(
+          alert.alertId,
+          initialTrailCount: alert.locationTrail.length,
+        );
       }
       return alert;
     }).handleError((_) => null);

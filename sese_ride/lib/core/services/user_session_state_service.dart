@@ -202,6 +202,7 @@ class UserSessionStateService {
         } catch (_) {}
       }
       AwarenessTooltipService.instance.resetSession();
+      SosService.instance.stopGpsStreaming();
       PushNotificationService.incomingOfferNotifier.value = null;
       LocationService.clearRouteCache();
     }
