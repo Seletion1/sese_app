@@ -250,9 +250,11 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   String? _gpsDropoffAddress;
 
   // Monotonic request-sequence counters guard against out-of-order async
-  // reverse-geocode responses overwriting a newer coordinate or user edit.
+  // reverse-geocode or autocomplete responses overwriting a newer edit/selection.
   int _pickupGeocodeSeq = 0;
   int _dropoffGeocodeSeq = 0;
+  int _pickupSearchEpoch = 0;
+  int _dropoffSearchEpoch = 0;
   VoidCallback? _mapConfigListener;
   StreamSubscription<void>? _networkReconnectSub;
 
@@ -1205,11 +1207,14 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   Future<void> _searchHybrid(String query, {required bool forPickup}) async {
     final timer = forPickup ? _pickupDebounceTimer : _debounceTimer;
     if (timer?.isActive ?? false) timer!.cancel();
+    final epoch = forPickup ? ++_pickupSearchEpoch : ++_dropoffSearchEpoch;
 
     final clean = query.trim();
     if (clean.isEmpty) {
       final recents = await _loadLocalFrequentAndRecent();
-      if (!mounted) return;
+      if (!mounted || epoch != (forPickup ? _pickupSearchEpoch : _dropoffSearchEpoch)) {
+        return;
+      }
       setState(() {
         _suggestingForPickup = forPickup;
         _suggestions = recents;
@@ -1230,6 +1235,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     if (!inTestMode) {
       // 1. Fast local search from local cache (0 API calls)
       final localMatches = await _recents.searchLocal(clean, limit: 6);
+      if (!mounted || epoch != (forPickup ? _pickupSearchEpoch : _dropoffSearchEpoch)) {
+        return;
+      }
       final localSuggestions = <PlaceSuggestion>[];
 
       for (final loc in localMatches) {
@@ -1281,7 +1289,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     // 3. User typed a novel query that does not match local history:
     // Debounce and trigger external map autocomplete queries.
     final newTimer = Timer(const Duration(milliseconds: 350), () async {
-      if (!mounted) return;
+      if (!mounted || epoch != (forPickup ? _pickupSearchEpoch : _dropoffSearchEpoch)) {
+        return;
+      }
       // In widget-test environments (detected via tile-provider override seam),
       // setting _isLoadingSuggestions = true renders a CircularProgressIndicator
       // in the overlay which blocks pumpAndSettle indefinitely. Skip the spinner
@@ -1303,7 +1313,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         biasLatLng: bias,
       );
 
-      if (!mounted) return;
+      if (!mounted || epoch != (forPickup ? _pickupSearchEpoch : _dropoffSearchEpoch)) {
+        return;
+      }
       setState(() {
         _suggestingForPickup = forPickup;
         _suggestions = results;
@@ -1435,12 +1447,19 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
 
   /// Explicit user selection: populate text & lock lat/lng.
   void _applyResolvedSuggestion(String address, LatLng latLng) {
+    _debounceTimer?.cancel();
+    _dropoffSearchEpoch++;
     _dropoffGeocodeSeq++;
     _isSelectingSuggestion = true;
-    _dropoffController.text = address;
-    _dropoffLatLng = latLng;
     _resolvedDropoffQuery = address;
+    _dropoffLatLng = latLng;
     _dropoffGeocoding = false;
+
+    FocusScope.of(context).unfocus();
+    _dropoffController.value = TextEditingValue(
+      text: address,
+      selection: TextSelection.collapsed(offset: address.length),
+    );
 
     setState(() {
       _suggestions = [];
@@ -1448,7 +1467,6 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     });
 
     _hideSuggestionsOverlay();
-    FocusScope.of(context).unfocus();
     _isSelectingSuggestion = false;
     _updateMapBoundsAndRoute();
   }
@@ -1523,12 +1541,19 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
   /// Populates the pickup field with a resolved address and coordinates,
   /// then updates the route preview.
   void _applyResolvedPickupSuggestion(String address, LatLng latLng) {
+    _pickupDebounceTimer?.cancel();
+    _pickupSearchEpoch++;
     _pickupGeocodeSeq++;
     _isSelectingPickupSuggestion = true;
     _resolvedPickupQuery = address; // lock before setText to silence listener
-    _pickupController.text = address;
     _pickupLatLng = latLng;
     _pickupGeocoding = false;
+
+    FocusScope.of(context).unfocus();
+    _pickupController.value = TextEditingValue(
+      text: address,
+      selection: TextSelection.collapsed(offset: address.length),
+    );
 
     setState(() {
       _suggestions = [];
@@ -1536,7 +1561,6 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
     });
 
     _hideSuggestionsOverlay();
-    FocusScope.of(context).unfocus();
     _isSelectingPickupSuggestion = false;
     _updateMapBoundsAndRoute();
   }
@@ -2679,7 +2703,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
               isLoadingRoute: _fetchingRoute && _previewMatchesLive,
               distanceM: _previewMatchesLive ? _routeDistanceM : 0,
               durationS: _previewMatchesLive ? _routeDurationS : 0,
-              padding: _isAddressCardCollapsed ? 96.0 : 130.0,
+              padding: _isAddressCardCollapsed ? 112.0 : 130.0,
             ),
           )
         else
@@ -2934,6 +2958,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                   child: TextField(
                     controller: _pickupController,
                     focusNode: _pickupFocusNode,
+                    autofillHints: const <String>[AutofillHints.fullStreetAddress],
+                    enableSuggestions: false,
+                    autocorrect: false,
                     style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       labelText: 'Pickup Location',
@@ -2993,6 +3020,9 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                   child: TextField(
                     controller: _dropoffController,
                     focusNode: _dropoffFocusNode,
+                    autofillHints: const <String>[AutofillHints.fullStreetAddress],
+                    enableSuggestions: false,
+                    autocorrect: false,
                     style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       labelText: 'Destination / Drop-off',
@@ -4992,7 +5022,7 @@ class _RouteMapPreviewState extends State<_RouteMapPreview> {
       // ignore: discarded_futures
       widget.routePoints.length >= 2
           ? _mapController.fitPolyline(
-              widget.routePoints,
+              [widget.pickup, ...widget.routePoints, widget.dropoff!],
               padding: widget.padding,
             )
           : _mapController.fitPoints(
