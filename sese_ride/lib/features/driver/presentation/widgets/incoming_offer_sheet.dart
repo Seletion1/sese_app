@@ -438,21 +438,20 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
                                 ),
                             ],
                             polylines: [
-                              if (_routePoints.isNotEmpty)
+                              if (_routePoints.isNotEmpty && !_routeIsFallback)
                                 SeSeMapView.route(
                                   points: _routePoints,
-                                  color: Colors.green.shade700,
+                                  color: AppColors.seseGold,
                                   width: 5,
                                   id: 'offer-route',
-                                  isDashed: _routeIsFallback,
                                 ),
-                              if (_driverLegPoints.isNotEmpty)
+                              if (_driverLegPoints.isNotEmpty &&
+                                  !_driverLegIsFallback)
                                 SeSeMapView.route(
                                   points: _driverLegPoints,
-                                  color: Colors.blue,
+                                  color: AppColors.seseGold.withValues(alpha: 0.7),
                                   width: 4,
                                   id: 'driver-leg',
-                                  isDashed: _driverLegIsFallback,
                                 ),
                             ],
                           );
