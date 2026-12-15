@@ -248,13 +248,24 @@ class _DriverHomeShellState extends State<DriverHomeShell>
                       ],
                     ),
                     if (_currentIndex == 1)
-                      Positioned(
-                        top: 68,
-                        right: 14,
-                        child: SosShieldButton(
-                          user: widget.user,
-                          role: 'driver',
-                        ),
+                      AnimatedBuilder(
+                        animation: TurnByTurnNavigationEngine.instance,
+                        builder: (context, _) {
+                          final navBannerVisible =
+                              TurnByTurnNavigationEngine.instance.isNavigating;
+                          final topOffset = navBannerVisible
+                              ? MediaQuery.paddingOf(context).top + 162.0
+                              : 68.0;
+                          return Positioned(
+                            top: topOffset,
+                            right: 14,
+                            child: SosShieldButton(
+                              user: widget.user,
+                              role: 'driver',
+                              isOnActiveTrip: navBannerVisible,
+                            ),
+                          );
+                        },
                       ),
                   ],
                 ),
