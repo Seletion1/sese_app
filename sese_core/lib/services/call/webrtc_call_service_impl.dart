@@ -194,7 +194,8 @@ class WebRtcCallServiceImpl implements ICallService {
           }
 
           final ageSeconds = now.difference(docCreatedAt).inSeconds;
-          if (ageSeconds > 45) {
+          // Expire genuinely stale ringing calls (46s..30m), ignoring large device-vs-server clock skew
+          if (ageSeconds > 45 && ageSeconds < 1800) {
             debugPrint(
               '[InAppCall] Expiring stale ringing call ${doc.id} (age=${ageSeconds}s)',
             );
@@ -886,10 +887,11 @@ class WebRtcCallServiceImpl implements ICallService {
         throw Exception('Call session has already ended or was dismissed.');
       }
 
-      // Guard against answering an expired call (> 45s)
+      // Guard against answering an expired call (46s..30m), ignoring large device-vs-server clock skew
       if (data['createdAt'] is Timestamp) {
         final created = (data['createdAt'] as Timestamp).toDate();
-        if (DateTime.now().difference(created).inSeconds > 45) {
+        final ageSec = DateTime.now().difference(created).inSeconds;
+        if (ageSec > 45 && ageSec < 1800) {
           unawaited(callDocRef.update({
             'status': 'missed',
             'endedAt': FieldValue.serverTimestamp(),
