@@ -16,6 +16,9 @@ class SosService {
   Timer? _gpsStreamTimer;
   String? _streamingAlertId;
 
+  /// True while an active SOS emergency GPS stream is running for the current user.
+  bool get isSosStreamingActive => _streamingAlertId != null;
+
   SosService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
 
   FirebaseFirestore? get _db {

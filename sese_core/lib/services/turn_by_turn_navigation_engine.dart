@@ -4,6 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'call/call_service_manager.dart';
+import 'call/i_call_service.dart';
+import 'sos_service.dart';
+
 /// Single road maneuver step for in-app Turn-by-Turn Navigation.
 /// 1-to-1 Dart parity with `GooglePlacesService.NavigationStep` in `seseRide`.
 class NavigationManeuverStep {
@@ -282,6 +286,14 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     double distanceMeters,
   ) {
     if (_isMuted) return;
+    // Never interrupt an active in-app VoIP call or active SOS alert audio
+    final callState = CallServiceManager.instance.currentState;
+    if (callState != CallState.idle &&
+        callState != CallState.ended &&
+        callState != CallState.error) {
+      return;
+    }
+    if (SosService.instance.isSosStreamingActive) return;
     if (DateTime.now().difference(_lastSpokenAt).inSeconds < 4) return;
 
     String? key;
