@@ -290,8 +290,8 @@ class ReferralHubScreen extends StatelessWidget {
                           else
                             Text(
                               !memberState.isVerified
-                                  ? 'Verify your profile to unlock referral withdrawals on sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).'
-                                  : 'Manage referral payouts on web at sesetech.com (minimum ₦${cfg.minAmount.toStringAsFixed(0)}).',
+                                  ? 'Verify your profile to unlock referral withdrawals on sesetech.com.'
+                                  : 'Manage referral payouts on web at sesetech.com.',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Colors.grey.shade700,
