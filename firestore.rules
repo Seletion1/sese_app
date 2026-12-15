@@ -3223,13 +3223,28 @@ service cloud.firestore {
           isOptionalBoundedSosString(data, 'resolvedByUid', 128);
       }
 
-      allow read: if (isAuthenticated() && isNotSuspended() && (
-          resource.data.triggeredByUid == request.auth.uid ||
-          request.auth.uid in resource.data.notifiedContactUids ||
-          (getCallerPhoneNormalized().size() >= 8 &&
-           getCallerPhoneNormalized() in resource.data.notifiedContactPhones)
-        )) ||
-        isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+      // Split `allow read` into flat, independent rules so Firestore's static
+      // query planner can prove each query shape (`triggeredByUid == uid`,
+      // `notifiedContactUids array-contains uid`, and
+      // `notifiedContactPhones array-contains phone`) without evaluating
+      // unrelated branches or failing on unprovable helper indirection.
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        resource.data.triggeredByUid == request.auth.uid;
+
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        request.auth.uid in resource.data.notifiedContactUids;
+
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        getCallerPhoneNormalized().size() >= 8 &&
+        getCallerPhoneNormalized() in resource.data.notifiedContactPhones;
+
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        ('phone_number' in request.auth.token) &&
+        request.auth.token.phone_number is string &&
+        request.auth.token.phone_number.size() >= 8 &&
+        request.auth.token.phone_number in resource.data.notifiedContactPhones;
+
+      allow read: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
 
       allow create: if isAuthenticated() && isNotSuspended() &&
         isValidSosAlert(request.resource.data) &&
