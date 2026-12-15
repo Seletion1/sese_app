@@ -11,9 +11,9 @@ import 'live_sos_tracking_screen.dart';
 ///   - Single Tap: Shows a 2.5s floating hint ("Hold SOS for 2.5s or tap 3 times quickly for Emergency")
 ///     with an optional button to open Emergency Contacts & Safety. Never triggers SOS.
 ///   - Method A — Press-and-Hold (2.5s): Draws a circular progress ring with light haptic ticks
-///     every 0.5s; lifting early cancels cleanly; completing 2.5s plays strong vibration + alert
-///     tone and opens the 3-second Emergency Countdown Overlay (`Cancel — False Alarm` to abort).
-///   - Method B — Rapid Triple-Tap (3 taps within 1.5s): Plays strong vibration + alert tone and
+///     every 0.5s; lifting early cancels cleanly; completing 2.5s triggers strong silent vibration
+///     and opens the 3-second Emergency Countdown Overlay (`Cancel — False Alarm` to abort).
+///   - Method B — Rapid Triple-Tap (3 taps within 1.5s): Triggers strong silent vibration and
 ///     opens the same 3-second Emergency Countdown Overlay.
 ///   - Active SOS State: Shows a pulsing glow + "LIVE" badge; tapping/holding NEVER duplicates
 ///     an SOS alert and instead reopens the existing "SOS Alert Active" sheet.
@@ -158,7 +158,6 @@ class _SosShieldButtonState extends State<SosShieldButton>
     try {
       HapticFeedback.vibrate();
       HapticFeedback.heavyImpact();
-      SystemSound.play(SystemSoundType.alert);
       final shouldFire = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
@@ -536,7 +535,6 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
     super.initState();
     HapticFeedback.vibrate();
     HapticFeedback.heavyImpact();
-    SystemSound.play(SystemSoundType.alert);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -546,12 +544,10 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
         t.cancel();
         HapticFeedback.vibrate();
         HapticFeedback.heavyImpact();
-        SystemSound.play(SystemSoundType.alert);
         Navigator.of(context).pop(true);
       } else {
         HapticFeedback.vibrate();
         HapticFeedback.heavyImpact();
-        SystemSound.play(SystemSoundType.alert);
         setState(() => _secondsLeft--);
       }
     });
