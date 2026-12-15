@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
 import '../financial/sese_currency_formatter.dart';
@@ -80,6 +81,17 @@ class CountryCurrencyService {
 
   /// Fetches the daily cached exchange rates from `system_config/exchange_rates`.
   Future<void> refreshCachedRates({FirebaseFirestore? firestore}) async {
+    if (firestore == null) {
+      try {
+        if (FirebaseAuth.instance.currentUser == null) {
+          // system_config/exchange_rates requires an authenticated session in
+          // Firestore rules; skip pre-auth fetch to avoid PERMISSION_DENIED noise.
+          return;
+        }
+      } catch (_) {
+        // FirebaseAuth may be uninitialized in isolated tests; continue safely.
+      }
+    }
     try {
       final db = firestore ?? FirebaseFirestore.instance;
       final snap = await db.doc('system_config/exchange_rates').get();

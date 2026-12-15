@@ -1327,6 +1327,7 @@ class _AuthGateState extends State<_AuthGate> {
         if (_credentialsSyncedUid != user.uid) {
           _credentialsSyncedUid = user.uid;
           unawaited(_initDynamicMapCredentials(force: true));
+          unawaited(CountryCurrencyService.instance.refreshCachedRates());
         }
 
         // Driver onboarding gate:

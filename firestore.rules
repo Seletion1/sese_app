@@ -1521,14 +1521,76 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Public dual-platform app release & force-update metadata (`/app_config/versions`).
+    // Non-sensitive public release metadata:
+    //   - iosLatestVersion: string (required, 1..32 chars)
+    //   - iosLatestBuild: int (required, >= 1 && <= 2147483647)
+    //   - androidLatestVersion: string (required, 1..32 chars)
+    //   - androidLatestBuild: int (required, >= 1 && <= 2147483647)
+    //   - maxBehindReleases: int (required, >= 1 && <= 50)
+    //   - iosStoreUrl: string (required, 1..512 chars, http(s)://)
+    //   - androidStoreUrl: string (required, 1..512 chars, http(s)://)
+    //   - updatedAt: timestamp (optional)
+    // Readable pre-login so UpdatePromptService (Android) and AppVersionService
+    // (iOS) can enforce the 3-release force-update check on launch without
+    // pre-auth PERMISSION_DENIED errors; writable only by Super Admins with
+    // strict schema, type, and range validation.
+    function isValidAppVersionsConfig(data) {
+      return data is map &&
+        data.keys().hasAll([
+          'iosLatestVersion', 'iosLatestBuild',
+          'androidLatestVersion', 'androidLatestBuild',
+          'maxBehindReleases', 'iosStoreUrl', 'androidStoreUrl'
+        ]) &&
+        data.keys().hasOnly([
+          'iosLatestVersion', 'iosLatestBuild',
+          'androidLatestVersion', 'androidLatestBuild',
+          'maxBehindReleases', 'iosStoreUrl', 'androidStoreUrl',
+          'updatedAt'
+        ]) &&
+        data.iosLatestVersion is string &&
+        data.iosLatestVersion.size() >= 1 &&
+        data.iosLatestVersion.size() <= 32 &&
+        data.iosLatestBuild is int &&
+        data.iosLatestBuild >= 1 &&
+        data.iosLatestBuild <= 2147483647 &&
+        data.androidLatestVersion is string &&
+        data.androidLatestVersion.size() >= 1 &&
+        data.androidLatestVersion.size() <= 32 &&
+        data.androidLatestBuild is int &&
+        data.androidLatestBuild >= 1 &&
+        data.androidLatestBuild <= 2147483647 &&
+        data.maxBehindReleases is int &&
+        data.maxBehindReleases >= 1 &&
+        data.maxBehindReleases <= 50 &&
+        data.iosStoreUrl is string &&
+        data.iosStoreUrl.size() >= 1 &&
+        data.iosStoreUrl.size() <= 512 &&
+        (data.iosStoreUrl.matches("^https://.*") || data.iosStoreUrl.matches("^http://.*")) &&
+        data.androidStoreUrl is string &&
+        data.androidStoreUrl.size() >= 1 &&
+        data.androidStoreUrl.size() <= 512 &&
+        (data.androidStoreUrl.matches("^https://.*") || data.androidStoreUrl.matches("^http://.*")) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /app_config/versions {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() &&
+        isValidAppVersionsConfig(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
     // Public-facing configuration documents (legal terms, app policies, etc.).
     // Any authenticated user may read; only Super Admins may write.
     // LegalConsentService reads app_config/legal_terms on startup; denying this
     // generates noisy PERMISSION_DENIED errors even though the service falls back
     // gracefully — granting read here silences the error for real.
+    // Excludes 'versions' so `/app_config/versions` writes cannot bypass
+    // `isValidAppVersionsConfig` via Firestore's OR evaluation across rules.
     match /app_config/{docId} {
-      allow read: if isAuthenticated();
-      allow create, update, delete: if isSuperAdmin();
+      allow read: if isAuthenticated() && docId != 'versions';
+      allow create, update, delete: if isSuperAdmin() && docId != 'versions';
     }
 
     // Public UI icons configuration (service and vehicle icon URLs).
