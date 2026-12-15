@@ -7,12 +7,17 @@ import 'package:sese_core/sese_core.dart';
 import 'emergency_safety_contacts_screen.dart';
 import 'live_sos_tracking_screen.dart';
 
-/// Persistent, high-visibility Red Shield "SOS" button with dual protection:
-///   1. Press-and-Hold (2.5s) fills a circular red ring with haptics and fires SOS.
-///   2. Single Tap opens a full-screen 3-second auto-trigger countdown overlay
-///      with a large "Cancel — False Alarm" button.
+/// Persistent, pocket-proof Red Shield "SOS" button with dual activation:
+///   - Single Tap: Shows a 2.5s floating hint ("Hold SOS for 2.5s or tap 3 times quickly for Emergency")
+///     with an optional button to open Emergency Contacts & Safety. Never triggers SOS.
+///   - Method A — Press-and-Hold (2.5s): Draws a circular progress ring with light haptic ticks
+///     every 0.5s; lifting early cancels cleanly; completing 2.5s fires SOS immediately.
+///   - Method B — Rapid Triple-Tap (3 taps within 1.5s): Opens the 3-second auto-trigger countdown
+///     overlay with unmistakable alert sound + strong haptic pulse every second.
+///   - Active SOS State: Shows a pulsing glow + "LIVE" badge; tapping/holding NEVER duplicates
+///     an SOS alert and instead reopens the existing "SOS Alert Active" sheet.
 ///
-/// Mirrors `SosShieldButtonView` in `seseRide/seseRide/Views/SOS/SosShieldButtonView.swift`.
+/// 1-to-1 parity with `SosShieldButtonView` in `seseRide/seseRide/Views/SOS/SosShieldButtonView.swift`.
 class SosShieldButton extends StatefulWidget {
   final AppUser user;
   final String role; // 'customer' | 'driver'
@@ -38,10 +43,17 @@ class SosShieldButton extends StatefulWidget {
 }
 
 class _SosShieldButtonState extends State<SosShieldButton>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final AnimationController _holdCtrl;
+  late final AnimationController _pulseCtrl;
+  Timer? _holdHapticTimer;
+  Timer? _hintTimer;
+  final List<DateTime> _recentTaps = [];
+
   bool _holding = false;
   bool _triggeredFromHold = false;
+  bool _showHint = false;
+  bool _isFiring = false;
 
   @override
   void initState() {
@@ -52,49 +64,126 @@ class _SosShieldButtonState extends State<SosShieldButton>
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed && !_triggeredFromHold) {
           _triggeredFromHold = true;
+          _holdHapticTimer?.cancel();
           HapticFeedback.heavyImpact();
+          SystemSound.play(SystemSoundType.alert);
           _fireSosNow();
         }
       });
+
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
   }
 
   @override
   void dispose() {
+    _holdHapticTimer?.cancel();
+    _hintTimer?.cancel();
     _holdCtrl.dispose();
+    _pulseCtrl.dispose();
     super.dispose();
   }
 
-  void _onHoldStart() {
+  void _onHoldStart(SosAlert? activeSos) {
+    if (activeSos != null) {
+      // Already active — never duplicate; reopen active sheet instead.
+      _showSosActiveSheet(activeSos);
+      return;
+    }
     _triggeredFromHold = false;
+    _dismissHint();
     setState(() => _holding = true);
-    HapticFeedback.mediumImpact();
+    HapticFeedback.lightImpact();
     _holdCtrl.forward(from: 0.0);
+
+    _holdHapticTimer?.cancel();
+    _holdHapticTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (_holding && !_triggeredFromHold) {
+        HapticFeedback.lightImpact();
+      }
+    });
   }
 
   void _onHoldEnd() {
     final completed = _triggeredFromHold;
-    setState(() => _holding = false);
+    _holdHapticTimer?.cancel();
+    _holdHapticTimer = null;
+    if (mounted) setState(() => _holding = false);
     if (!completed) {
       _holdCtrl.reset();
     }
   }
 
-  Future<void> _onSingleTap() async {
-    if (_triggeredFromHold) return;
-    HapticFeedback.mediumImpact();
-    final shouldFire = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      useSafeArea: false,
-      builder: (_) => const _SosCountdownOverlay(),
-    );
-    if (shouldFire == true && mounted) {
-      await _fireSosNow();
+  Future<void> _onTap(SosAlert? activeSos) async {
+    if (_triggeredFromHold) {
+      _triggeredFromHold = false;
+      return;
     }
+
+    // If SOS is already active, tapping simply reopens the existing active sheet.
+    if (activeSos != null) {
+      HapticFeedback.lightImpact();
+      _showSosActiveSheet(activeSos);
+      return;
+    }
+
+    final now = DateTime.now();
+    _recentTaps.removeWhere(
+      (t) => now.difference(t) > const Duration(milliseconds: 1500),
+    );
+    _recentTaps.add(now);
+
+    if (_recentTaps.length >= 3) {
+      _recentTaps.clear();
+      _dismissHint();
+      HapticFeedback.heavyImpact();
+      SystemSound.play(SystemSoundType.alert);
+      final shouldFire = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        useSafeArea: false,
+        builder: (_) => const _SosCountdownOverlay(),
+      );
+      if (shouldFire == true && mounted) {
+        await _fireSosNow();
+      }
+      return;
+    }
+
+    // Single/double tap — accidental brush protection: show brief 2.5s hint only.
+    HapticFeedback.selectionClick();
+    _showHintBriefly();
   }
 
-  Future<void> _fireSosNow({bool isMinor = false}) async {
+  void _showHintBriefly() {
+    _hintTimer?.cancel();
+    if (mounted) setState(() => _showHint = true);
+    _hintTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _showHint = false);
+    });
+  }
+
+  void _dismissHint() {
+    _hintTimer?.cancel();
+    if (_showHint && mounted) setState(() => _showHint = false);
+  }
+
+  Future<void> _fireSosNow() async {
+    if (_isFiring) return;
+    _isFiring = true;
     try {
+      // Guard against duplicates if an active alert already exists
+      final existing = await SosService.instance
+          .streamMyActiveSos(widget.user.uid)
+          .first
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      if (existing != null) {
+        if (mounted) _showSosActiveSheet(existing);
+        return;
+      }
+
       final profile = await SosService.instance
           .streamUserSafetyProfile(widget.user.uid)
           .first
@@ -106,7 +195,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
         name: widget.user.fullName,
         phone: widget.user.phoneNumber,
         role: widget.role,
-        isMinor: profile.isMinor || isMinor,
+        isMinor: profile.isMinor,
         activeTripId: widget.activeTripId,
         activeTripDriverUid: widget.activeTripDriverUid,
         activeTripDriverName: widget.activeTripDriverName,
@@ -114,7 +203,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
       );
 
       if (!mounted) return;
-      _showSosTriggeredDialog(alert);
+      _showSosActiveSheet(alert);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -123,71 +212,101 @@ class _SosShieldButtonState extends State<SosShieldButton>
           backgroundColor: Colors.red,
         ),
       );
+    } finally {
+      _isFiring = false;
     }
   }
 
-  void _showSosTriggeredDialog(SosAlert alert) {
+  void _showSosActiveSheet(SosAlert alert) {
     final hasContacts = alert.notifiedContacts.isNotEmpty;
-    showDialog<void>(
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.shield, color: Colors.red, size: 28),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'SOS Alert Active',
-                style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              hasContacts
-                  ? 'Live GPS location is now streaming every 5 seconds to SeSe Admin Hub and ${alert.notifiedContacts.length} emergency contact(s).'
-                  : 'Live GPS location is now streaming every 5 seconds to SeSe Admin Hub. You have no saved emergency contacts yet.',
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                onPressed: () async {
-                  final uri = Uri(scheme: 'tel', path: '112');
-                  if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri);
-                  }
-                },
-                icon: const Icon(Icons.call),
-                label: const Text('Call Local Emergency Services (112)'),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  SharePlus.instance.share(
-                    ShareParams(
-                      text:
-                          'EMERGENCY SOS from ${alert.triggeredByName}! Track my live location on SeSe Ride: ${alert.shareTrackingUrl}',
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return Container(
+          decoration: BoxDecoration(
+            color: theme.scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
                     ),
-                  );
-                },
-                icon: const Icon(Icons.share_location),
-                label: const Text('Share Live Link via SMS / WhatsApp'),
-              ),
-            ),
-            if (!hasContacts) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton.icon(
+                  ),
+                ),
+                const Row(
+                  children: [
+                    Icon(Icons.shield, color: Colors.red, size: 28),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'SOS Alert Active',
+                        style: TextStyle(
+                          color: Colors.red,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  hasContacts
+                      ? 'Live GPS location is streaming every 5 seconds to SeSe Admin Hub and ${alert.notifiedContacts.length} emergency contact(s).'
+                      : 'Live GPS location is streaming every 5 seconds to SeSe Admin Hub. You have no saved emergency contacts yet.',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.red,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: () async {
+                    final uri = Uri(scheme: 'tel', path: '112');
+                    if (await canLaunchUrl(uri)) {
+                      await launchUrl(uri);
+                    }
+                  },
+                  icon: const Icon(Icons.call),
+                  label: const Text('Call Local Emergency Services (112)'),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  onPressed: () {
+                    SharePlus.instance.share(
+                      ShareParams(
+                        text:
+                            'EMERGENCY SOS from ${alert.triggeredByName}! Track my live location on SeSe Ride: ${alert.shareTrackingUrl}',
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.share_location),
+                  label: const Text('Share Live Link via SMS / WhatsApp'),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
                   onPressed: () {
                     Navigator.pop(ctx);
                     Navigator.of(context).push(
@@ -198,19 +317,35 @@ class _SosShieldButtonState extends State<SosShieldButton>
                     );
                   },
                   icon: const Icon(Icons.person_add_outlined),
-                  label: const Text('Add Emergency Contacts'),
+                  label: Text(hasContacts
+                      ? 'Manage Emergency Contacts'
+                      : 'Add Emergency Contacts'),
                 ),
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.green.withValues(alpha: 0.16),
+                    foregroundColor: Colors.green.shade800,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await SosService.instance.resolveSos(
+                      alertId: alert.alertId,
+                      resolvedByUid: widget.user.uid,
+                    );
+                  },
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text(
+                    "I'm Safe / End SOS",
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -218,54 +353,141 @@ class _SosShieldButtonState extends State<SosShieldButton>
   Widget build(BuildContext context) {
     return StreamBuilder<UserSafetyProfile>(
       stream: SosService.instance.streamUserSafetyProfile(widget.user.uid),
-      builder: (context, snap) {
-        final profile = snap.data ?? const UserSafetyProfile();
-        final visible = widget.isOnActiveTrip || profile.shouldShowSosOnIdleHome;
-        if (!visible) return const SizedBox.shrink();
+      builder: (context, profileSnap) {
+        final profile = profileSnap.data ?? const UserSafetyProfile();
+        return StreamBuilder<SosAlert?>(
+          stream: SosService.instance.streamMyActiveSos(widget.user.uid),
+          builder: (context, activeSnap) {
+            final activeSos = activeSnap.data;
+            final isActive = activeSos != null;
+            final visible =
+                isActive || widget.isOnActiveTrip || profile.shouldShowSosOnIdleHome;
+            if (!visible) return const SizedBox.shrink();
 
-        return GestureDetector(
-          onTap: _onSingleTap,
-          onLongPressStart: (_) => _onHoldStart(),
-          onLongPressEnd: (_) => _onHoldEnd(),
-          onLongPressCancel: _onHoldEnd,
-          child: SizedBox(
-            width: 58,
-            height: 58,
-            child: Stack(
-              alignment: Alignment.center,
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                if (_holding)
-                  AnimatedBuilder(
-                    animation: _holdCtrl,
-                    builder: (_, _) => SizedBox(
-                      width: 58,
-                      height: 58,
-                      child: CircularProgressIndicator(
-                        value: _holdCtrl.value,
-                        strokeWidth: 4.5,
-                        color: Colors.redAccent,
-                        backgroundColor: Colors.red.withValues(alpha: 0.25),
-                      ),
+                if (_showHint && !isActive)
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 230),
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black26,
+                          blurRadius: 8,
+                          offset: Offset(0, 3),
+                        ),
+                      ],
                     ),
-                  ),
-                Material(
-                  elevation: 6,
-                  shape: const CircleBorder(),
-                  color: Colors.red.shade700,
-                  child: const SizedBox(
-                    width: 48,
-                    height: 48,
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.shield, color: Colors.white, size: 18),
-                        Text(
-                          'SOS',
+                        const Text(
+                          'Hold SOS for 2.5s or tap 3 times quickly for Emergency',
                           style: TextStyle(
                             color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.5,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        GestureDetector(
+                          onTap: () {
+                            _dismissHint();
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => EmergencySafetyContactsScreen(
+                                    user: widget.user),
+                              ),
+                            );
+                          },
+                          child: const Text(
+                            'Emergency Contacts & Safety →',
+                            style: TextStyle(
+                              color: AppColors.seseGold,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                GestureDetector(
+                  onTap: () => _onTap(activeSos),
+                  onLongPressStart: (_) => _onHoldStart(activeSos),
+                  onLongPressEnd: (_) => _onHoldEnd(),
+                  onLongPressCancel: _onHoldEnd,
+                  child: SizedBox(
+                    width: 60,
+                    height: 60,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        if (isActive)
+                          AnimatedBuilder(
+                            animation: _pulseCtrl,
+                            builder: (_, _) => Container(
+                              width: 50 + (_pulseCtrl.value * 10),
+                              height: 50 + (_pulseCtrl.value * 10),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Colors.red.withValues(
+                                  alpha: 0.42 * (1.0 - _pulseCtrl.value * 0.6),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (_holding && !isActive)
+                          AnimatedBuilder(
+                            animation: _holdCtrl,
+                            builder: (_, _) => SizedBox(
+                              width: 58,
+                              height: 58,
+                              child: CircularProgressIndicator(
+                                value: _holdCtrl.value,
+                                strokeWidth: 4.5,
+                                color: Colors.redAccent,
+                                backgroundColor:
+                                    Colors.red.withValues(alpha: 0.25),
+                              ),
+                            ),
+                          ),
+                        Material(
+                          elevation: 6,
+                          shape: const CircleBorder(),
+                          color: isActive
+                              ? Colors.red.shade800
+                              : Colors.red.shade700,
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  isActive ? Icons.sensors : Icons.shield,
+                                  color: Colors.white,
+                                  size: 18,
+                                ),
+                                Text(
+                                  isActive ? 'LIVE' : 'SOS',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -273,8 +495,8 @@ class _SosShieldButtonState extends State<SosShieldButton>
                   ),
                 ),
               ],
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -295,6 +517,8 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
   @override
   void initState() {
     super.initState();
+    HapticFeedback.heavyImpact();
+    SystemSound.play(SystemSoundType.alert);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -303,9 +527,11 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
       if (_secondsLeft <= 1) {
         t.cancel();
         HapticFeedback.heavyImpact();
+        SystemSound.play(SystemSoundType.alert);
         Navigator.of(context).pop(true);
       } else {
-        HapticFeedback.mediumImpact();
+        HapticFeedback.heavyImpact();
+        SystemSound.play(SystemSoundType.alert);
         setState(() => _secondsLeft--);
       }
     });

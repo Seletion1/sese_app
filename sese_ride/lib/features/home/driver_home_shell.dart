@@ -70,6 +70,13 @@ class _DriverHomeShellState extends State<DriverHomeShell>
     // topic is additionally subscribed on go-online (dashboard).
     // ignore: discarded_futures
     PushNotificationService.subscribe('user_${widget.user.uid}');
+    // Ensure phoneNormalized is synced for Family Profile & SOS Firestore rules.
+    // ignore: discarded_futures
+    FamilyProfileService().syncUserPhoneAndClaimLinks(
+      uid: widget.user.uid,
+      fullName: widget.user.fullName,
+      rawPhone: widget.user.phoneNumber,
+    );
     // Device token for targeted broadcasts (admin inbox + urgent alerts).
     // ignore: discarded_futures
     PushNotificationService.registerToken(
