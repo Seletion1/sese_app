@@ -1756,7 +1756,10 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
           }
           return 'Waiting at drop-off location for receiver';
         }
-        return 'Head toward destination address';
+        final destAddress = trip.dropoffAddress.trim();
+        return destAddress.isNotEmpty
+            ? 'Head toward $destAddress'
+            : 'Head toward destination address';
       case TripStatus.cancelledWaitingCashSettlement:
         final fee = trip.pendingCashFee > 0
             ? trip.pendingCashFee
@@ -1917,75 +1920,114 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
     return '$h:$m';
   }
 
-  Widget _buildTelemetryStrip(ActiveTrip trip, bool isDark) {
-    final eta = _calculateEtaLabel(trip);
-    final dist = _calculateDistanceLabel(trip);
-    final arrival = _calculateArrivalTimeLabel(trip);
+  IconData _vehicleIconForTrip(ActiveTrip trip) {
+    final vt = trip.vehicleCategory.toLowerCase();
+    if (vt.contains('moto') ||
+        vt.contains('bike') ||
+        vt.contains('okada') ||
+        vt.contains('scooter')) {
+      return Icons.two_wheeler_rounded;
+    }
+    if (vt.contains('tricycle') || vt.contains('keke')) {
+      return Icons.electric_rickshaw_rounded;
+    }
+    if (vt.contains('van') || vt.contains('truck') || vt.contains('cargo')) {
+      return Icons.local_shipping_rounded;
+    }
+    return Icons.directions_car_rounded;
+  }
 
-    return Padding(
-      key: const Key('hud_bottom_telemetry_strip'),
-      padding: const EdgeInsets.only(bottom: 8, top: 2),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.directions_car_rounded,
-            size: 18,
-            color: isDark ? Colors.white70 : Colors.black54,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            eta,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              '•',
-              style: TextStyle(
-                color: isDark ? Colors.white38 : Colors.grey.shade400,
-                fontSize: 14,
+  Widget _buildTelemetryStrip(ActiveTrip trip, bool isDark) {
+    return ListenableBuilder(
+      listenable: TurnByTurnNavigationEngine.instance,
+      builder: (context, _) {
+        final tbt = TurnByTurnNavigationEngine.instance;
+        final useTbt = tbt.isNavigating && tbt.remainingDistanceMeters > 0;
+        final etaMin = useTbt
+            ? (tbt.remainingDurationSeconds / 60.0).ceil().clamp(1, 999)
+            : null;
+        final eta = etaMin != null ? '$etaMin min' : _calculateEtaLabel(trip);
+        final dist = useTbt
+            ? TurnByTurnNavigationEngine.formatDistance(
+                tbt.remainingDistanceMeters,
+              )
+            : _calculateDistanceLabel(trip);
+        final String arrival;
+        if (etaMin != null) {
+          final arrivalTime = DateTime.now().add(Duration(minutes: etaMin));
+          final h = arrivalTime.hour.toString().padLeft(2, '0');
+          final m = arrivalTime.minute.toString().padLeft(2, '0');
+          arrival = '$h:$m';
+        } else {
+          arrival = _calculateArrivalTimeLabel(trip);
+        }
+
+        return Padding(
+          key: const Key('hud_bottom_telemetry_strip'),
+          padding: const EdgeInsets.only(bottom: 8, top: 2),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                _vehicleIconForTrip(trip),
+                size: 18,
+                color: isDark ? Colors.white70 : Colors.black54,
               ),
-            ),
-          ),
-          Text(
-            dist,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              '•',
-              style: TextStyle(
-                color: isDark ? Colors.white38 : Colors.grey.shade400,
-                fontSize: 14,
+              const SizedBox(width: 6),
+              Text(
+                eta,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  '•',
+                  style: TextStyle(
+                    color: isDark ? Colors.white38 : Colors.grey.shade400,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              Text(
+                dist,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  '•',
+                  style: TextStyle(
+                    color: isDark ? Colors.white38 : Colors.grey.shade400,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.access_time_rounded,
+                size: 17,
+                color: isDark ? Colors.white70 : Colors.black54,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                arrival,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+            ],
           ),
-          Icon(
-            Icons.access_time_rounded,
-            size: 17,
-            color: isDark ? Colors.white70 : Colors.black54,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            arrival,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 

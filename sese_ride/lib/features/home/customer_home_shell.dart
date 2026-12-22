@@ -14,6 +14,7 @@ import '../trips/presentation/customer_trips_screen.dart';
 import '../trips/services/trip_service.dart';
 import '../customer/presentation/customer_home_map_screen.dart';
 import '../permissions/permission_onboarding_gate.dart';
+import '../sos/sos_button_layout_controller.dart';
 import '../sos/sos_shield_button.dart';
 import '../settings/role_controller.dart';
 import '../trips/models/trip_models.dart';
@@ -82,6 +83,10 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
     // Customer-topic push (trip updates, bids, arrivals, announcements).
     // ignore: discarded_futures
     PushNotificationService.subscribe('user_${widget.user.uid}');
+    SosButtonLayoutController.instance.bindShellUser(
+      widget.user,
+      role: 'customer',
+    );
     // Ensure phoneNormalized is synced for Family Profile & SOS Firestore rules.
     // ignore: discarded_futures
     FamilyProfileService().syncUserPhoneAndClaimLinks(
@@ -140,6 +145,7 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
 
   @override
   void dispose() {
+    SosButtonLayoutController.instance.unbindShellUser(widget.user.uid);
     WidgetsBinding.instance.removeObserver(this);
     // ignore: discarded_futures
     PushNotificationService.unsubscribe('user_${widget.user.uid}');
@@ -315,15 +321,6 @@ class _CustomerHomeShellState extends State<CustomerHomeShell>
                       ),
                     ],
                   ),
-                  if (_selectedNavIndex == _homeIndex)
-                    Positioned(
-                      top: MediaQuery.paddingOf(context).top + 64,
-                      right: 14,
-                      child: SosShieldButton(
-                        user: widget.user,
-                        role: 'customer',
-                      ),
-                    ),
                 ],
               ),
             ),

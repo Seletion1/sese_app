@@ -43,7 +43,14 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
 
   List<({double lat, double lng})> _routeCoords = const [];
   List<NavigationManeuverStep> _steps = const [];
+  List<int> _stepRouteIndices = const [];
   int _currentStepIndex = 0;
+  int _lastBestRouteIndex = 0;
+  double _minDistSeenForCurrentStep = double.infinity;
+  int _consecutiveOffRouteTicks = 0;
+  DateTime _lastRerouteAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double? _activeDestLat;
+  double? _activeDestLng;
   double _distanceToNextManeuverMeters = 0;
   double _remainingDistanceMeters = 0;
   double _remainingDurationSeconds = 0;
@@ -53,6 +60,11 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
   bool _isNavigating = false;
   String _activeRouteKey = '';
   bool _isFetching = false;
+
+  static const double _arrivalRadiusMeters = 38.0;
+  static const double _offRouteThresholdMeters = 60.0;
+  static const int _offRouteConsecutiveTicksRequired = 3;
+  static const Duration _rerouteCooldown = Duration(seconds: 15);
 
   final Set<String> _announcedKeys = {};
   DateTime _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -83,6 +95,8 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     _isMuted = !_isMuted;
     if (_isMuted) {
       _stopSpeaking();
+    } else {
+      _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
     }
     notifyListeners();
   }
@@ -92,7 +106,13 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     _stopSpeaking();
     _routeCoords = const [];
     _steps = const [];
+    _stepRouteIndices = const [];
     _currentStepIndex = 0;
+    _lastBestRouteIndex = 0;
+    _minDistSeenForCurrentStep = double.infinity;
+    _consecutiveOffRouteTicks = 0;
+    _activeDestLat = null;
+    _activeDestLng = null;
     _distanceToNextManeuverMeters = 0;
     _remainingDistanceMeters = 0;
     _remainingDurationSeconds = 0;
@@ -113,12 +133,19 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     required double destLat,
     required double destLng,
     bool suppressVoice = false,
+    bool forceReroute = false,
   }) async {
     if (driverLat == 0 || driverLng == 0 || destLat == 0 || destLng == 0) {
       return;
     }
 
-    if (_isNavigating && _activeRouteKey == routeKey && _routeCoords.length >= 2) {
+    _activeDestLat = destLat;
+    _activeDestLng = destLng;
+
+    if (!forceReroute &&
+        _isNavigating &&
+        _activeRouteKey == routeKey &&
+        _routeCoords.length >= 2) {
       updateDriverPosition(
         driverLat: driverLat,
         driverLng: driverLng,
@@ -127,7 +154,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
       return;
     }
 
-    if (_isFetching && _activeRouteKey == routeKey) return;
+    if (_isFetching && _activeRouteKey == routeKey && !forceReroute) return;
     _isFetching = true;
     _activeRouteKey = routeKey;
     notifyListeners();
@@ -207,8 +234,25 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
       }
 
       _routeCoords = coords;
-      _steps = parsedSteps;
+      // Drop trivial origin "depart" step when a real upcoming turn exists so
+      // the banner immediately displays the first actual maneuver ahead.
+      final filteredSteps = (parsedSteps.length > 1 &&
+              parsedSteps.first.maneuverType == 'straight' &&
+              _haversineMeters(
+                    driverLat,
+                    driverLng,
+                    parsedSteps.first.endLat,
+                    parsedSteps.first.endLng,
+                  ) <=
+                  40.0)
+          ? parsedSteps.sublist(1)
+          : parsedSteps;
+      _steps = filteredSteps;
+      _stepRouteIndices = _computeStepRouteIndices(coords, filteredSteps);
       _currentStepIndex = 0;
+      _lastBestRouteIndex = 0;
+      _minDistSeenForCurrentStep = double.infinity;
+      _consecutiveOffRouteTicks = 0;
       _announcedKeys.clear();
       _remainingDistanceMeters = (first['distance'] as num?)?.toDouble() ?? 0.0;
       _remainingDurationSeconds = (first['duration'] as num?)?.toDouble() ?? 60.0;
@@ -234,10 +278,13 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
   }) {
     if (!_isNavigating || _routeCoords.length < 2) return;
 
-    // 1. Snap driver marker onto nearest point on polyline (within 35m tolerance)
+    // 1. Project driver onto nearest polyline vertex (prefer forward progress
+    //    near lastBestRouteIndex first so loops/overpasses don't jump backward).
     double bestDist = double.infinity;
-    int bestIdx = 0;
-    for (int i = 0; i < _routeCoords.length; i++) {
+    int bestIdx = _lastBestRouteIndex.clamp(0, _routeCoords.length - 1);
+    final windowStart = math.max(0, _lastBestRouteIndex - 5);
+    final windowEnd = math.min(_routeCoords.length - 1, _lastBestRouteIndex + 80);
+    for (int i = windowStart; i <= windowEnd; i++) {
       final pt = _routeCoords[i];
       final d = _haversineMeters(driverLat, driverLng, pt.lat, pt.lng);
       if (d < bestDist) {
@@ -245,9 +292,51 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
         bestIdx = i;
       }
     }
+    if (bestDist > 45.0) {
+      for (int i = 0; i < _routeCoords.length; i++) {
+        final pt = _routeCoords[i];
+        final d = _haversineMeters(driverLat, driverLng, pt.lat, pt.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+    }
+    _lastBestRouteIndex = bestIdx;
     _snappedDriverCoord = bestDist <= 35.0
         ? _routeCoords[bestIdx]
         : (lat: driverLat, lng: driverLng);
+
+    // Auto-reroute check: if driver stays > 60m off the active polyline for
+    // 3 consecutive GPS updates (debounced by 15s), fetch a fresh road route.
+    if (bestDist > _offRouteThresholdMeters) {
+      _consecutiveOffRouteTicks++;
+      final canReroute = _consecutiveOffRouteTicks >= _offRouteConsecutiveTicksRequired &&
+          !_isFetching &&
+          _activeDestLat != null &&
+          _activeDestLng != null &&
+          _activeRouteKey.isNotEmpty &&
+          DateTime.now().difference(_lastRerouteAt) >= _rerouteCooldown;
+      if (canReroute) {
+        _lastRerouteAt = DateTime.now();
+        _consecutiveOffRouteTicks = 0;
+        if (!suppressVoice) {
+          _speakIfAllowed('Rerouting');
+        }
+        syncActiveTripLeg(
+          routeKey: _activeRouteKey,
+          driverLat: driverLat,
+          driverLng: driverLng,
+          destLat: _activeDestLat!,
+          destLng: _activeDestLng!,
+          suppressVoice: suppressVoice,
+          forceReroute: true,
+        );
+        return;
+      }
+    } else {
+      _consecutiveOffRouteTicks = 0;
+    }
 
     // Compute forward road azimuth ~25–45m ahead along the route polyline
     // so the heading-up camera & vehicle always point straight up along the street.
@@ -269,33 +358,49 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     }
 
     // 2. Remaining polyline distance & duration
-    double remMeters = 0.0;
-    for (int i = bestIdx; i < _routeCoords.length - 1; i++) {
-      remMeters += _haversineMeters(
-        _routeCoords[i].lat,
-        _routeCoords[i].lng,
-        _routeCoords[i + 1].lat,
-        _routeCoords[i + 1].lng,
-      );
-    }
+    final remMeters = _polylineDistanceBetween(bestIdx, _routeCoords.length - 1);
     _remainingDistanceMeters = remMeters;
     _remainingDurationSeconds = math.max(60.0, remMeters / 7.2);
 
-    // 3. Advance maneuver step index as driver passes turns
+    // 3. Advance maneuver step index using BOTH polyline projection AND
+    //    maneuver proximity / passed-turn detection so steps never stick.
     if (_steps.isNotEmpty) {
+      if (_stepRouteIndices.length != _steps.length) {
+        _stepRouteIndices = _computeStepRouteIndices(_routeCoords, _steps);
+      }
       while (_currentStepIndex < _steps.length - 1) {
         final st = _steps[_currentStepIndex];
+        final stRouteIdx = _stepRouteIndices[_currentStepIndex];
         final dEnd = _haversineMeters(driverLat, driverLng, st.endLat, st.endLng);
-        if (dEnd <= 28.0) {
+        final nextSt = _steps[_currentStepIndex + 1];
+        final dNext = _haversineMeters(driverLat, driverLng, nextSt.endLat, nextSt.endLng);
+
+        final passedOnPolyline = bestIdx >= stRouteIdx;
+        final withinArrival = dEnd <= _arrivalRadiusMeters;
+        final passedAndCloserToNext =
+            dNext < dEnd && dEnd > (_minDistSeenForCurrentStep + 30.0);
+
+        if (passedOnPolyline || withinArrival || passedAndCloserToNext) {
           _currentStepIndex++;
+          _minDistSeenForCurrentStep = double.infinity;
         } else {
           break;
         }
       }
+
       final active = currentStep;
       if (active != null) {
-        final d = _haversineMeters(driverLat, driverLng, active.endLat, active.endLng);
-        _distanceToNextManeuverMeters = d > 5 ? d : active.distanceMeters;
+        final activeRouteIdx = _stepRouteIndices[_currentStepIndex];
+        final double d;
+        if (activeRouteIdx > bestIdx) {
+          d = _polylineDistanceBetween(bestIdx, activeRouteIdx);
+        } else {
+          d = _haversineMeters(driverLat, driverLng, active.endLat, active.endLng);
+        }
+        _distanceToNextManeuverMeters = d;
+        if (d < _minDistSeenForCurrentStep) {
+          _minDistSeenForCurrentStep = d;
+        }
         if (!suppressVoice) {
           _evaluateVoiceCue(active, _currentStepIndex, _distanceToNextManeuverMeters);
         }
@@ -303,6 +408,60 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     }
 
     notifyListeners();
+  }
+
+  List<int> _computeStepRouteIndices(
+    List<({double lat, double lng})> coords,
+    List<NavigationManeuverStep> steps,
+  ) {
+    if (coords.isEmpty || steps.isEmpty) return const [];
+    final indices = <int>[];
+    int searchStart = 0;
+    for (int s = 0; s < steps.length; s++) {
+      final st = steps[s];
+      double bestD = double.infinity;
+      int bestI = searchStart;
+      for (int i = searchStart; i < coords.length; i++) {
+        final d = _haversineMeters(st.endLat, st.endLng, coords[i].lat, coords[i].lng);
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+        }
+      }
+      indices.add(bestI);
+      searchStart = bestI;
+    }
+    return indices;
+  }
+
+  double _polylineDistanceBetween(int startIdx, int endIdx) {
+    if (_routeCoords.length < 2) return 0.0;
+    final from = startIdx.clamp(0, _routeCoords.length - 1);
+    final to = endIdx.clamp(0, _routeCoords.length - 1);
+    if (to <= from) return 0.0;
+    double total = 0.0;
+    for (int i = from; i < to; i++) {
+      total += _haversineMeters(
+        _routeCoords[i].lat,
+        _routeCoords[i].lng,
+        _routeCoords[i + 1].lat,
+        _routeCoords[i + 1].lng,
+      );
+    }
+    return total;
+  }
+
+  void _speakIfAllowed(String text) {
+    if (_isMuted) return;
+    final callState = CallServiceManager.instance.currentState;
+    if (callState != CallState.idle &&
+        callState != CallState.ended &&
+        callState != CallState.error) {
+      return;
+    }
+    if (SosService.instance.isSosStreamingActive) return;
+    _lastSpokenAt = DateTime.now();
+    _speak(text);
   }
 
   void _evaluateVoiceCue(
@@ -319,7 +478,7 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
       return;
     }
     if (SosService.instance.isSosStreamingActive) return;
-    if (DateTime.now().difference(_lastSpokenAt).inSeconds < 4) return;
+    if (DateTime.now().difference(_lastSpokenAt).inSeconds < 3) return;
 
     String? key;
     String? text;
@@ -330,13 +489,10 @@ class TurnByTurnNavigationEngine extends ChangeNotifier {
     } else if (distanceMeters <= 60) {
       key = '${stepIndex}_now';
       text = step.instruction;
-    } else if (distanceMeters <= 300 && distanceMeters > 120) {
-      key = '${stepIndex}_300';
+    } else if (distanceMeters <= 450 && distanceMeters > 85) {
+      key = '${stepIndex}_upcoming';
       final rounded = math.max(100, ((distanceMeters / 50.0).round() * 50));
       text = 'In $rounded meters, ${step.instruction}';
-    } else if (distanceMeters <= 550 && distanceMeters > 400) {
-      key = '${stepIndex}_500';
-      text = 'In 500 meters, ${step.instruction}';
     }
 
     if (key == null || text == null || _announcedKeys.contains(key)) return;

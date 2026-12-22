@@ -1,7 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 
+import '../family/family_profile_screen.dart';
 import '../trips/presentation/live_trip_screen.dart';
 import '../trips/services/trip_service.dart';
 
@@ -21,6 +23,10 @@ const Set<String> _kInboxTypes = {
   'account_alert',
   'system_announcement',
   'document_expiry',
+  'emergency_contact_request',
+  'emergency_contact_response',
+  'family_link',
+  'sos_alert',
 };
 
 /// Returns true if [type] or notification [data] belongs to support chat/agent events.
@@ -83,6 +89,13 @@ IconData _iconForType(String type) {
       return Icons.group_outlined;
     case 'document_expiry':
       return Icons.event_busy_outlined;
+    case 'emergency_contact_request':
+    case 'emergency_contact_response':
+      return Icons.shield_outlined;
+    case 'family_link':
+      return Icons.family_restroom_outlined;
+    case 'sos_alert':
+      return Icons.sos_rounded;
     default:
       return Icons.notifications_outlined;
   }
@@ -110,6 +123,11 @@ class InboxNotification {
   final String? vehicleColor;
   final String? plateNumber;
   final String? vehicleDetails;
+  final String? requestId;
+  final String? linkId;
+  final String? requesterFirstName;
+  final String? relationship;
+  final String? status;
   final bool isRead;
   final DateTime? createdAt;
 
@@ -130,6 +148,11 @@ class InboxNotification {
     this.vehicleColor,
     this.plateNumber,
     this.vehicleDetails,
+    this.requestId,
+    this.linkId,
+    this.requesterFirstName,
+    this.relationship,
+    this.status,
     required this.isRead,
     required this.createdAt,
   });
@@ -172,6 +195,11 @@ class InboxNotification {
       vehicleColor: data['vehicleColor']?.toString(),
       plateNumber: data['plateNumber']?.toString(),
       vehicleDetails: data['vehicleDetails']?.toString(),
+      requestId: data['requestId']?.toString(),
+      linkId: data['linkId']?.toString(),
+      requesterFirstName: data['requesterFirstName']?.toString(),
+      relationship: data['relationship']?.toString(),
+      status: data['status']?.toString(),
       isRead: data['isRead'] == true,
       createdAt: at,
     );
@@ -406,6 +434,40 @@ class _NotificationDetailSheetState extends State<_NotificationDetailSheet> {
     }
   }
 
+  Future<void> _respondEmergencyRequest(bool accept) async {
+    final reqId = widget.item.requestId;
+    if (reqId == null || reqId.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await SosService.instance.respondEmergencyContactRequest(
+        requestId: reqId,
+        accept: accept,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            accept
+                ? 'Emergency contact request accepted.'
+                : 'Emergency contact request declined.',
+          ),
+          backgroundColor: accept ? Colors.green : Colors.orange.shade800,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to update request: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
@@ -611,6 +673,107 @@ class _NotificationDetailSheetState extends State<_NotificationDetailSheet> {
                         ),
                       ),
                     );
+                  },
+                ),
+              ),
+            ],
+            if (item.type == 'emergency_contact_request' &&
+                item.requestId != null &&
+                item.requestId!.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              if (item.status == SosEmergencyContact.statusConfirmed ||
+                  item.status == SosEmergencyContact.statusDeclined)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    item.status == SosEmergencyContact.statusConfirmed
+                        ? 'Status: Confirmed'
+                        : 'Status: Declined',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _respondEmergencyRequest(false),
+                        child: const Text('Decline'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.seseGold,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: _busy
+                            ? null
+                            : () => _respondEmergencyRequest(true),
+                        child: _busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : const Text(
+                                'Accept',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+            if (item.type == 'family_link') ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.seseGold,
+                    foregroundColor: Colors.black,
+                  ),
+                  icon: const Icon(Icons.family_restroom_outlined, size: 18),
+                  label: const Text(
+                    'Open Family Profile',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  onPressed: () async {
+                    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+                    if (uid.isEmpty) return;
+                    final nav = Navigator.of(context);
+                    try {
+                      final snap = await FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(uid)
+                          .get();
+                      final d = snap.data();
+                      if (d != null && context.mounted) {
+                        final user = AppUser.fromMap(<String, dynamic>{
+                          ...d,
+                          'uid': uid,
+                        });
+                        nav.pop();
+                        nav.push(
+                          MaterialPageRoute(
+                            builder: (_) => FamilyProfileScreen(user: user),
+                          ),
+                        );
+                      }
+                    } catch (_) {}
                   },
                 ),
               ),

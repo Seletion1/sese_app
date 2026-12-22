@@ -13,6 +13,7 @@ import '../../../trips/services/trip_service.dart';
 import '../../services/driver_dispatch_service.dart';
 import '../../services/driver_wake_service.dart';
 import 'low_balance_dialog.dart';
+import 'roadside_grace_helpers.dart';
 
 /// Full-screen incoming offer, Bolt-style: route preview from
 /// pickup (A) to drop-off (B) with the driver's leg, address labels,
@@ -260,7 +261,15 @@ class _IncomingOfferSheetState extends State<IncomingOfferSheet>
       if (mounted) Navigator.of(context).pop();
     } on DriverStreakException catch (e) {
       if (!mounted) return;
-      if (e.userMessage.toLowerCase().contains('balance is low') ||
+      if (e.isProfileIncompleteAcceptBlocked) {
+        await showCompleteProfileAcceptBlockedSheet(
+          context,
+          driverId: widget.driverId ?? widget.user?.uid ?? '',
+          user: widget.user,
+          serverMessage: e.userMessage,
+          verificationStatus: e.details?['verificationStatus']?.toString(),
+        );
+      } else if (e.userMessage.toLowerCase().contains('balance is low') ||
           e.userMessage.toLowerCase().contains('top up')) {
         await showLowBalanceAcceptancePrompt(
           context,

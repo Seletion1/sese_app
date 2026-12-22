@@ -114,14 +114,26 @@ class SlideToOfflineState extends State<SlideToOffline> {
             child: Stack(
               alignment: Alignment.centerLeft,
               children: [
-                Center(
-                  child: Text(
-                    isOnBreak ? 'On Break — tap to cancel' : 'Slide to go offline',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.5,
-                        ),
+                Positioned.fill(
+                  child: Padding(
+                    padding: const EdgeInsets.only(
+                      left: thumbSize + 6,
+                      right: 12,
+                    ),
+                    child: Center(
+                      child: Text(
+                        isOnBreak
+                            ? 'On Break — tap to cancel'
+                            : 'Slide to go offline',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.4,
+                            ),
+                      ),
+                    ),
                   ),
                 ),
                 Transform.translate(

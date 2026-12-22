@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:sese_core/models/family_link.dart';
 import 'package:sese_core/models/sos_alert.dart';
+import 'package:sese_core/services/device_telemetry_service.dart';
 import 'package:sese_core/services/family_profile_service.dart';
+import 'package:sese_core/services/sos_audio_recorder_service.dart';
 
 /// Shared real-time SOS Emergency service across Flutter (Android/Web) & SeseHub.
 /// Mirrors `SosService.swift` in `seseRide`.
@@ -97,6 +100,8 @@ class SosService {
   }
 
   /// Saves up to [maxSavedContacts] emergency contacts to `users/{uid}.sosEmergencyContacts`.
+  /// Prefer [upsertEmergencyContact] and [deleteEmergencyContact] which enforce
+  /// server-side phone matching, pending request creation, and FCM notifications.
   Future<void> saveEmergencyContacts({
     required String uid,
     required List<SosEmergencyContact> contacts,
@@ -111,6 +116,104 @@ class SosService {
     }, SetOptions(merge: true));
   }
 
+  /// Adds, updates, or resends an emergency contact via the server-side
+  /// `upsertEmergencyContact` Cloud Function (0% client trust).
+  ///
+  /// Returns a map containing `{contact, status, notificationSent}`.
+  Future<Map<String, dynamic>> upsertEmergencyContact({
+    String? id,
+    required String fullName,
+    required String relationship,
+    required String phoneNumber,
+    bool notifyOnSos = true,
+    bool resend = false,
+  }) async {
+    final callable =
+        FirebaseFunctions.instance.httpsCallable('upsertEmergencyContact');
+    final resp = await callable.call<dynamic>({
+      if (id != null && id.isNotEmpty) 'id': id,
+      'fullName': fullName.trim(),
+      'relationship': relationship.trim(),
+      'phoneNumber': phoneNumber.trim(),
+      'notifyOnSos': notifyOnSos,
+      'resend': resend,
+    });
+    if (resp.data is Map) {
+      return Map<String, dynamic>.from(resp.data as Map);
+    }
+    return const <String, dynamic>{};
+  }
+
+  /// Removes an emergency contact via the server-side `deleteEmergencyContact`
+  /// Cloud Function and cleans up any pending request.
+  Future<void> deleteEmergencyContact({required String contactId}) async {
+    final callable =
+        FirebaseFunctions.instance.httpsCallable('deleteEmergencyContact');
+    await callable.call<dynamic>({'contactId': contactId});
+  }
+
+  /// Accepts or declines an incoming emergency contact request via the
+  /// server-side `respondEmergencyContactRequest` Cloud Function.
+  Future<String> respondEmergencyContactRequest({
+    required String requestId,
+    required bool accept,
+  }) async {
+    final callable = FirebaseFunctions.instance
+        .httpsCallable('respondEmergencyContactRequest');
+    final resp = await callable.call<dynamic>({
+      'requestId': requestId,
+      'action': accept ? 'accept' : 'decline',
+    });
+    if (resp.data is Map) {
+      return ((resp.data as Map)['status'] ?? '').toString();
+    }
+    return accept
+        ? SosEmergencyContact.statusConfirmed
+        : SosEmergencyContact.statusDeclined;
+  }
+
+  /// Streams pending incoming emergency contact requests addressed to [uid].
+  Stream<List<EmergencyContactRequest>> streamIncomingEmergencyContactRequests(
+      String uid) {
+    final db = _db;
+    if (db == null || uid.isEmpty) {
+      return Stream.value(const []);
+    }
+    return db
+        .collection('emergency_contact_requests')
+        .where('recipientUid', isEqualTo: uid)
+        .where('status', isEqualTo: SosEmergencyContact.statusPending)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((d) => EmergencyContactRequest.fromDoc(d))
+          .toList()
+        ..sort((a, b) {
+          final ta = a.createdAt?.millisecondsSinceEpoch ?? 0;
+          final tb = b.createdAt?.millisecondsSinceEpoch ?? 0;
+          return tb.compareTo(ta);
+        });
+      return list;
+    }).handleError((_) => const <EmergencyContactRequest>[]);
+  }
+
+  /// Fetches a single `emergency_contact_requests/{requestId}` document.
+  Future<EmergencyContactRequest?> fetchEmergencyContactRequest(
+      String requestId) async {
+    final db = _db;
+    if (db == null || requestId.isEmpty) return null;
+    try {
+      final snap = await db
+          .collection('emergency_contact_requests')
+          .doc(requestId)
+          .get();
+      if (!snap.exists) return null;
+      return EmergencyContactRequest.fromDoc(snap);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Merges all SOS recipients: saved `sosEmergencyContacts`, minor KYC
   /// `emergencyContact`, and all confirmed `linked` family members in `family_links`.
   Future<List<SosEmergencyContact>> resolveAllSosRecipients({
@@ -123,7 +226,7 @@ class SosService {
     final byPhone = <String, SosEmergencyContact>{};
 
     void addContact(SosEmergencyContact? c) {
-      if (c == null || !c.notifyOnSos) return;
+      if (c == null || !c.notifyOnSos || c.isDeclined) return;
       final key = c.phoneNormalized.isNotEmpty ? c.phoneNormalized : c.id;
       if (key.isEmpty || (userPhoneNormalized.isNotEmpty && key == userPhoneNormalized)) {
         return;
@@ -259,10 +362,15 @@ class SosService {
     final results = await Future.wait([
       _captureCurrentGps(),
       resolveAllSosRecipients(uid: uid, userPhoneNormalized: phoneNorm),
+      if (_customFirestore == null)
+        DeviceTelemetryService.instance.capture()
+      else
+        Future<SosDeviceTelemetry?>.value(null),
     ]);
 
     final initialLoc = results[0] as SosLocationPoint?;
     final recipients = results[1] as List<SosEmergencyContact>;
+    final initialTelemetry = results[2] as SosDeviceTelemetry?;
 
     final docRef = col.doc();
     final alertId = docRef.id;
@@ -293,6 +401,9 @@ class SosService {
       'activeTripVehiclePlate': ?activeTripVehiclePlate,
       if (initialLoc != null) 'currentLocation': initialLoc.toCurrentLocationMap(),
       'locationTrail': initialLoc != null ? [initialLoc.toTrailMap()] : <Map<String, dynamic>>[],
+      if (initialTelemetry != null)
+        'deviceTelemetry': initialTelemetry.toFirestoreMap(),
+      'audioClips': <Map<String, dynamic>>[],
       'notifiedContacts': notifiedMaps,
       'notifiedContactUids': notifiedUids,
       'notifiedContactPhones': notifiedPhones,
@@ -306,6 +417,9 @@ class SosService {
       alertId,
       initialTrailCount: initialLoc != null ? 1 : 0,
     );
+    if (_customFirestore == null) {
+      unawaited(SosAudioRecorderService.instance.startForAlert(alertId));
+    }
 
     return SosAlert(
       alertId: alertId,
@@ -324,6 +438,7 @@ class SosService {
       notifiedContacts: notifiedMaps,
       notifiedContactUids: notifiedUids,
       notifiedContactPhones: notifiedPhones,
+      deviceTelemetry: initialTelemetry,
       createdAt: DateTime.now(),
     );
   }
@@ -345,12 +460,16 @@ class SosService {
         } catch (_) {}
       }
       final point = await _captureCurrentGps();
-      if (point == null) return;
+      final telemetry = _customFirestore == null
+          ? await DeviceTelemetryService.instance.capture()
+          : null;
+      if (point == null && telemetry == null) return;
       try {
         final updateData = <String, dynamic>{
-          'currentLocation': point.toCurrentLocationMap(),
+          if (point != null) 'currentLocation': point.toCurrentLocationMap(),
+          if (telemetry != null) 'deviceTelemetry': telemetry.toFirestoreMap(),
         };
-        if (_knownTrailCount < _maxTrailPoints) {
+        if (point != null && _knownTrailCount < _maxTrailPoints) {
           updateData['locationTrail'] = FieldValue.arrayUnion([point.toTrailMap()]);
           _knownTrailCount++;
         }
@@ -375,18 +494,30 @@ class SosService {
   void stopGpsStreaming() {
     _gpsStreamTimer?.cancel();
     _gpsStreamTimer = null;
+    final prevAlertId = _streamingAlertId;
     _streamingAlertId = null;
     _knownTrailCount = 0;
     _consecutivePermissionErrors = 0;
+    if (_customFirestore == null && prevAlertId != null) {
+      unawaited(
+        SosAudioRecorderService.instance
+            .stopAndFinalize(onlyIfAlertId: prevAlertId),
+      );
+    }
   }
 
-  /// Marks an active SOS alert as resolved and stops GPS streaming.
+  /// Marks an active SOS alert as resolved and stops GPS streaming & audio recording.
   Future<void> resolveSos({
     required String alertId,
     required String resolvedByUid,
   }) async {
     if (_streamingAlertId == alertId) {
       stopGpsStreaming();
+    } else if (_customFirestore == null) {
+      unawaited(
+        SosAudioRecorderService.instance
+            .stopAndFinalize(onlyIfAlertId: alertId),
+      );
     }
     final col = _alerts;
     if (col == null || alertId.isEmpty) return;

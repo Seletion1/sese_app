@@ -12,6 +12,8 @@ import '../services/driver_dispatch_service.dart';
 import '../../agent_onboarding/widgets/agent_floating_button.dart';
 import '../../agent_onboarding/presentation/agent_application_sheet.dart';
 import '../../agent_onboarding/presentation/agent_status_card_sheet.dart';
+import 'widgets/driver_documents_submission_sheet.dart';
+import 'widgets/roadside_grace_helpers.dart';
 
 /// Dedicated driver profile detail screen.
 ///
@@ -27,12 +29,14 @@ class DriverProfileScreen extends StatefulWidget {
   /// Test seams (fakes in widget tests, production defaults otherwise).
   final DriverProfileService? profileService;
   final DriverStreakService? streakService;
+  final bool openDocumentsSection;
 
   const DriverProfileScreen({
     super.key,
     required this.user,
     this.profileService,
     this.streakService,
+    this.openDocumentsSection = false,
   });
 
   @override
@@ -47,6 +51,21 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
 
   bool _uploadingAvatar = false;
   bool _savingExpiry = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.openDocumentsSection) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          DriverDocumentsSubmissionSheet.show(
+            context,
+            driverId: widget.user.uid,
+          );
+        }
+      });
+    }
+  }
 
   Future<void> _saveExpiry({
     DateTime? license,
@@ -326,29 +345,32 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     ];
     final picked = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('Select Vehicle Type',
-                  style: TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 16)),
-            ),
-            ...vehicleTypes.map((type) => ListTile(
-                  title: Text(type),
-                  trailing: profile?.initialVehicleType == type
-                      ? const Icon(Icons.check, color: Colors.green)
-                      : null,
-                  onTap: () => Navigator.of(ctx).pop(type),
-                )),
-            const SizedBox(height: 8),
-          ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Select Vehicle Type',
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16)),
+              ),
+              ...vehicleTypes.map((type) => ListTile(
+                    title: Text(type),
+                    trailing: profile?.initialVehicleType == type
+                        ? const Icon(Icons.check, color: Colors.green)
+                        : null,
+                    onTap: () => Navigator.of(ctx).pop(type),
+                  )),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -583,6 +605,8 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  _RoadsideVerificationStatusCard(driverId: widget.user.uid),
                   const SizedBox(height: 8),
                   Center(
                     child: Row(
@@ -1668,6 +1692,184 @@ class _DriverRatingCard extends StatelessWidget {
                 ),
               ],
             ),
+    );
+  }
+}
+
+
+class _RoadsideVerificationStatusCard extends StatelessWidget {
+  final String driverId;
+
+  const _RoadsideVerificationStatusCard({required this.driverId});
+
+  @override
+  Widget build(BuildContext context) {
+    FirebaseFirestore? db;
+    try {
+      db = FirebaseFirestore.instance;
+    } catch (_) {
+      return const SizedBox.shrink();
+    }
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: db.collection('drivers').doc(driverId).snapshots(),
+      builder: (context, snap) {
+        final data = snap.data?.data();
+        if (data == null) return const SizedBox.shrink();
+
+        final status = (data[DriverVerification.fieldStatus] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        final isVerified =
+            status == DriverVerification.verified ||
+                status == DriverVerification.approved ||
+                data[DriverVerification.fieldProfileVerified] == true;
+        if (isVerified) return const SizedBox.shrink();
+
+        final firstOrderAt =
+            parseServerDateTime(data[DriverVerification.fieldFirstOrderAcceptedAt]);
+        final initialGraceExp =
+            parseServerDateTime(data[DriverVerification.fieldInitialGraceExpiresAt]);
+        final reviewGraceExp =
+            parseServerDateTime(data[DriverVerification.fieldReviewGraceExpiresAt]);
+        final reviewGraceUsed =
+            data[DriverVerification.fieldReviewGraceGranted] == true;
+        final rejectionReason =
+            (data[DriverVerification.fieldRejectionReason] ??
+                    data[DriverVerification.fieldProfileRejectionReason] ??
+                    '')
+                .toString()
+                .trim();
+        final rawFlags = data[DriverVerification.fieldAiVerificationFlags] ??
+            data[DriverVerification.fieldAiDetectedIssues];
+        final flags = rawFlags is List
+            ? rawFlags
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList()
+            : const <String>[];
+
+        final now = DateTime.now();
+        final Color accent;
+        final IconData icon;
+        final String title;
+        final String subtitle;
+        final String ctaLabel;
+
+        if (status == DriverVerification.rejectedAwaitingApproval ||
+            status == DriverVerification.rejected) {
+          accent = Colors.red;
+          icon = Icons.error_outline;
+          title = 'Documents Need Update';
+          subtitle = rejectionReason.isNotEmpty
+              ? '$rejectionReason${reviewGraceUsed ? '\n\nNo second 24h grace is available; clean matching documents will still auto-verify via AI.' : ''}'
+              : 'Please update and resubmit your documents to accept orders.';
+          ctaLabel = 'Update & Resubmit Documents';
+        } else if (status == DriverVerification.underReviewGrace) {
+          accent = Colors.amber.shade800;
+          icon = Icons.hourglass_top_rounded;
+          title = 'Under Review (24h Grace Active)';
+          subtitle = reviewGraceExp != null && now.isBefore(reviewGraceExp)
+              ? 'Our review team is checking your documents. ${formatGraceRemaining(reviewGraceExp, now: now)} in your one-time 24h review grace.'
+              : 'Your 24h review grace window has ended. Our team is finishing your review.';
+          ctaLabel = 'View / Update Documents';
+        } else if (status == DriverVerification.humanReviewPending ||
+            status == DriverVerification.pendingHumanReview) {
+          accent = Colors.blue.shade700;
+          icon = Icons.support_agent_rounded;
+          title = 'Awaiting Human Review';
+          subtitle =
+              'Your documents are with our review team. You will be able to accept orders once approved.';
+          ctaLabel = 'Update Documents';
+        } else {
+          final graceExpired = initialGraceExp != null && !now.isBefore(initialGraceExp);
+          accent = graceExpired ? Colors.deepOrange : AppColors.seseGold;
+          icon = graceExpired ? Icons.lock_clock : Icons.assignment_outlined;
+          title = graceExpired
+              ? 'Grace Period Ended'
+              : firstOrderAt == null
+                  ? 'Complete Profile & Documents'
+                  : 'Complete Before Midnight';
+          subtitle = graceExpired
+              ? 'Upload your NIN and vehicle documents to resume accepting orders.'
+              : firstOrderAt == null
+                  ? 'Upload your NIN and vehicle documents anytime. After your first accepted order, you have until 12:00 AM midnight.'
+                  : initialGraceExp != null
+                      ? 'Complete your profile before midnight (${formatGraceRemaining(initialGraceExp, now: now)}) to keep accepting orders.'
+                      : 'Upload your NIN and vehicle documents to unlock full verified access.';
+          ctaLabel = 'Complete Profile & Documents';
+        }
+
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: accent.withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, color: accent, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(subtitle, style: const TextStyle(fontSize: 13, height: 1.4)),
+              if (flags.isNotEmpty &&
+                  status != DriverVerification.rejectedAwaitingApproval &&
+                  status != DriverVerification.rejected) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Items our team is double-checking:',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final flag in flags.take(4))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Text('• $flag', style: const TextStyle(fontSize: 12)),
+                  ),
+              ],
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                key: const Key('profile_open_documents_submission_btn'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.seseGold,
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: () => DriverDocumentsSubmissionSheet.show(
+                  context,
+                  driverId: driverId,
+                  initialDriverData: data,
+                ),
+                icon: const Icon(Icons.upload_file),
+                label: Text(
+                  ctaLabel,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

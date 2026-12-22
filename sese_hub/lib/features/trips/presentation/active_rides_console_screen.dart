@@ -1800,9 +1800,9 @@ class _DriverWalletStatusBadge extends StatelessWidget {
           return const Text('...', style: TextStyle(fontSize: 11, color: Colors.grey));
         }
         final w = snap.data?.data() ?? const <String, dynamic>{};
-        final double bal = w['mainWalletBalance'] is num
-            ? (w['mainWalletBalance'] as num).toDouble()
-            : (w['balance'] is num ? (w['balance'] as num).toDouble() / 100.0 : 0.0);
+        final double bal = w['seseCredits'] is num
+            ? (w['seseCredits'] as num).toDouble()
+            : 0.0;
         final isLow = bal < 1.0;
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

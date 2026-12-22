@@ -11,6 +11,7 @@ import '../driver/services/driver_fleet_service.dart';
 import '../settings/screens/settings_screen.dart';
 import '../referral/referral_hub_screen.dart';
 import '../family/family_profile_screen.dart';
+import '../sos/sos_button_layout_controller.dart';
 import '../sos/sos_shield_button.dart';
 import '../support/support_chat_screen.dart';
 import '../trips/presentation/customer_trips_screen.dart';
@@ -71,6 +72,10 @@ class _DriverHomeShellState extends State<DriverHomeShell>
     // topic is additionally subscribed on go-online (dashboard).
     // ignore: discarded_futures
     PushNotificationService.subscribe('user_${widget.user.uid}');
+    SosButtonLayoutController.instance.bindShellUser(
+      widget.user,
+      role: 'driver',
+    );
     // Ensure phoneNormalized is synced for Family Profile & SOS Firestore rules.
     // ignore: discarded_futures
     FamilyProfileService().syncUserPhoneAndClaimLinks(
@@ -142,6 +147,7 @@ class _DriverHomeShellState extends State<DriverHomeShell>
 
   @override
   void dispose() {
+    SosButtonLayoutController.instance.unbindShellUser(widget.user.uid);
     WidgetsBinding.instance.removeObserver(this);
     // ignore: discarded_futures
     PushNotificationService.unsubscribe('user_${widget.user.uid}');
@@ -240,6 +246,7 @@ class _DriverHomeShellState extends State<DriverHomeShell>
                           fleetService: DriverFleetService(),
                           user: widget.user,
                           driverId: widget.user.uid,
+                          isHomeTabActive: _currentIndex == 1,
                           onSignOut: () async {
                             await UserSessionStateService.instance
                                 .performInteractiveSignOut(
@@ -270,26 +277,6 @@ class _DriverHomeShellState extends State<DriverHomeShell>
                         ),
                       ],
                     ),
-                    if (_currentIndex == 1)
-                      AnimatedBuilder(
-                        animation: TurnByTurnNavigationEngine.instance,
-                        builder: (context, _) {
-                          final navBannerVisible =
-                              TurnByTurnNavigationEngine.instance.isNavigating;
-                          final topOffset = navBannerVisible
-                              ? MediaQuery.paddingOf(context).top + 162.0
-                              : 68.0;
-                          return Positioned(
-                            top: topOffset,
-                            right: 14,
-                            child: SosShieldButton(
-                              user: widget.user,
-                              role: 'driver',
-                              isOnActiveTrip: navBannerVisible,
-                            ),
-                          );
-                        },
-                      ),
                   ],
                 ),
               ),

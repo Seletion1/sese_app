@@ -391,9 +391,7 @@ class SeseService {
   Future<bool> hasSufficientCredits(String driverId) =>
       hasSufficientDriverBalance(driverId);
 
-  /// Live wallet / credit balance in kobo with instant local cache fallback.
-  /// When [role] is supplied ('driver' or 'customer'), reads the dedicated
-  /// role balance if populated before falling back to mainWalletBalance.
+  /// Live operational credit balance (`seseCredits`) in kobo with instant local cache fallback.
   Stream<int> walletBalanceKoboStream(String uid, {String? role}) {
     final cacheKey = role != null
         ? 'wallet_balance_kobo_${uid}_$role'
@@ -408,14 +406,8 @@ class SeseService {
         .map((doc) {
           final data = doc.data();
           num? balKobo;
-          if (role == 'driver' && data?['driverBalance'] is num) {
-            balKobo = (data!['driverBalance'] as num) * 100;
-          } else if (role == 'customer' && data?['customerBalance'] is num) {
-            balKobo = (data!['customerBalance'] as num) * 100;
-          } else if (data?['mainWalletBalance'] is num) {
-            balKobo = (data!['mainWalletBalance'] as num) * 100;
-          } else if (data?['balance'] is num) {
-            balKobo = data!['balance'] as num;
+          if (data?['seseCredits'] is num) {
+            balKobo = (data!['seseCredits'] as num) * 100;
           }
           final bal = (balKobo ?? cachedBal).round();
           LocalCacheService.instance.setInt(cacheKey, bal);
@@ -424,7 +416,7 @@ class SeseService {
         .handleError((Object _) => cachedBal);
   }
 
-  /// On-demand live wallet balance fetch in kobo.
+  /// On-demand live operational credit balance (`seseCredits`) fetch in kobo.
   Future<int> fetchWalletBalanceKobo(String uid, {String? role}) async {
     final cacheKey = role != null
         ? 'wallet_balance_kobo_${uid}_$role'
@@ -437,14 +429,8 @@ class SeseService {
       final data = doc.data();
       if (data == null) return cachedBal;
       num? balKobo;
-      if (role == 'driver' && data['driverBalance'] is num) {
-        balKobo = (data['driverBalance'] as num) * 100;
-      } else if (role == 'customer' && data['customerBalance'] is num) {
-        balKobo = (data['customerBalance'] as num) * 100;
-      } else if (data['mainWalletBalance'] is num) {
-        balKobo = (data['mainWalletBalance'] as num) * 100;
-      } else if (data['balance'] is num) {
-        balKobo = data['balance'] as num;
+      if (data['seseCredits'] is num) {
+        balKobo = (data['seseCredits'] as num) * 100;
       }
       final bal = (balKobo ?? cachedBal).round();
       LocalCacheService.instance.setInt(cacheKey, bal);

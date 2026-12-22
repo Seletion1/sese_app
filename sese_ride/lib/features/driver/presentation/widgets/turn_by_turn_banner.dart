@@ -180,55 +180,75 @@ class TurnByTurnBanner extends StatelessWidget {
             ),
 
             // Secondary "Then [Next Maneuver]" Sub-Pill
-            if (next != null) ...[
+            // Hide when it repeats the exact same road name & maneuver, or
+            // simplify to maneuver-only when the road name is already shown.
+            if (next != null &&
+                !(next.streetName.trim().toLowerCase() ==
+                        step.streetName.trim().toLowerCase() &&
+                    next.maneuverType == step.maneuverType)) ...[
               const SizedBox(height: 6),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: cs.surface.withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: AppColors.seseGold.withValues(alpha: 0.35),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.14),
-                      blurRadius: 4,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Then',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: cs.onSurfaceVariant,
+              Builder(
+                builder: (context) {
+                  final sameRoad = next.streetName.trim().isNotEmpty &&
+                      (next.streetName.trim().toLowerCase() ==
+                              step.streetName.trim().toLowerCase() ||
+                          step.instruction
+                              .toLowerCase()
+                              .contains(next.streetName.trim().toLowerCase()));
+                  final thenLabel = sameRoad
+                      ? (next.maneuverType == 'arrive'
+                          ? 'Arrive'
+                          : next.instruction.split(' onto ').first)
+                      : next.streetName;
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: cs.surface.withValues(alpha: 0.95),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: AppColors.seseGold.withValues(alpha: 0.35),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Icon(
-                      iconForManeuver(next.maneuverType),
-                      size: 16,
-                      color: AppColors.seseGold,
-                    ),
-                    const SizedBox(width: 5),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 180),
-                      child: Text(
-                        next.streetName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.14),
+                          blurRadius: 4,
+                          offset: const Offset(0, 2),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Then',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          iconForManeuver(next.maneuverType),
+                          size: 16,
+                          color: AppColors.seseGold,
+                        ),
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: Text(
+                            thenLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ],

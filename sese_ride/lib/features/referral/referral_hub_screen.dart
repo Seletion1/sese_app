@@ -59,7 +59,7 @@ class ReferralHubScreen extends StatelessWidget {
           .map((s) {
         final data = s.data();
         if (data == null) return 0.0;
-        return (data['seseCredits'] as num?)?.toDouble() ?? 0.0;
+        return (data['referralBalance'] as num?)?.toDouble() ?? 0.0;
       });
     } catch (_) {
       return Stream.value(0.0);

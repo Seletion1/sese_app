@@ -257,6 +257,57 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // ── SOS Ambient Audio Chunks (`sos_audio/{alertId}/{fileName}`) ──────────
+    // Only the user who triggered the SOS alert may upload audio chunks
+    // (append-only, ≤ 10MB per chunk). Read access is granted to the sender,
+    // any notified emergency contact (by UID or phone number), linked family
+    // members (who are included in `notifiedContactUids`), and SeseHub staff.
+    function isSosAudioSender(alertId) {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/sos_alerts/$(alertId)) &&
+        firestore.get(
+          /databases/(default)/documents/sos_alerts/$(alertId)
+        ).data.triggeredByUid == request.auth.uid;
+    }
+
+    function isSosAudioReader(alertId) {
+      return request.auth != null && (
+        isSupportStaff() ||
+        (firestore.exists(/databases/(default)/documents/sos_alerts/$(alertId)) && (
+          firestore.get(
+            /databases/(default)/documents/sos_alerts/$(alertId)
+          ).data.triggeredByUid == request.auth.uid ||
+          request.auth.uid in firestore.get(
+            /databases/(default)/documents/sos_alerts/$(alertId)
+          ).data.get('notifiedContactUids', []) ||
+          (
+            ('phone_number' in request.auth.token) &&
+            request.auth.token.phone_number is string &&
+            request.auth.token.phone_number in firestore.get(
+              /databases/(default)/documents/sos_alerts/$(alertId)
+            ).data.get('notifiedContactPhones', [])
+          ) ||
+          (
+            firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+            firestore.get(
+              /databases/(default)/documents/users/$(request.auth.uid)
+            ).data.get('phoneNormalized', '') in firestore.get(
+              /databases/(default)/documents/sos_alerts/$(alertId)
+            ).data.get('notifiedContactPhones', [])
+          )
+        ))
+      );
+    }
+
+    match /sos_audio/{alertId}/{fileName} {
+      allow read: if isSosAudioReader(alertId);
+      allow create: if isSosAudioSender(alertId) &&
+                    isAudio() &&
+                    request.resource.size > 0 &&
+                    request.resource.size < 10 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
     // ── Public UI Assets (Vehicles, boxes, system icons) ───────────
     match /ui_assets/{allPaths=**} {
       allow read: if true;

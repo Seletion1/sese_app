@@ -29,6 +29,7 @@
 -keep @com.google.firebase.firestore.annotation.Keep class * { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
+-dontwarn com.google.maps.**
 
 # ── WorkManager & Local Notifications (Gson models) ───────────────────────────
 -keep,allowobfuscation class * extends androidx.work.ListenableWorker {
@@ -49,6 +50,13 @@
 -keepattributes *Annotation*
 -keepattributes SourceFile,LineNumberTable
 -keep public class * extends java.lang.Exception
+
+# ── WebRTC (flutter_webrtc / libwebrtc JNI) ───────────────────────────────────
+# Native libjingle_peerconnection_so.so looks up org.webrtc.* classes by exact
+# JNI class name; -repackageclasses '' would otherwise break release VoIP calls.
+-keep class org.webrtc.** { *; }
+-keep class com.cloudwebrtc.webrtc.** { *; }
+-dontwarn org.webrtc.**
 
 # ── Third-party plugin suppressions ───────────────────────────────────────────
 -dontwarn androidx.camera.**

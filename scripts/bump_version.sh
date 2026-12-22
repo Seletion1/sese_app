@@ -8,12 +8,32 @@
 #   ./scripts/bump_version.sh sese_hub
 #   ./scripts/bump_version.sh all
 #   ./scripts/bump_version.sh sese_ride --build-only   # increments only +buildNumber
+#   ./scripts/bump_version.sh sese_ride --dry-run      # preview only, no writes
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET="${1:-all}"
-MODE="${2:-patch}"
+TARGET="all"
+MODE="patch"
+DRY_RUN=0
+
+for arg in "$@"; do
+  case "$arg" in
+    sese_ride|sese_hub|all)
+      TARGET="$arg"
+      ;;
+    --build-only)
+      MODE="build-only"
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      ;;
+    *)
+      echo "Usage: $0 [sese_ride|sese_hub|all] [--build-only] [--dry-run]" >&2
+      exit 1
+      ;;
+  esac
+done
 
 bump_pubspec() {
   local app_name="$1"
@@ -24,40 +44,40 @@ bump_pubspec() {
     exit 1
   fi
 
-  local current_line
-  current_line="$(grep -E '^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+' "$pubspec" | head -n 1 || true)"
-  if [[ -z "$current_line" ]]; then
-    echo "Error: Could not find semantic 'version: X.Y.Z+B' line in $pubspec" >&2
-    exit 1
-  fi
+  python3 - "$pubspec" "$app_name" "$MODE" "$DRY_RUN" <<'PY'
+import pathlib
+import re
+import sys
 
-  local current_ver="${current_line#version:}"
-  current_ver="$(echo "$current_ver" | tr -d '[:space:]')"
-
-  local semver="${current_ver%%+*}"
-  local build="${current_ver##*+}"
-
-  IFS='.' read -r major minor patch <<< "$semver"
-
-  local next_patch="$patch"
-  if [[ "$MODE" != "--build-only" ]]; then
-    next_patch=$((patch + 1))
-  fi
-  local next_build=$((build + 1))
-  local next_ver="${major}.${minor}.${next_patch}+${next_build}"
-
-  # Cross-platform in-place replacement (macOS & Linux)
-  python3 - "$pubspec" "$current_ver" "$next_ver" <<'PY'
-import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-old_v, new_v = sys.argv[2], sys.argv[3]
-text = p.read_text(encoding="utf-8")
-updated = text.replace(f"version: {old_v}", f"version: {new_v}", 1)
-assert updated != text, f"Failed to update version in {p}"
-p.write_text(updated, encoding="utf-8")
-PY
+app_name = sys.argv[2]
+mode = sys.argv[3]
+dry_run = sys.argv[4] == "1"
 
-  echo "[$app_name] Bumped version: $current_ver -> $next_ver"
+text = p.read_text(encoding="utf-8")
+m = re.search(
+    r"(?m)^([ \t]*version:[ \t]*)(['\"]?)(\d+)\.(\d+)\.(\d+)\+(\d+)\2([ \t]*(?:#[^\r\n]*)?)(\r?)$",
+    text,
+)
+if not m:
+    print(f"Error: Could not find valid 'version: X.Y.Z+B' line in {p}", file=sys.stderr)
+    sys.exit(1)
+
+prefix, quote, major_s, minor_s, patch_s, build_s, suffix, cr = m.groups()
+major, minor, patch, build = int(major_s), int(minor_s), int(patch_s), int(build_s)
+old_v = f"{major}.{minor}.{patch}+{build}"
+next_patch = patch if mode == "build-only" else patch + 1
+next_build = build + 1
+new_v = f"{major}.{minor}.{next_patch}+{next_build}"
+
+if dry_run:
+    print(f"[{app_name}] DRY RUN: {old_v} -> {new_v} ({p})")
+    sys.exit(0)
+
+new_line = f"{prefix}{quote}{new_v}{quote}{suffix}{cr}"
+p.write_text(text[: m.start()] + new_line + text[m.end() :], encoding="utf-8")
+print(f"[{app_name}] Bumped version: {old_v} -> {new_v}")
+PY
 }
 
 case "$TARGET" in
@@ -70,9 +90,5 @@ case "$TARGET" in
   all)
     bump_pubspec "sese_ride"
     bump_pubspec "sese_hub"
-    ;;
-  *)
-    echo "Usage: $0 [sese_ride|sese_hub|all] [--build-only]" >&2
-    exit 1
     ;;
 esac

@@ -11,6 +11,11 @@ import {
   onDocumentCreated,
   onDocumentWritten,
 } from "firebase-functions/v2/firestore";
+import {
+  extractFirstName,
+  findRegisteredUserByPhone,
+  normalizePhoneE164,
+} from "./sos/emergencyContacts";
 
 const HUB_REVIEW_TOPIC = "hub_review_alerts";
 
@@ -474,39 +479,106 @@ export const onFamilyLinkWritten = onDocumentWritten(
     if (before && afterStatus === beforeStatus) return;
 
     const linkId = event.params.linkId;
-    const parentUid = String(after.parentUid ?? "").trim();
-    const childUid = String(after.childUid ?? "").trim();
+    const firestore = admin.firestore();
+    let parentUid = String(after.parentUid ?? "").trim();
+    let childUid = String(after.childUid ?? "").trim();
     const parentName = String(after.parentName ?? "Your Parent/Guardian").trim() || "Your Parent/Guardian";
     const childName = String(after.childName ?? "Your Child").trim() || "Your Child";
+    const relationship = String(after.relationship ?? "Family Member").trim() || "Family Member";
     const initiatedBy = normStatus(after.initiatedBy);
+    let effectiveStatus = afterStatus;
+
+    // Server-side E.164 phone matching (0% client trust): clients cannot list
+    // `users` under firestore.rules, so newly created invites often arrive with
+    // status == "invited" / "unregistered" and a null counterpart UID. Match
+    // server-side and upgrade to pending approval so the recipient is notified.
+    if (
+      initiatedBy === "parent" &&
+      !childUid &&
+      (afterStatus === "invited" || afterStatus === "pending_child_approval")
+    ) {
+      const childPhone = normalizePhoneE164(after.childPhoneNormalized);
+      if (childPhone) {
+        const match = await findRegisteredUserByPhone(firestore, childPhone, parentUid);
+        if (match) {
+          childUid = match.uid;
+          effectiveStatus = "pending_child_approval";
+          await afterSnap.ref.set(
+            {
+              childUid: match.uid,
+              childName: match.fullName || childName,
+              status: "pending_child_approval",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          if (afterStatus !== "pending_child_approval") return;
+        }
+      }
+    } else if (
+      initiatedBy === "child" &&
+      !parentUid &&
+      (afterStatus === "unregistered" || afterStatus === "pending_parent_approval")
+    ) {
+      const parentPhone = normalizePhoneE164(after.parentPhoneNormalized);
+      if (parentPhone) {
+        const match = await findRegisteredUserByPhone(firestore, parentPhone, childUid);
+        if (match) {
+          parentUid = match.uid;
+          effectiveStatus = "pending_parent_approval";
+          await afterSnap.ref.set(
+            {
+              parentUid: match.uid,
+              parentName: match.fullName || parentName,
+              status: "pending_parent_approval",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          if (afterStatus !== "pending_parent_approval") return;
+        }
+      }
+    }
+
+    const parentFirst = extractFirstName(parentName, "Your Parent");
+    const childFirst = extractFirstName(childName, "Your Child");
 
     let targetUid = "";
     let title = "";
     let body = "";
 
-    if (afterStatus === "pending_parent_approval" && parentUid) {
+    if (effectiveStatus === "pending_parent_approval" && parentUid) {
       targetUid = parentUid;
-      title = "Family Profile Confirmation Needed";
-      body = `${childName} listed you as their Parent/Emergency Contact on SeSe Ride. Tap to confirm in Family Profile.`;
-    } else if (afterStatus === "pending_child_approval" && childUid) {
+      title = "Family Link Request";
+      body = `${childFirst} added you as their ${relationship}. Tap to Accept or Decline.`;
+    } else if (effectiveStatus === "pending_child_approval" && childUid) {
       targetUid = childUid;
-      title = "Family Profile Link Request";
-      body = `${parentName} wants to link with you in Family Profile. Tap to review and confirm.`;
-    } else if (afterStatus === "linked") {
+      title = "Family Link Request";
+      body = `${parentFirst} added you as their ${relationship}. Tap to Accept or Decline.`;
+    } else if (effectiveStatus === "linked") {
       if (initiatedBy === "parent" && parentUid) {
         targetUid = parentUid;
         title = "Family Link Confirmed";
-        body = `${childName} confirmed your Family Profile link.`;
+        body = `${childFirst} accepted your request as ${relationship}.`;
       } else if (childUid) {
         targetUid = childUid;
         title = "Family Link Confirmed";
-        body = `${parentName} confirmed your Family Profile link.`;
+        body = `${parentFirst} accepted your request as ${relationship}.`;
+      }
+    } else if (effectiveStatus === "declined") {
+      if (initiatedBy === "parent" && parentUid) {
+        targetUid = parentUid;
+        title = "Family Link Declined";
+        body = `${childFirst} declined your Family Profile link request.`;
+      } else if (childUid) {
+        targetUid = childUid;
+        title = "Family Link Declined";
+        body = `${parentFirst} declined your Family Profile link request.`;
       }
     }
 
     if (!targetUid || !title) return;
 
-    const firestore = admin.firestore();
     try {
       await firestore
         .collection("users")
@@ -517,6 +589,9 @@ export const onFamilyLinkWritten = onDocumentWritten(
           body,
           type: "family_link",
           linkId,
+          relationship,
+          status: effectiveStatus,
+          isRead: false,
           read: false,
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
         });
@@ -531,7 +606,8 @@ export const onFamilyLinkWritten = onDocumentWritten(
         data: {
           type: "family_link",
           linkId,
-          status: afterStatus,
+          relationship,
+          status: effectiveStatus,
           click_action: "FLUTTER_NOTIFICATION_CLICK",
         },
         android: {
@@ -570,10 +646,48 @@ export const onSosAlertWritten = onDocumentWritten(
 
     const afterStatus = normStatus(after.status);
     const beforeStatus = before ? normStatus(before.status) : "";
-    if (before && afterStatus === beforeStatus) return;
-
     const alertId = event.params.alertId;
     const triggeredByUid = String(after.triggeredByUid ?? "").trim();
+
+    if (before && afterStatus === beforeStatus) {
+      // Send a silent data-only FCM update whenever a new ambient audio chunk
+      // is appended so recipients see new clips appear live in real time.
+      const beforeClips = Array.isArray(before.audioClips) ? before.audioClips.length : 0;
+      const afterClips = Array.isArray(after.audioClips) ? after.audioClips.length : 0;
+      if (afterStatus === "active" && afterClips > beforeClips) {
+        const rawUids = Array.isArray(after.notifiedContactUids) ? after.notifiedContactUids : [];
+        const silentRecipients = Array.from(
+          new Set(
+            rawUids
+              .map((u) => String(u ?? "").trim())
+              .filter((u) => u.length > 0 && u !== triggeredByUid)
+          )
+        );
+        await Promise.all(
+          silentRecipients.map(async (targetUid) => {
+            try {
+              await admin.messaging().send({
+                topic: `user_${targetUid}`,
+                data: {
+                  type: "sos_audio_clip",
+                  alertId,
+                  clipCount: String(afterClips),
+                },
+                android: { priority: "high" },
+                apns: {
+                  headers: { "apns-push-type": "background", "apns-priority": "5" },
+                  payload: { aps: { "content-available": 1 } },
+                },
+              });
+            } catch (err) {
+              console.warn(`[onSosAlertWritten] silent clip FCM (${targetUid}) failed:`, err);
+            }
+          })
+        );
+      }
+      return;
+    }
+
     const triggeredByName = String(after.triggeredByName ?? "SeSe User").trim() || "SeSe User";
     const triggeredByRole = String(after.triggeredByRole ?? "customer").trim();
     const isMinor = after.isMinor === true;
@@ -620,6 +734,7 @@ export const onSosAlertWritten = onDocumentWritten(
                 type: "sos_alert",
                 alertId,
                 trackingUrl,
+                isRead: false,
                 read: false,
                 createdAt: admin.firestore.FieldValue.serverTimestamp(),
               });

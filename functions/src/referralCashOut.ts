@@ -249,16 +249,12 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       }
 
       const walletData = walletSnap.exists ? (walletSnap.data() as Record<string, unknown>) : {};
-      const currentSeseCredits = Number(
-        walletData["seseCredits"] ??
-          walletData["mainWalletBalance"] ??
-          (Number(walletData["balance"] ?? 0) / 100)
-      );
+      const currentReferralBalance = Number(walletData["referralBalance"] ?? 0);
 
-      if (normalizedAmountNaira > currentSeseCredits) {
+      if (normalizedAmountNaira > currentReferralBalance) {
         throw new HttpsError(
           "failed-precondition",
-          `INSUFFICIENT_FUNDS: Your available referral Sese Credits balance is ₦${currentSeseCredits.toFixed(
+          `INSUFFICIENT_FUNDS: Your available referral balance is ₦${currentReferralBalance.toFixed(
             2
           )}, which is less than the requested ₦${normalizedAmountNaira.toFixed(2)}.`
         );
@@ -268,9 +264,9 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
       tx.set(
         walletRef,
         {
-          seseCredits: admin.firestore.FieldValue.increment(-normalizedAmountNaira),
-          mainWalletBalance: admin.firestore.FieldValue.increment(-normalizedAmountNaira),
-          balance: admin.firestore.FieldValue.increment(-amountKobo),
+          userId: uid,
+          referralBalance: admin.firestore.FieldValue.increment(-normalizedAmountNaira),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -318,7 +314,8 @@ export const requestReferralCashOut = guardedOnCall<ReferralCashOutRequestData>(
         success: true,
         payoutId,
         amountNaira: normalizedAmountNaira,
-        remainingSeseCredits: currentSeseCredits - normalizedAmountNaira,
+        remainingReferralBalance: currentReferralBalance - normalizedAmountNaira,
+        remainingSeseCredits: currentReferralBalance - normalizedAmountNaira,
         status: "pending",
         message: "Referral cash-out request submitted successfully.",
       };
@@ -438,7 +435,7 @@ export const requestReferralWithdrawal = guardedOnCall<ReferralWithdrawalRequest
       }
 
       const availableBalance = Number(
-        uData.referralBalance ?? wData.seseCredits ?? 0
+        wData.referralBalance ?? uData.referralBalance ?? 0
       );
 
       if (availableBalance < cfg.minWithdrawalAmount) {
@@ -486,8 +483,10 @@ export const requestReferralWithdrawal = guardedOnCall<ReferralWithdrawalRequest
       tx.set(
         walletRef,
         {
-          seseCredits: nextAvailable,
+          userId: uid,
+          referralBalance: nextAvailable,
           lockedReferralBalance: admin.firestore.FieldValue.increment(amount),
+          currency: "NGN",
           updatedAt: now,
         },
         { merge: true }
@@ -750,7 +749,7 @@ export const approveReferralWithdrawal = hubAdminOnCall<{
         tx.set(
           db().collection("wallets").doc(uid),
           {
-            seseCredits: admin.firestore.FieldValue.increment(amount),
+            referralBalance: admin.firestore.FieldValue.increment(amount),
             lockedReferralBalance: admin.firestore.FieldValue.increment(-amount),
             updatedAt: now,
           },
@@ -825,7 +824,7 @@ export const rejectReferralWithdrawal = hubAdminOnCall<{
       tx.set(
         db().collection("wallets").doc(uid),
         {
-          seseCredits: admin.firestore.FieldValue.increment(amount),
+          referralBalance: admin.firestore.FieldValue.increment(amount),
           lockedReferralBalance: admin.firestore.FieldValue.increment(-amount),
           updatedAt: now,
         },

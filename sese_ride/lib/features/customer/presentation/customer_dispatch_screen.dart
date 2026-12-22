@@ -429,15 +429,14 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         if (!mounted) return;
         final data = snap.data();
         if (data != null) {
-          final credits = (data['seseCredits'] as num?)?.toDouble() ?? 0.0;
-          final mainBal = data['mainWalletBalance'] is num
-              ? (data['mainWalletBalance'] as num).toDouble()
-              : (data['balance'] is num
-                  ? (data['balance'] as num).toDouble() / 100.0
-                  : 0.0);
-          final negDebt = mainBal < 0 ? mainBal.abs() : 0.0;
+          final referralCredits =
+              (data['referralBalance'] as num?)?.toDouble() ?? 0.0;
+          final operationalCredits =
+              (data['seseCredits'] as num?)?.toDouble() ?? 0.0;
+          final negDebt =
+              operationalCredits < 0 ? operationalCredits.abs() : 0.0;
           setState(() {
-            _availableSeseCredits = credits;
+            _availableSeseCredits = referralCredits;
             _outstandingNegativeBalance = negDebt;
           });
         }
@@ -4880,7 +4879,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                 const Icon(Icons.card_giftcard, color: Colors.amber, size: 20),
                 const SizedBox(width: 8),
                 const Text(
-                  'Sese Credits Trip Discount',
+                  'Referral Balance Trip Discount',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black87),
                 ),
                 const Spacer(),
@@ -4892,7 +4891,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Your available Sese Credits (₦${_availableSeseCredits.toStringAsFixed(2)}) will automatically apply as a Trip Discount at checkout.',
+              'Your available Referral Balance (₦${_availableSeseCredits.toStringAsFixed(2)}) will automatically apply as a Trip Discount at checkout.',
               style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
             ),
             if (discount > 0) ...[

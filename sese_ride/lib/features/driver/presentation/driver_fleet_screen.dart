@@ -388,11 +388,22 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildStatItem('Total Vehicles', '${_vehicles.length}'),
-          _buildStatItem('Verified & Active', '$verifiedCount', color: Colors.green.shade800),
-          _buildStatItem('Pending Admin Review', '$pendingCount', color: Colors.orange.shade800),
+          Expanded(child: _buildStatItem('Total Vehicles', '${_vehicles.length}')),
+          Expanded(
+            child: _buildStatItem(
+              'Verified & Active',
+              '$verifiedCount',
+              color: Colors.green.shade800,
+            ),
+          ),
+          Expanded(
+            child: _buildStatItem(
+              'Pending Review',
+              '$pendingCount',
+              color: Colors.orange.shade800,
+            ),
+          ),
         ],
       ),
     );
@@ -400,12 +411,20 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
 
   Widget _buildStatItem(String label, String value, {Color? color}) {
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Text(
           value,
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: color),
         ),
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: Colors.grey),
+        ),
       ],
     );
   }

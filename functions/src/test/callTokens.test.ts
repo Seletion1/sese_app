@@ -14,9 +14,23 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
 
     const mockDb = () => ({
       collection: (collName: string) => ({
+        where: (field: string, _op: string, value: unknown) => ({
+          limit: () => ({
+            get: async () => {
+              const docs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+              for (const [k, v] of store.entries()) {
+                if (k.startsWith(`${collName}/`) && v[field] === value) {
+                  docs.push({ id: k.slice(collName.length + 1), data: () => v });
+                }
+              }
+              return { docs, empty: docs.length === 0 };
+            },
+          }),
+        }),
         doc: (docId: string) => {
           const docPath = `${collName}/${docId}`;
           return {
+            docPath,
             get: async () => {
               const data = store.get(docPath);
               return {
@@ -53,6 +67,13 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
             if (path) {
               const existing = store.get(path) || {};
               store.set(path, opts?.merge ? { ...existing, ...val } : { ...val });
+            }
+          },
+          update: (ref: { docPath?: string }, val: Record<string, unknown>) => {
+            const path = ref.docPath;
+            if (path) {
+              const existing = store.get(path) || {};
+              store.set(path, { ...existing, ...val });
             }
           },
         };
@@ -99,6 +120,7 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
     // system_settings/calling has auto mode, system_config/call_secrets is empty
     store.set("system_settings/calling", { routingMode: "smartFallback" });
 
+    store.set("calls/trip_call_101", { callerId: "user_101", receiverId: "user_202" });
     const result = (await getAgoraToken.run(makeReq("user_101", { channelName: "trip_call_101" }))) as any;
     assert.strictEqual(result.failover, true);
     assert.strictEqual(result.provider, "webrtc");
@@ -107,6 +129,7 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
 
   test("throws failed-precondition when credentials missing in forceAgora mode", async () => {
     store.set("system_settings/calling", { routingMode: "thirdPartyOnly" });
+    store.set("calls/trip_call_101", { callerId: "user_101", receiverId: "user_202" });
 
     await assert.rejects(
       async () => {
@@ -125,6 +148,7 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
       agoraPrimaryCertificate: "5e0b3b9e939f4338be3e531e0933831f",
     });
 
+    store.set("calls/trip_call_101", { callerId: "user_101", receiverId: "user_202" });
     const result = (await getAgoraToken.run(makeReq("user_101", { channelName: "trip_call_101" }))) as any;
     assert.strictEqual(result.failover, false);
     assert.strictEqual(result.provider, "agora");
@@ -156,6 +180,7 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
       totalMinutesThisMonth: 9950,
     });
 
+    store.set("calls/trip_call_101", { callerId: "user_101", receiverId: "user_202" });
     const result = (await getAgoraToken.run(makeReq("user_101", { channelName: "trip_call_101" }))) as any;
     assert.strictEqual(result.failover, true);
     assert.strictEqual(result.provider, "webrtc");
@@ -163,6 +188,7 @@ describe("callTokens — Agora Token Generation, Isolation & Automatic Failover"
   });
 
   test("recordCallDuration increments call usage minutes atomically", async () => {
+    store.set("calls/call_999", { callerId: "user_101", receiverId: "user_202" });
     const result = (await recordCallDuration.run(
       makeReq("user_101", {
         durationSeconds: 125, // 3 minutes rounded up

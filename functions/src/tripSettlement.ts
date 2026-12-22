@@ -305,14 +305,14 @@ export async function handleTripCompletion(
     const custWalletSnap = custWalletRef ? await tx.get(custWalletRef) : null;
     await tx.get(driverWalletRef);
 
-    // 2. Platform Commission Debit from driver Sese Credits / wallet ledger
+    // 2. Platform Commission Debit from driver Sese Credits
     if (commissionDebitKobo > 0) {
       tx.set(
         driverWalletRef,
         {
-          balance: admin.firestore.FieldValue.increment(-commissionDebitKobo),
-          mainWalletBalance: admin.firestore.FieldValue.increment(-commissionAmount),
-          driverBalance: admin.firestore.FieldValue.increment(-commissionAmount),
+          userId: driverId,
+          seseCredits: admin.firestore.FieldValue.increment(-commissionAmount),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -366,8 +366,9 @@ export async function handleTripCompletion(
       tx.set(
         driverWalletRef,
         {
-          balance: admin.firestore.FieldValue.increment(-recoveredDebtKobo),
-          mainWalletBalance: admin.firestore.FieldValue.increment(-liveRecoveredDebt),
+          userId: driverId,
+          seseCredits: admin.firestore.FieldValue.increment(-liveRecoveredDebt),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -401,15 +402,26 @@ export async function handleTripCompletion(
       });
 
       if (custWalletRef) {
-        tx.set(
-          custWalletRef,
-          {
-            balance: admin.firestore.FieldValue.increment(recoveredDebtKobo),
-            mainWalletBalance: admin.firestore.FieldValue.increment(liveRecoveredDebt),
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        );
+        // Only clear negative seseCredits on the wallet if the customer actually holds
+        // negative credit debt; do not inflate positive driver seseCredits when debt
+        // was tracked solely on users/{customerId}.outstandingNegativeBalance.
+        const custCredits =
+          custWalletSnap?.exists && typeof custWalletSnap.data()?.seseCredits === "number"
+            ? Number(custWalletSnap.data()!.seseCredits)
+            : 0;
+        if (custCredits < 0) {
+          const restoreAmount = Math.min(liveRecoveredDebt, Math.abs(custCredits));
+          tx.set(
+            custWalletRef,
+            {
+              userId: customerId,
+              seseCredits: admin.firestore.FieldValue.increment(restoreAmount),
+              currency: "NGN",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
 
         const custDebtCreditTxRef = custWalletRef
           .collection("transactions")
@@ -502,9 +514,9 @@ export async function handleTripCompletion(
       tx.set(
         driverWalletRef,
         {
-          mainWalletBalance: admin.firestore.FieldValue.increment(walletCoverage),
-          driverBalance: admin.firestore.FieldValue.increment(walletCoverage),
-          balance: admin.firestore.FieldValue.increment(coverageKobo),
+          userId: driverId,
+          seseCredits: admin.firestore.FieldValue.increment(walletCoverage),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -605,7 +617,7 @@ export async function handleTripCompletion(
  * Verifies referral is within active duration window:
  *   - standardReferralDurationDays (default 365) for regular users
  *   - adminReferralDurationDays (default 548) for Hub Admins/Staff
- * Atomically credits 1% (configured referralCommissionPercent) of base fare into referrer's seseCredits balance,
+ * Atomically credits 1% (configured referralCommissionPercent) of base fare into referrer's referralBalance,
  * keyed idempotently by `${tripId}_referral_credit_${role}` so it can never credit twice.
  */
 export async function processTripReferralAccumulation(
@@ -756,18 +768,16 @@ export async function processTripReferralAccumulation(
         }
 
         const isDriverReferrer = referrerColl === "drivers" || String(referrerData.role ?? "").toLowerCase() === "driver";
-        const walletUpdate: Record<string, any> = {
-          seseCredits: admin.firestore.FieldValue.increment(creditAmountNaira),
-          balance: admin.firestore.FieldValue.increment(creditAmountKobo),
-          mainWalletBalance: admin.firestore.FieldValue.increment(creditAmountNaira),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        };
-        if (isDriverReferrer) {
-          walletUpdate["driverBalance"] = admin.firestore.FieldValue.increment(creditAmountNaira);
-        } else {
-          walletUpdate["customerBalance"] = admin.firestore.FieldValue.increment(creditAmountNaira);
-        }
-        tx.set(referrerWalletRef, walletUpdate, { merge: true });
+        tx.set(
+          referrerWalletRef,
+          {
+            userId: referrerId,
+            referralBalance: admin.firestore.FieldValue.increment(creditAmountNaira),
+            currency: "NGN",
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
 
         tx.set(txRef, {
           type: "referral_credit",
@@ -786,7 +796,7 @@ export async function processTripReferralAccumulation(
         tx.set(
           profileRef,
           {
-            seseCredits: admin.firestore.FieldValue.increment(creditAmountNaira),
+            referralBalance: admin.firestore.FieldValue.increment(creditAmountNaira),
             totalReferralCreditsEarned: admin.firestore.FieldValue.increment(creditAmountNaira),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           },
@@ -912,9 +922,7 @@ export async function handleTripCancellationSettlement(
       const feeKobo = nairaToKobo(waitingFee);
       const wData = custWalletSnap?.exists ? custWalletSnap.data()! : {};
       const uData = custUserSnap?.exists ? custUserSnap.data()! : {};
-      const currentBalance = typeof wData.mainWalletBalance === "number"
-        ? wData.mainWalletBalance
-        : (typeof wData.balance === "number" ? wData.balance / 100 : 0);
+      const currentBalance = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
       const isTrustedCustomer = Number(uData.completedTripCount ?? 0) >= 5;
 
       if (currentBalance < waitingFee && !isTrustedCustomer) {
@@ -928,8 +936,9 @@ export async function handleTripCancellationSettlement(
         tx.set(
           custWalletRef,
           {
-            mainWalletBalance: admin.firestore.FieldValue.increment(-waitingFee),
-            balance: admin.firestore.FieldValue.increment(-feeKobo),
+            userId: customerId,
+            seseCredits: admin.firestore.FieldValue.increment(-waitingFee),
+            currency: "NGN",
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           },
           { merge: true }
@@ -961,8 +970,9 @@ export async function handleTripCancellationSettlement(
           tx.set(
             custWalletRef,
             {
-              mainWalletBalance: 0,
-              balance: 0,
+              userId: customerId,
+              seseCredits: 0,
+              currency: "NGN",
               updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             },
             { merge: true }
@@ -987,8 +997,9 @@ export async function handleTripCancellationSettlement(
       tx.set(
         driverWalletRef,
         {
-          mainWalletBalance: admin.firestore.FieldValue.increment(waitingFee),
-          balance: admin.firestore.FieldValue.increment(feeKobo),
+          userId: driverId,
+          seseCredits: admin.firestore.FieldValue.increment(waitingFee),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -1042,9 +1053,10 @@ export async function handleTripCancellationSettlement(
       tx.set(
         custWalletRef,
         {
-          mainWalletBalance: admin.firestore.FieldValue.increment(refundAmount),
-          balance: admin.firestore.FieldValue.increment(coverageKobo),
+          userId: customerId,
+          seseCredits: admin.firestore.FieldValue.increment(refundAmount),
           escrowBalance: newCustEscrow,
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }

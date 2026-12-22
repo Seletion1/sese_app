@@ -35,9 +35,63 @@ export const getAgoraToken = guardedOnCall(async (request) => {
   }
 
   const userId = request.auth.uid;
-  const channelName = (request.data?.channelName as string) || (request.data?.roomId as string) || `channel_${userId}`;
+  const channelName = ((request.data?.channelName as string) || (request.data?.roomId as string) || `channel_${userId}`).trim();
   const rawDuration = Number(request.data?.effectiveDurationSeconds || 3600);
   const effectiveDurationSeconds = Math.min(Math.max(isNaN(rawDuration) ? 3600 : rawDuration, 300), 86400);
+
+  // Security: Verify caller is an authorized participant of this call/trip channel
+  // unless requesting their own personal test channel (`channel_${userId}`).
+  if (channelName !== `channel_${userId}`) {
+    let authorized = false;
+    const callSnap = await db().collection("calls").doc(channelName).get();
+    if (callSnap.exists) {
+      const c = callSnap.data() ?? {};
+      if (c.callerId === userId || c.receiverId === userId || c.targetUserId === userId) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
+      const byChannel = await db()
+        .collection("calls")
+        .where("channelName", "==", channelName)
+        .limit(3)
+        .get();
+      for (const d of byChannel.docs) {
+        const c = d.data() ?? {};
+        if (c.callerId === userId || c.receiverId === userId || c.targetUserId === userId) {
+          authorized = true;
+          break;
+        }
+      }
+    }
+    if (!authorized) {
+      const tripIdCandidate = channelName.startsWith("trip_")
+        ? channelName.slice(5)
+        : channelName;
+      const tripSnap = await db().collection("trips").doc(tripIdCandidate).get();
+      if (tripSnap.exists) {
+        const t = tripSnap.data() ?? {};
+        const driverObj = (t.driver && typeof t.driver === "object")
+          ? (t.driver as Record<string, unknown>)
+          : {};
+        const participants = Array.isArray(t.participantUids) ? t.participantUids : [];
+        if (
+          t.customerId === userId ||
+          t.driverId === userId ||
+          driverObj.driverId === userId ||
+          participants.includes(userId)
+        ) {
+          authorized = true;
+        }
+      }
+    }
+    if (!authorized) {
+      throw new HttpsError(
+        "permission-denied",
+        "You are not a participant in this call channel."
+      );
+    }
+  }
 
   const monthKey = getUtcMonthKey();
 
@@ -133,19 +187,39 @@ export const recordCallDuration = guardedOnCall(async (request) => {
     throw new HttpsError("unauthenticated", "User must be authenticated to record call duration.");
   }
 
-  const durationSeconds = Math.max(0, Number(request.data?.durationSeconds || 0));
+  const uid = request.auth.uid;
+  const rawSeconds = Math.max(0, Number(request.data?.durationSeconds || 0));
+  // Hard cap at 2 hours (7200s) per call to prevent quota DoS
+  const durationSeconds = Math.min(Number.isFinite(rawSeconds) ? rawSeconds : 0, 7200);
   const provider = (request.data?.provider || "agora").toString().toLowerCase();
-  const callId = (request.data?.callId as string) || "unknown";
+  const callId = String(request.data?.callId || "").trim();
 
-  if (durationSeconds <= 0) {
+  if (durationSeconds <= 0 || !callId) {
     return { ok: true, durationMinutes: 0 };
   }
 
+  const callRef = db().collection("calls").doc(callId);
   const durationMinutes = Math.ceil(durationSeconds / 60);
   const monthKey = getUtcMonthKey();
   const usageRef = db().collection("system_config").doc("call_usage");
 
+  let recorded = false;
   await db().runTransaction(async (tx) => {
+    const callSnap = await tx.get(callRef);
+    if (!callSnap.exists) {
+      throw new HttpsError("not-found", "Call record not found.");
+    }
+    const callData = callSnap.data() || {};
+    const callerId = callData.callerId;
+    const receiverId = callData.receiverId || callData.targetUserId;
+    if (callerId !== uid && receiverId !== uid) {
+      throw new HttpsError("permission-denied", "Only call participants can record call duration.");
+    }
+    // Idempotency guard: only record usage once per callId
+    if (callData.durationRecorded === true) {
+      return;
+    }
+
     const snap = await tx.get(usageRef);
     const data = snap.data() || {};
     const lastMonth = data.lastMonthKey || "";
@@ -160,6 +234,10 @@ export const recordCallDuration = guardedOnCall(async (request) => {
     currentTotalMins += durationMinutes;
     currentTotalCalls += 1;
 
+    tx.update(callRef, {
+      durationRecorded: true,
+      recordedDurationSeconds: durationSeconds,
+    });
     tx.set(
       usageRef,
       {
@@ -172,11 +250,12 @@ export const recordCallDuration = guardedOnCall(async (request) => {
       },
       { merge: true }
     );
+    recorded = true;
   });
 
   return {
     ok: true,
-    durationMinutes,
+    durationMinutes: recorded ? durationMinutes : 0,
     monthKey,
   };
 });
@@ -240,7 +319,25 @@ export const cleanupTripCalls = guardedOnCall(async (request) => {
     throw new HttpsError("invalid-argument", "Missing tripId.");
   }
 
+  const uid = request.auth.uid;
   const firestore = db();
+
+  // Verify caller is a participant of this trip before cleaning up its calls
+  const tripSnap = await firestore.collection("trips").doc(tripId).get();
+  let isTripParticipant = false;
+  if (tripSnap.exists) {
+    const t = tripSnap.data() ?? {};
+    const driverObj = (t.driver && typeof t.driver === "object")
+      ? (t.driver as Record<string, unknown>)
+      : {};
+    const participants = Array.isArray(t.participantUids) ? t.participantUids : [];
+    isTripParticipant =
+      t.customerId === uid ||
+      t.driverId === uid ||
+      driverObj.driverId === uid ||
+      participants.includes(uid);
+  }
+
   const [metaSnap, directSnap] = await Promise.all([
     firestore
       .collection("calls")
@@ -259,6 +356,12 @@ export const cleanupTripCalls = guardedOnCall(async (request) => {
 
   for (const doc of [...metaSnap.docs, ...directSnap.docs]) {
     if (seen.has(doc.id)) continue;
+    const c = doc.data() ?? {};
+    const isCallParticipant =
+      c.callerId === uid || c.receiverId === uid || c.targetUserId === uid;
+    if (!isTripParticipant && !isCallParticipant) {
+      continue;
+    }
     seen.add(doc.id);
     batch.update(doc.ref, {
       status: "ended",
@@ -270,6 +373,8 @@ export const cleanupTripCalls = guardedOnCall(async (request) => {
 
   if (seen.size > 0) {
     await batch.commit();
+  } else if (tripSnap.exists && !isTripParticipant && (metaSnap.size > 0 || directSnap.size > 0)) {
+    throw new HttpsError("permission-denied", "Only trip or call participants can clean up calls.");
   }
 
   return { ok: true, terminatedCount: seen.size };

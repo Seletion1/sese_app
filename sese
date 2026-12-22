@@ -1,146 +1,472 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Always resolve the real repo root even when invoked via a symlink in /usr/local/bin.
+# Unified Context-Aware SeSe CLI
+# Auto-detects the active monorepo and target app(s) from the current working
+# directory (pwd), including nested subfolders inside any app.
+#
+# Supported locations:
+#   - /Users/micheal/sese_app/                -> Sese Ride root (sese_hub + sese_ride)
+#   - /Users/micheal/sese_app/sese_ride/      -> sese_ride/ (single app)
+#   - /Users/micheal/sese_app/sese_hub/       -> sese_hub/ (single app)
+#   - /Users/micheal/sese access/             -> Access Code root (access_hub + access_code)
+#   - /Users/micheal/sese access/access_code/ -> access_code/ (single app)
+#   - /Users/micheal/sese access/access_hub/  -> access_hub/ (single app)
+
+# Always resolve the real script location even when invoked via /usr/local/bin/sese.
 SOURCE="${BASH_SOURCE[0]}"
 while [ -L "$SOURCE" ]; do
   DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
   SOURCE="$(readlink "$SOURCE")"
   [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
 done
-ROOT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+SESE_SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
-info()  { printf "\033[1;33m[sese]\033[0m %s\n" "$*"; }
-ok()    { printf "\033[1;32m[sese ✓]\033[0m %s\n" "$*"; }
-err()   { printf "\033[1;31m[sese ✗]\033[0m %s\n" "$*" >&2; }
+SESE_REPO_DEFAULT="${SESE_APP_DIR:-$SESE_SCRIPT_DIR}"
+ACCESS_REPO_DEFAULT="${ACCESS_CODE_DIR:-/Users/micheal/sese access}"
+LANDING_DIR="${SESE_LANDING_DIR:-/Users/micheal/sese_landing}"
 
-build_web_hub() {
-  info "Building sese_hub Web (--base-href /apps/sesehub/)..."
-  (
-    cd "$ROOT_DIR/sese_hub"
-    flutter build web --release --no-pub --base-href /apps/sesehub/
-  )
-  rm -rf "$ROOT_DIR/public/apps/sesehub"
-  mkdir -p "$ROOT_DIR/public/apps/sesehub"
-  cp -R "$ROOT_DIR/sese_hub/build/web/." "$ROOT_DIR/public/apps/sesehub/"
-  ok "sese_hub Web synced to public/apps/sesehub/"
+DRY_RUN=0
+PASS_PATCH=0
+PASS_BUILD_ONLY=0
+ARGS=()
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run)
+      DRY_RUN=1
+      ;;
+    --patch)
+      PASS_PATCH=1
+      ;;
+    --build-only)
+      PASS_BUILD_ONLY=1
+      ;;
+    *)
+      ARGS+=("$arg")
+      ;;
+  esac
+done
+
+CMD="${ARGS[0]:-help}"
+SUB="${ARGS[1]:-}"
+EXTRA="${ARGS[2]:-}"
+
+info()    { printf "\033[1;33m[sese]\033[0m %s\n" "$*"; }
+detect()  { printf "\033[1;36mDetected:\033[0m %s\n" "$*"; }
+ok()      { printf "\033[1;32m[sese ✓]\033[0m %s\n" "$*"; }
+err()     { printf "\033[1;31m[sese ✗]\033[0m %s\n" "$*" >&2; }
+
+run_cmd() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf "\033[1;36m[sese dry-run]\033[0m %s\n" "$*"
+    return 0
+  fi
+  "$@"
 }
 
-build_web_ride() {
-  info "Building sese_ride Web (--base-href /apps/seseride/)..."
-  (
-    cd "$ROOT_DIR/sese_ride"
-    flutter build web --release --no-pub --base-href /apps/seseride/
-  )
-  rm -rf "$ROOT_DIR/public/apps/seseride"
-  mkdir -p "$ROOT_DIR/public/apps/seseride"
-  cp -R "$ROOT_DIR/sese_ride/build/web/." "$ROOT_DIR/public/apps/seseride/"
-  ok "sese_ride Web synced to public/apps/seseride/"
+read_version() {
+  local pubspec="$1"
+  if [[ ! -f "$pubspec" ]]; then
+    echo "missing"
+    return 0
+  fi
+  python3 - "$pubspec" <<'PY'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+m = re.search(r"(?m)^[ \t]*version:[ \t]*(['\"]?)(\d+\.\d+\.\d+\+\d+)\1[ \t]*(?:#[^\r\n]*)?\r?$", text)
+print(m.group(2) if m else "invalid")
+PY
 }
 
-build_aab_hub() {
-  info "Building sese_hub Android release .aab..."
+# ── Context Detection from pwd ──────────────────────────────────────────────
+DETECTED_REPO=""      # "sese" or "access"
+DETECTED_ROOT=""      # absolute monorepo root path
+DETECTED_SCOPE=""     # "single" or "root"
+DETECTED_TARGETS=()   # app keys: sese_hub, sese_ride, access_hub, access_code
+DETECTED_LABEL=""
+
+detect_context() {
+  local cur
+  cur="$(pwd -P)"
+
+  while true; do
+    local base parent
+    base="$(basename "$cur")"
+    parent="$(dirname "$cur")"
+
+    # 1. Single-app folder match (must contain pubspec.yaml)
+    if [[ -f "$cur/pubspec.yaml" ]]; then
+      case "$base" in
+        sese_ride)
+          if [[ -d "$parent/sese_hub" ]]; then
+            DETECTED_REPO="sese"
+            DETECTED_ROOT="$parent"
+            DETECTED_SCOPE="single"
+            DETECTED_TARGETS=("sese_ride")
+            DETECTED_LABEL="sese_ride/ (single app)"
+            return 0
+          fi
+          ;;
+        sese_hub)
+          if [[ -d "$parent/sese_ride" ]]; then
+            DETECTED_REPO="sese"
+            DETECTED_ROOT="$parent"
+            DETECTED_SCOPE="single"
+            DETECTED_TARGETS=("sese_hub")
+            DETECTED_LABEL="sese_hub/ (single app)"
+            return 0
+          fi
+          ;;
+        access_code)
+          if [[ -d "$parent/access_hub" ]]; then
+            DETECTED_REPO="access"
+            DETECTED_ROOT="$parent"
+            DETECTED_SCOPE="single"
+            DETECTED_TARGETS=("access_code")
+            DETECTED_LABEL="access_code/ (single app)"
+            return 0
+          fi
+          ;;
+        access_hub)
+          if [[ -d "$parent/access_code" ]]; then
+            DETECTED_REPO="access"
+            DETECTED_ROOT="$parent"
+            DETECTED_SCOPE="single"
+            DETECTED_TARGETS=("access_hub")
+            DETECTED_LABEL="access_hub/ (single app)"
+            return 0
+          fi
+          ;;
+      esac
+    fi
+
+    # 2. Monorepo root match (no single-app pubspec.yaml, contains both app folders)
+    if [[ ! -f "$cur/pubspec.yaml" ]]; then
+      if [[ -d "$cur/sese_ride" && -d "$cur/sese_hub" ]]; then
+        DETECTED_REPO="sese"
+        DETECTED_ROOT="$cur"
+        DETECTED_SCOPE="root"
+        DETECTED_TARGETS=("sese_hub" "sese_ride")
+        DETECTED_LABEL="Sese Ride root (sese_hub + sese_ride)"
+        return 0
+      fi
+      if [[ -d "$cur/access_code" && -d "$cur/access_hub" ]]; then
+        DETECTED_REPO="access"
+        DETECTED_ROOT="$cur"
+        DETECTED_SCOPE="root"
+        DETECTED_TARGETS=("access_hub" "access_code")
+        DETECTED_LABEL="Access Code root (access_hub + access_code)"
+        return 0
+      fi
+    fi
+
+    [[ "$cur" == "/" ]] && break
+    cur="$parent"
+  done
+
+  return 1
+}
+
+require_context() {
+  if ! detect_context; then
+    err "Not inside a recognized SESE repository or app folder."
+    err "Current directory: $(pwd -P)"
+    err ""
+    err "Move into one of these folders first:"
+    err "  Sese Ride root : $SESE_REPO_DEFAULT"
+    err "  Sese Ride app  : $SESE_REPO_DEFAULT/sese_ride"
+    err "  Sese Hub app   : $SESE_REPO_DEFAULT/sese_hub"
+    err "  Access root    : $ACCESS_REPO_DEFAULT"
+    err "  Access Code app: $ACCESS_REPO_DEFAULT/access_code"
+    err "  Access Hub app : $ACCESS_REPO_DEFAULT/access_hub"
+    err ""
+    err "Same commands work everywhere:"
+    err "  sese build aab | sese build web | sese ship web"
+    err "  sese deploy web | sese deploy rules | sese deploy storage | sese deploy functions"
+    err "  (add --dry-run to preview any command safely)"
+    exit 1
+  fi
+}
+
+# Allow optional explicit target overrides (e.g. `sese build aab hub`, `ride`, `access`).
+# Sets RESOLVED_REPO, RESOLVED_ROOT, RESOLVED_TARGETS, RESOLVED_LABEL.
+RESOLVED_REPO=""
+RESOLVED_ROOT=""
+RESOLVED_TARGETS=()
+RESOLVED_LABEL=""
+
+resolve_targets() {
+  local explicit="${1:-}"
+
+  case "$explicit" in
+    ""|web|both|all)
+      require_context
+      RESOLVED_REPO="$DETECTED_REPO"
+      RESOLVED_ROOT="$DETECTED_ROOT"
+      RESOLVED_TARGETS=("${DETECTED_TARGETS[@]}")
+      RESOLVED_LABEL="$DETECTED_LABEL"
+      ;;
+    ride|sese_ride)
+      RESOLVED_REPO="sese"
+      RESOLVED_ROOT="$SESE_REPO_DEFAULT"
+      RESOLVED_TARGETS=("sese_ride")
+      RESOLVED_LABEL="sese_ride/ (explicit target)"
+      ;;
+    access|code|app|access_code)
+      RESOLVED_REPO="access"
+      RESOLVED_ROOT="$ACCESS_REPO_DEFAULT"
+      RESOLVED_TARGETS=("access_code")
+      RESOLVED_LABEL="access_code/ (explicit target)"
+      ;;
+    hub)
+      require_context
+      RESOLVED_REPO="$DETECTED_REPO"
+      RESOLVED_ROOT="$DETECTED_ROOT"
+      if [[ "$DETECTED_REPO" == "access" ]]; then
+        RESOLVED_TARGETS=("access_hub")
+        RESOLVED_LABEL="access_hub/ (explicit target)"
+      else
+        RESOLVED_TARGETS=("sese_hub")
+        RESOLVED_LABEL="sese_hub/ (explicit target)"
+      fi
+      ;;
+    sese_hub)
+      RESOLVED_REPO="sese"
+      RESOLVED_ROOT="$SESE_REPO_DEFAULT"
+      RESOLVED_TARGETS=("sese_hub")
+      RESOLVED_LABEL="sese_hub/ (explicit target)"
+      ;;
+    access_hub)
+      RESOLVED_REPO="access"
+      RESOLVED_ROOT="$ACCESS_REPO_DEFAULT"
+      RESOLVED_TARGETS=("access_hub")
+      RESOLVED_LABEL="access_hub/ (explicit target)"
+      ;;
+    *)
+      err "Unknown target: $explicit (expected ride, hub, access, web, or omit for auto-detect)"
+      exit 1
+      ;;
+  esac
+}
+
+# ── Helpers for Web / AAB / Bump / Deploy ───────────────────────────────────
+web_base_href_for() {
+  case "$1" in
+    sese_hub)    echo "/apps/sesehub/" ;;
+    sese_ride)   echo "/apps/seseride/" ;;
+    access_hub)  echo "/apps/accesshub/" ;;
+    access_code) echo "/apps/accesscode/" ;;
+  esac
+}
+
+web_dest_for() {
+  case "$1" in
+    sese_hub)    echo "$RESOLVED_ROOT/public/apps/sesehub" ;;
+    sese_ride)   echo "$RESOLVED_ROOT/public/apps/seseride" ;;
+    access_hub)  echo "$LANDING_DIR/apps/accesshub" ;;
+    access_code) echo "$LANDING_DIR/apps/accesscode" ;;
+  esac
+}
+
+ensure_landing_dir() {
+  if [[ ! -d "$LANDING_DIR" || ! -f "$LANDING_DIR/firebase.json" ]]; then
+    err "sesetech.com hosting directory not found at: $LANDING_DIR"
+    err "Set SESE_LANDING_DIR if it lives elsewhere."
+    exit 1
+  fi
+}
+
+build_web_app() {
+  local app="$1"
+  local app_dir="$RESOLVED_ROOT/$app"
+  local base_href dest
+  base_href="$(web_base_href_for "$app")"
+  dest="$(web_dest_for "$app")"
+
+  if [[ "$app" == access_* ]]; then
+    ensure_landing_dir
+  fi
+
+  if [[ ! -d "$app_dir/web" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      info "Note: $app/web/ does not exist yet (run: cd \"$app_dir\" && flutter create --platforms=web .)"
+    else
+      err "$app/web/ not found. Initialize web support first:"
+      err "  cd \"$app_dir\" && flutter create --platforms=web ."
+      exit 1
+    fi
+  fi
+
+  info "Building $app Web (--base-href $base_href)..."
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run_cmd "(cd \"$app_dir\" && flutter build web --release --no-pub --base-href $base_href)"
+    run_cmd "cp -R \"$app_dir/build/web/.\" \"$dest/\""
+    return 0
+  fi
+
   (
-    cd "$ROOT_DIR/sese_hub"
+    cd "$app_dir"
+    flutter build web --release --no-pub --base-href "$base_href"
+  )
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp -R "$app_dir/build/web/." "$dest/"
+  ok "$app Web synced to $dest"
+}
+
+bump_dry_preview() {
+  local app="$1"
+  case "$app" in
+    sese_ride|sese_hub)
+      "$RESOLVED_ROOT/scripts/bump_version.sh" "$app" --dry-run
+      ;;
+    access_code|access_hub)
+      "$RESOLVED_ROOT/$app/scripts/bump_version.sh" --dry-run
+      ;;
+  esac
+}
+
+build_aab_app() {
+  local app="$1"
+  local app_dir="$RESOLVED_ROOT/$app"
+  local ver
+  ver="$(read_version "$app_dir/pubspec.yaml")"
+  info "Building $app Android release .aab (current: $ver, Gradle auto-bumps +BUILD)..."
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run_cmd "(cd \"$app_dir\" && flutter build appbundle --release --no-pub)"
+    bump_dry_preview "$app"
+    case "$app" in
+      sese_ride)
+        info "Next for iOS: Archive \"$RESOLVED_ROOT/seseRide/seseRide.xcodeproj\" (scheme: seseRide) to sync from sese_ride/pubspec.yaml."
+        ;;
+      access_code)
+        info "Next for iOS: Archive \"$RESOLVED_ROOT/access Code/access.xcodeproj\" (scheme: access) to sync from access_code/pubspec.yaml."
+        ;;
+    esac
+    return 0
+  fi
+
+  (
+    cd "$app_dir"
     flutter build appbundle --release --no-pub
   )
-  local ver
-  ver="$(grep '^version:' "$ROOT_DIR/sese_hub/pubspec.yaml" | awk '{print $2}')"
-  ok "sese_hub .aab ready ($ver): $ROOT_DIR/sese_hub/build/app/outputs/bundle/release/app-release.aab"
+  ver="$(read_version "$app_dir/pubspec.yaml")"
+  ok "$app .aab ready ($ver): $app_dir/build/app/outputs/bundle/release/app-release.aab"
+  case "$app" in
+    sese_ride)
+      info "Next for iOS: Archive \"$RESOLVED_ROOT/seseRide/seseRide.xcodeproj\" (scheme: seseRide) to sync $ver automatically."
+      ;;
+    access_code)
+      info "Next for iOS: Archive \"$RESOLVED_ROOT/access Code/access.xcodeproj\" (scheme: access) to sync $ver automatically."
+      ;;
+  esac
 }
 
-build_aab_ride() {
-  info "Building sese_ride Android release .aab..."
-  (
-    cd "$ROOT_DIR/sese_ride"
-    flutter build appbundle --release --no-pub
-  )
-  local ver
-  ver="$(grep '^version:' "$ROOT_DIR/sese_ride/pubspec.yaml" | awk '{print $2}')"
-  ok "sese_ride .aab ready ($ver): $ROOT_DIR/sese_ride/build/app/outputs/bundle/release/app-release.aab"
+bump_app() {
+  local app="$1"
+  local args=()
+  [[ "$DRY_RUN" -eq 1 ]] && args+=(--dry-run)
+
+  case "$app" in
+    sese_ride|sese_hub)
+      [[ "$PASS_BUILD_ONLY" -eq 1 ]] && args+=(--build-only)
+      "$RESOLVED_ROOT/scripts/bump_version.sh" "$app" "${args[@]}"
+      ;;
+    access_code|access_hub)
+      [[ "$PASS_PATCH" -eq 1 ]] && args+=(--patch)
+      "$RESOLVED_ROOT/$app/scripts/bump_version.sh" "${args[@]}"
+      ;;
+  esac
 }
 
 deploy_web() {
-  info "Deploying public/ to Firebase Hosting (sesetech.com)..."
+  local host_dir="$DETECTED_ROOT"
+  local project_label="Sese Ride / sesetech.com"
+  if [[ "$1" == "access" ]]; then
+    ensure_landing_dir
+    host_dir="$LANDING_DIR"
+    project_label="Access Code / sesetech.com ($LANDING_DIR)"
+  fi
+  info "Deploying hosting to https://sesetech.com from $project_label..."
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run_cmd "(cd \"$host_dir\" && npx -y firebase-tools@latest deploy --only hosting --non-interactive)"
+    return 0
+  fi
   (
-    cd "$ROOT_DIR"
+    cd "$host_dir"
     npx -y firebase-tools@latest deploy --only hosting --non-interactive
   )
   ok "Live at https://sesetech.com"
 }
 
-deploy_rules() {
-  info "Deploying firestore.rules & firestore.indexes.json..."
+deploy_backend() {
+  local only_target="$1"
+  local display_name="$2"
+  local project_name
+  if [[ "$DETECTED_REPO" == "access" ]]; then
+    project_name="access-by-sese"
+  else
+    project_name="Sese Ride"
+  fi
+  info "Deploying $display_name ($project_name) from $DETECTED_ROOT..."
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run_cmd "(cd \"$DETECTED_ROOT\" && npx -y firebase-tools@latest deploy --only $only_target --non-interactive)"
+    return 0
+  fi
   (
-    cd "$ROOT_DIR"
-    npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --non-interactive
+    cd "$DETECTED_ROOT"
+    npx -y firebase-tools@latest deploy --only "$only_target" --non-interactive
   )
-  ok "Firestore rules & indexes deployed."
-}
-
-deploy_functions() {
-  info "Deploying Cloud Functions..."
-  (
-    cd "$ROOT_DIR"
-    npx -y firebase-tools@latest deploy --only functions --non-interactive
-  )
-  ok "Cloud Functions deployed."
+  ok "$display_name deployed ($project_name)."
 }
 
 usage() {
   cat <<'EOF'
-SeSe CLI — Quick Build & Deploy Commands
+SeSe Unified CLI — Context-Aware Build & Deploy
 
-Usage:
-  ./sese build web          Build BOTH sese_hub & sese_ride Web apps -> public/apps/...
-  ./sese build hub          Build ONLY sese_hub Web app -> public/apps/sesehub/
-  ./sese build ride         Build ONLY sese_ride Web app -> public/apps/seseride/
-  ./sese deploy web         Deploy public/ (landing + web apps) to https://sesetech.com
-  ./sese ship web           Build BOTH Web apps AND deploy to https://sesetech.com
-  ./sese ship hub           Build ONLY sese_hub Web AND deploy to https://sesetech.com
-  ./sese ship ride          Build ONLY sese_ride Web AND deploy to https://sesetech.com
-  ./sese build aab          Build release Android .aab bundles for BOTH apps
-  ./sese build aab hub      Build release Android .aab for sese_hub only
-  ./sese build aab ride     Build release Android .aab for sese_ride only
-  ./sese deploy rules       Deploy firestore.rules & firestore.indexes.json
-  ./sese deploy functions   Deploy Firebase Cloud Functions
+Auto-detects repo and target(s) from your current folder (pwd):
+  • Inside sese_ride/, sese_hub/, access_code/, or access_hub/ -> targets ONLY that app
+  • Inside Sese Ride root or Access Code root                  -> targets BOTH apps
+
+Core Commands (identical in every folder):
+  sese build aab            Build release Android .aab (auto-bumps +BUILD in pubspec.yaml)
+  sese build web            Build Web app(s) and sync to apps/...
+  sese ship web             Build Web app(s) AND deploy to https://sesetech.com
+  sese deploy web           Deploy hosting to https://sesetech.com
+  sese deploy rules         Deploy firestore.rules & firestore.indexes.json
+  sese deploy storage       Deploy storage.rules
+  sese deploy functions     Deploy Firebase Cloud Functions
+  sese bump                 Increment version/build in pubspec.yaml
+
+Flags & Optional Overrides:
+  --dry-run                 Preview actions without building, bumping, or deploying
+  --patch / --build-only    Override bump style for `sese bump`
+  Optional target override: `sese build aab hub|ride|access`, `sese ship hub|ride|access`, etc.
+
+iOS Archive Sync (main apps only):
+  Only sese_ride/ and access_code/ sync into native Swift Xcode Archives from pubspec.yaml.
+  sese_hub/ and access_hub/ have no Xcode Archive sync.
 EOF
 }
-
-CMD="${1:-help}"
-SUB="${2:-}"
-EXTRA="${3:-}"
 
 case "$CMD" in
   build)
     case "$SUB" in
-      web)
-        build_web_hub
-        build_web_ride
-        ;;
-      hub)
-        build_web_hub
-        ;;
-      ride)
-        build_web_ride
-        ;;
       aab)
-        case "$EXTRA" in
-          ""|both|all)
-            build_aab_hub
-            build_aab_ride
-            ;;
-          hub)
-            build_aab_hub
-            ;;
-          ride)
-            build_aab_ride
-            ;;
-          *)
-            err "Unknown aab target: $EXTRA (use hub, ride, or omit for both)"
-            exit 1
-            ;;
-        esac
+        resolve_targets "$EXTRA"
+        detect "$RESOLVED_LABEL"
+        for app in "${RESOLVED_TARGETS[@]}"; do
+          build_aab_app "$app"
+        done
+        ;;
+      ""|web|hub|ride|sese_ride|sese_hub|access|code|app|access_code|access_hub)
+        resolve_targets "$SUB"
+        detect "$RESOLVED_LABEL"
+        for app in "${RESOLVED_TARGETS[@]}"; do
+          build_web_app "$app"
+        done
         ;;
       *)
         err "Unknown build target: $SUB"
@@ -149,38 +475,16 @@ case "$CMD" in
         ;;
     esac
     ;;
-  deploy)
-    case "$SUB" in
-      web|hosting)
-        deploy_web
-        ;;
-      rules)
-        deploy_rules
-        ;;
-      functions)
-        deploy_functions
-        ;;
-      *)
-        err "Unknown deploy target: $SUB"
-        usage
-        exit 1
-        ;;
-    esac
-    ;;
   ship)
     case "$SUB" in
-      web)
-        build_web_hub
-        build_web_ride
-        deploy_web
-        ;;
-      hub)
-        build_web_hub
-        deploy_web
-        ;;
-      ride)
-        build_web_ride
-        deploy_web
+      ""|web|hub|ride|sese_ride|sese_hub|access|code|app|access_code|access_hub)
+        resolve_targets "$SUB"
+        detect "$RESOLVED_LABEL"
+        for app in "${RESOLVED_TARGETS[@]}"; do
+          build_web_app "$app"
+        done
+        DETECTED_ROOT="$RESOLVED_ROOT"
+        deploy_web "$RESOLVED_REPO"
         ;;
       *)
         err "Unknown ship target: $SUB"
@@ -189,7 +493,41 @@ case "$CMD" in
         ;;
     esac
     ;;
+  bump)
+    resolve_targets "$SUB"
+    detect "$RESOLVED_LABEL"
+    for app in "${RESOLVED_TARGETS[@]}"; do
+      bump_app "$app"
+    done
+    ;;
+  deploy)
+    require_context
+    detect "$DETECTED_LABEL"
+    case "$SUB" in
+      web|hosting)
+        deploy_web "$DETECTED_REPO"
+        ;;
+      rules)
+        deploy_backend "firestore:rules,firestore:indexes" "Firestore rules & indexes"
+        ;;
+      storage)
+        deploy_backend "storage" "Storage rules"
+        ;;
+      functions)
+        deploy_backend "functions" "Cloud Functions"
+        ;;
+      *)
+        err "Unknown deploy target: $SUB"
+        usage
+        exit 1
+        ;;
+    esac
+    ;;
   help|-h|--help)
+    if detect_context; then
+      detect "$DETECTED_LABEL"
+      echo ""
+    fi
     usage
     ;;
   *)

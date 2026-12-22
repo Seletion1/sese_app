@@ -599,6 +599,11 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       const isFullKycPending =
         driverData.verificationStatus === "pending_review" ||
         driverData.verificationStatus === "pending" ||
+        driverData.verificationStatus === "pending_human_review" ||
+        driverData.verificationStatus === "human_review_pending" ||
+        driverData.verificationStatus === "under_review_grace" ||
+        driverData.verificationStatus === "unverified_grace" ||
+        driverData.verificationStatus === "rejected_awaiting_approval" ||
         driverData.isPendingReview === true;
       const updatePayload: Record<string, any> =
         isPhotoResubmission && !isFullKycPending && driverData.isProfileVerified !== true
@@ -613,15 +618,21 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
               updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             }
           : {
-              verificationStatus: "approved",
+              verificationStatus: "verified",
+              profileStatus: "approved",
               isPendingReview: false,
               isProfileVerified: true,
-              canGoOnline: isVehicleVerified,
+              canGoOnline: isVehicleVerified || driverData.roadsideOnboardingCompleted === true,
               isActive: true,
               complianceBlocked: false,
               complianceBlockedReason: "",
               rejectionReason: "",
               profileRejectionReason: "",
+              aiEscalationReason: "",
+              aiVerificationFlags: [],
+              aiDetectedIssues: [],
+              initialGraceExpiresAt: null,
+              reviewGraceExpiresAt: null,
               reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
               reviewedBy: reviewerEmail || request.auth.uid,
               profileApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -713,6 +724,10 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
       const isFullKycPendingReject =
         driverData.verificationStatus === "pending_review" ||
         driverData.verificationStatus === "pending" ||
+        driverData.verificationStatus === "pending_human_review" ||
+        driverData.verificationStatus === "human_review_pending" ||
+        driverData.verificationStatus === "under_review_grace" ||
+        driverData.verificationStatus === "unverified_grace" ||
         driverData.isPendingReview === true;
 
       if (isPhotoResubmission && (driverData.isProfileVerified === true || !isFullKycPendingReject)) {
@@ -748,13 +763,17 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
         return { success: true, status: "photo_rejected", reason };
       }
 
+      // CRITICAL: On human Hub rejection, immediately revoke active grace windows
+      // and move to `rejected_awaiting_approval`, while NEVER resetting `reviewGraceGranted`.
       await driverRef.set(
         {
-          verificationStatus: "rejected",
+          verificationStatus: "rejected_awaiting_approval",
+          profileStatus: "rejected",
           isPendingReview: false,
           isProfileVerified: false,
-          canGoOnline: false,
-          isActive: false,
+          initialGraceExpiresAt: null,
+          reviewGraceExpiresAt: null,
+          documentGraceExpiresAt: null,
           rejectionReason: reason,
           profileRejectionReason: reason,
           reviewedAt: admin.firestore.FieldValue.serverTimestamp(),

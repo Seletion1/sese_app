@@ -77,7 +77,25 @@ export {
   onTripStatusSyncShares,
 } from "./tripShare";
 
+export { getPublicSosAlert } from "./sos/publicSosEndpoint";
+export {
+  upsertEmergencyContact,
+  deleteEmergencyContact,
+  respondEmergencyContactRequest,
+} from "./sos/emergencyContacts";
+
+export {
+  setOrResetGuardianPin,
+  verifyAndUnlockGuardianLink,
+  parentOverrideGuardianLink,
+} from "./family/guardianLock";
+
 export { goOnline, goOffline, hubSetDriverOnlineStatus } from "./driverStatus";
+
+export {
+  completeRoadsideDriverSignup,
+  submitDriverVerificationDocuments,
+} from "./driverOnboardingGrace";
 
 export {
   sweepAutoOnlineSchedule,

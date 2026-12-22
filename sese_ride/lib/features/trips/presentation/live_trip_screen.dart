@@ -23,6 +23,8 @@ import '../services/trip_chat_service.dart';
 import '../services/trip_rating_service.dart';
 import '../services/trip_share_service.dart';
 import '../../customer/presentation/customer_dispatch_screen.dart';
+import '../../sos/ride_check_trip_watcher.dart';
+import '../../sos/sos_button_layout_controller.dart';
 
 /// Pops or returns to the home screen when a trip is closed or cancelled.
 void _navigateBackToHomeOrPop(
@@ -140,6 +142,8 @@ class _LiveTripScreenState extends State<LiveTripScreen> {
 
   @override
   void dispose() {
+    SosButtonLayoutController.instance
+        .clearActiveTripContext(onlyIfTripId: widget.tripId);
     if (LiveTripScreen.activeTripIdNotifier.value == widget.tripId) {
       LiveTripScreen.activeTripIdNotifier.value = null;
     }
@@ -1666,6 +1670,28 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
       },
       child: Stack(
         children: [
+          if (trip.status == TripStatus.inProgress)
+            RideCheckTripWatcher(
+              tripId: trip.tripId,
+              isInProgress: true,
+              userUid: FirebaseAuth.instance.currentUser?.uid ?? trip.customerId,
+              userName: trip.customerName.isNotEmpty
+                  ? trip.customerName
+                  : (FirebaseAuth.instance.currentUser?.displayName ??
+                      'SeSe Customer'),
+              userPhone: trip.customerPhone.isNotEmpty
+                  ? trip.customerPhone
+                  : (FirebaseAuth.instance.currentUser?.phoneNumber ?? ''),
+              role: 'customer',
+              pickup: RideCheckPoint(trip.pickupLat, trip.pickupLng),
+              dropoff: RideCheckPoint(trip.dropoffLat, trip.dropoffLng),
+              routePolyline: _routePoints
+                  .map((p) => RideCheckPoint(p.latitude, p.longitude))
+                  .toList(),
+              activeTripDriverUid: trip.driver?.driverId,
+              activeTripDriverName: trip.driver?.fullName,
+              activeTripVehiclePlate: trip.driver?.plateNumber,
+            ),
           // 1. Flexible Live Map View — withdraws upward dynamically as the
           // bottom sheet drags up so Point A → Point B never hides underneath.
           ValueListenableBuilder<double>(
@@ -1821,6 +1847,22 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
               );
             },
           ),
+          if (!widget.isLinkedParticipant)
+            Builder(
+              builder: (_) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  SosButtonLayoutController.instance.setActiveTripContext(
+                    isOnActiveTrip: true,
+                    tripId: trip.tripId,
+                    driverUid: trip.driver?.driverId,
+                    driverName: trip.driver?.fullName,
+                    vehiclePlate: trip.driver?.plateNumber,
+                  );
+                });
+                return const SizedBox.shrink();
+              },
+            ),
         ],
       ),
     );

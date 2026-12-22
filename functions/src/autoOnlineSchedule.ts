@@ -219,6 +219,12 @@ async function applyScheduledTransition(uid: string, opts: TransitionOptions): P
 
       if (offlineWins) {
         // — Go OFFLINE ————————————————————————————————————————————————————————
+        // Guard: never force a driver offline while they have an active trip in progress.
+        const activeTripId = String(driverData.activeTripId ?? statusData.activeTripId ?? "").trim();
+        if (activeTripId) {
+          console.log(`[autoOnlineSchedule] Deferring auto-offline for uid=${uid} (activeTripId=${activeTripId})`);
+          return;
+        }
         console.log(`[autoOnlineSchedule] AUTO-OFFLINE uid=${uid} WAT=${todayWAT} ${currentWAT}`);
         const driverUpdate: Record<string, unknown> = {
           lastAutoOfflineDate: todayWAT,
@@ -256,10 +262,16 @@ async function applyScheduledTransition(uid: string, opts: TransitionOptions): P
           driverUpdate.lastAutoOfflineDate = todayWAT;
         }
 
-        // Guard: never force online a driver who is suspended or unverified.
-        if (driverData.isProfileVerified === false || driverData.isVehicleVerified === false) {
+        // Guard: never force online a driver who is suspended, compliance-blocked, or unverified.
+        if (
+          driverData.isSuspended === true ||
+          driverData.complianceBlocked === true ||
+          String(driverData.accountStatus ?? "").toLowerCase() === "suspended" ||
+          driverData.isProfileVerified !== true ||
+          driverData.isVehicleVerified !== true
+        ) {
           console.log(
-            `[autoOnlineSchedule] Skipping auto-online for unverified driver uid=${uid}`
+            `[autoOnlineSchedule] Skipping auto-online for unverified/suspended driver uid=${uid}`
           );
           tx.set(driverRef, driverUpdate, { merge: true });
           return;

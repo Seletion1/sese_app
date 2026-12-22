@@ -727,7 +727,10 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
         : [];
       const tierFare = tiers.length > 0 ? Number(tiers[0]["fareAmount"] ?? 0) : 0;
       const serverFareNaira = Number(
-        tripData["proposedFare"] ??
+        tripData["totalFare"] ??
+          tripData["totalCustomerPayable"] ??
+          tripData["finalFare"] ??
+          tripData["proposedFare"] ??
           tripData["fare"] ??
           tripData["baseFare"] ??
           tierFare ??
@@ -1074,9 +1077,7 @@ async function settleIntent(
         walletRef,
         {
           userId: uid,
-          balance: admin.firestore.FieldValue.increment(creditKobo),
-          mainWalletBalance: admin.firestore.FieldValue.increment(creditKobo / 100),
-          driverBalance: admin.firestore.FieldValue.increment(creditKobo / 100),
+          seseCredits: admin.firestore.FieldValue.increment(creditKobo / 100),
           currency: "NGN",
           lastTopUpAt: admin.firestore.FieldValue.serverTimestamp(),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),

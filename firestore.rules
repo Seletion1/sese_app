@@ -330,22 +330,43 @@ service cloud.firestore {
 
     // ===== ORDERS =====
     match /orders/{orderId} {
+      function isOrderUnclaimedByOtherDriver() {
+        return resource.data.get('status', '') in [
+            'MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'SEARCHING', 'PENDING',
+            'MATCHING', 'WAITING_FOR_ACCEPTANCE', 'broadcasted', 'unassigned',
+            'searching', 'pending', 'matching', 'open', 'OPEN'
+          ] &&
+          !(resource.data.get('driverId', '') != '' &&
+            resource.data.get('driverId', '') != request.auth.uid) &&
+          !(resource.data.get('driver_id', '') != '' &&
+            resource.data.get('driver_id', '') != request.auth.uid) &&
+          !(resource.data.get('assignedDriverId', '') != '' &&
+            resource.data.get('assignedDriverId', '') != request.auth.uid);
+      }
+
       // PROMPT 71: the customer who placed the order reads live bid state
       // (offered / counter-offered fare) to drive the smart-bidding selector.
       // Streamlined 2-Stage dispatch: targeted Stage 1 drivers read their
-      // offer, and any authenticated driver browses MARKETPLACE_OPEN/LIST.
-      // Assigned driver (driverId / assignedDriverId) can read the active order.
-      allow read: if isAgent() ||
+      // offer ONLY while the order is unclaimed/open, and any verified driver
+      // browses unclaimed MARKETPLACE_OPEN/LIST/SEARCHING/broadcasted orders.
+      // Assigned driver (driverId / assignedDriverId / driver_id) can read the active order.
+      allow read: if isAgent() || isHubStaff() || isAdminAuthClaim() || isOperationsAdmin() ||
         (isAuthenticated() && resource.data.customerId == request.auth.uid) ||
         (isAuthenticated() && resource.data.receiverId == request.auth.uid) ||
         (isAuthenticated() && resource.data.driverId == request.auth.uid) ||
         (isAuthenticated() && resource.data.assignedDriverId == request.auth.uid) ||
         (isAuthenticated() && resource.data.driver_id == request.auth.uid) ||
-        (isAuthenticated() && resource.data.tier1_driver_id == request.auth.uid) ||
-        (isAuthenticated() && resource.data.targeted_driver_ids is list &&
-          resource.data.targeted_driver_ids.hasAny([request.auth.uid])) ||
+        (isAuthenticated() && isOrderUnclaimedByOtherDriver() && (
+          resource.data.get('tier1_driver_id', '') == request.auth.uid ||
+          (('targeted_driver_ids' in resource.data) &&
+            resource.data.targeted_driver_ids is list &&
+            resource.data.targeted_driver_ids.hasAny([request.auth.uid]))
+        )) ||
         (isDriver() && isNotSuspended() &&
-          resource.data.status in ['MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'SEARCHING', 'broadcasted']);
+          resource.data.status in ['MARKETPLACE_OPEN', 'MARKETPLACE_LIST', 'SEARCHING', 'broadcasted'] &&
+          resource.data.get('driverId', '') == '' &&
+          resource.data.get('driver_id', '') == '' &&
+          resource.data.get('assignedDriverId', '') == '');
       allow create: if (isAgent() && isNotSuspended()) ||
         isValidCustomerOrderCreate();
       allow update: if isOperationsAdmin() ||
@@ -444,17 +465,35 @@ service cloud.firestore {
     // visibility — deleting either one silently broke the feed. There is now
     // exactly one block; both driver-id shapes are accepted below.
     match /trips/{tripId} {
+      function isTripUnclaimedByOtherDriver() {
+        return resource.data.get('status', '') in [
+            'SEARCHING', 'PENDING', 'MATCHING', 'WAITING_FOR_ACCEPTANCE',
+            'searching', 'pending', 'matching', 'waiting_for_acceptance',
+            'MARKETPLACE_OPEN', 'MARKETPLACE_LIST'
+          ] &&
+          !(resource.data.get('driverId', '') != '' &&
+            resource.data.get('driverId', '') != request.auth.uid) &&
+          !('driver' in resource.data &&
+            resource.data.driver is map &&
+            resource.data.driver.get('driverId', '') != '' &&
+            resource.data.driver.get('driverId', '') != request.auth.uid);
+      }
+
       // The owning customer reads live snapshots (Trips tab restore + live
-      // tracker); the pinged driver reads their offer; the accepted driver
-      // reads the live trip for navigation/arrival updates. Settled records
-      // use the flat `driverId` shape — accepted alongside the nested one.
+      // tracker); the actively pinged driver reads their offer (`acceptTrip`
+      // atomically clears `pingDriverId`/`pingDriverIds` upon claim, keeping
+      // `pingStream` list queries statically provable); previously attempted
+      // drivers (`attemptedDriverIds`) may read ONLY while unclaimed/searching;
+      // the accepted driver reads the live trip for navigation/arrival updates.
+      // Settled records use the flat `driverId` shape — accepted alongside the nested one.
       allow read: if isAuthenticated() && (
         resource.data.customerId == request.auth.uid ||
         request.auth.uid in resource.data.participantUids ||
         (resource.data.keys().hasAll(['pingDriverId']) &&
           resource.data.pingDriverId == request.auth.uid) ||
         request.auth.uid in resource.data.pingDriverIds ||
-        request.auth.uid in resource.data.attemptedDriverIds ||
+        (isTripUnclaimedByOtherDriver() &&
+          request.auth.uid in resource.data.attemptedDriverIds) ||
         (resource.data.keys().hasAll(['driver']) &&
           resource.data.driver is map &&
           resource.data.driver.keys().hasAll(['driverId']) &&
@@ -471,9 +510,30 @@ service cloud.firestore {
         isAgent() || isHubStaff() || isAdminAuthClaim() ||
         isOperationsAdmin()
       );
+      function isValidRideCheckUpdate() {
+        let affected = request.resource.data.diff(resource.data).affectedKeys();
+        let isTripCustomerOrDriver =
+          resource.data.get('customerId', '') == request.auth.uid ||
+          resource.data.get('driverId', '') == request.auth.uid ||
+          (('driver' in resource.data) &&
+            resource.data.driver is map &&
+            resource.data.driver.get('driverId', '') == request.auth.uid);
+
+        return isAuthenticated() && isNotSuspended() &&
+          isTripCustomerOrDriver &&
+          resource.data.get('status', '') in ['in_progress', 'IN_PROGRESS'] &&
+          affected.size() > 0 &&
+          affected.hasOnly(['rideCheckOk', 'rideCheckCheckedAt']) &&
+          (!affected.hasAny(['rideCheckOk']) || request.resource.data.rideCheckOk is bool) &&
+          (!affected.hasAny(['rideCheckCheckedAt']) || request.resource.data.rideCheckCheckedAt is timestamp);
+      }
+
       // All trip writes go through Cloud Functions (Admin SDK bypasses
-      // rules). Direct client writes (create, update, delete) stay denied.
-      allow create, update, delete: if false;
+      // rules), EXCEPT in-progress RideCheck acknowledgements
+      // (`rideCheckOk` / `rideCheckCheckedAt`) by the trip's customer or
+      // assigned driver. Direct client create/delete stay denied.
+      allow create, delete: if false;
+      allow update: if isValidRideCheckUpdate();
 
       // ── Trip Chat & Receipt Authorization Helpers ────────────────────────
       // Safely resolves customer or driver identity across both flat `driverId`
@@ -778,22 +838,8 @@ service cloud.firestore {
         let affected = request.resource.data.diff(resource.data).affectedKeys();
         let isVerifiedDriver = resource.data.get('isProfileVerified', false) == true;
         let prevVerificationStatus = resource.data.get('verificationStatus', '');
-        let nextVerificationStatus = request.resource.data.get('verificationStatus', '');
         let isApprovedDriver =
-          isVerifiedDriver || prevVerificationStatus in ['approved', 'APPROVED'];
-        let canTransitionVerification =
-          !affected.hasAny(['verificationStatus']) ||
-          ((prevVerificationStatus in ['unverified', 'pending_onboarding', 'pending', 'PENDING', 'pending_review', 'rejected', ''] || prevVerificationStatus == null) &&
-           nextVerificationStatus in ['pending_review', 'pending'] &&
-           request.resource.data.get('isProfileVerified', false) == false &&
-           request.resource.data.get('isVehicleVerified', false) == false &&
-           request.resource.data.get('canGoOnline', false) == false &&
-           request.resource.data.get('isActive', false) == false);
-        let isActiveProtected =
-          !affected.hasAny(['isActive']) ||
-          (affected.hasAny(['verificationStatus']) &&
-           resource.data.get('isActive', false) == false &&
-           request.resource.data.get('isActive', false) == false);
+          isVerifiedDriver || prevVerificationStatus in ['approved', 'APPROVED', 'verified'];
 
         // Direct writes to license/vehicle-type fields are allowed only before
         // approval; once approved, drivers must stage changes inside
@@ -807,20 +853,25 @@ service cloud.firestore {
           (!('isMinor' in request.resource.data) ||
             request.resource.data.isMinor == null ||
             request.resource.data.isMinor == false) &&
-          canTransitionVerification &&
           areDirectRegFieldsAllowed &&
           areStagedDriverProfileUpdatesValid(affected) &&
           isCreatedAtSafeOnUpdate(affected) &&
+          (!affected.hasAny(['isOnline']) || request.resource.data.isOnline is bool) &&
           (!affected.hasAny(['customerVerificationStatus']) ||
             request.resource.data.get('customerVerificationStatus', '') in ['unverified', 'pending', 'pending_review', 'pending_onboarding', '']) &&
           (!affected.hasAny(['documentRenewalStatus']) ||
             request.resource.data.get('documentRenewalStatus', '') in ['pending', 'pending_review', '']) &&
-          isActiveProtected &&
           isDriverPhotoUpdateAllowed(affected, isVerifiedDriver) &&
           areLocaleFieldsValidOnUpdate(affected) &&
           !affected.hasAny([
+              // Fast Roadside Driver Onboarding & Grace Flow (server/staff-only)
+              'verificationStatus',
+              'firstOrderAcceptedAt', 'initialGraceExpiresAt',
+              'reviewGraceGranted', 'reviewGraceExpiresAt',
+              'aiVerificationFlags', 'aiDetectedIssues', 'aiAttemptCount',
+              'rejectionReason', 'timezone',
               'isVerified', 'isProfileVerified',
-              'isVehicleVerified', 'isVerifiedCustomer', 'canGoOnline',
+              'isVehicleVerified', 'isVerifiedCustomer', 'canGoOnline', 'isActive',
               'reviewedAt', 'reviewedBy', 'verifiedBy',
               'aiReviewReport', 'aiReviewSummary', 'aiCheckSubmissionHash', 'aiCheckedAt',
               'role', 'approved', 'profileApprovedAt',
@@ -840,7 +891,7 @@ service cloud.firestore {
               'referredBy', 'referred_by_code', 'referrerId', 'referralSignupAt', 'seseCredits',
               // Server-authoritative balances, session/compliance gates, roles, and payment tokens.
               'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
-              'complianceBlocked', 'complianceBlockedReason', 'isOnline',
+              'complianceBlocked', 'complianceBlockedReason',
               'activeSessionId', 'activeVehicleId', 'activeVehicleCategory',
               'documentGraceExpiresAt', 'documentGraceUsed', 'pendingDocumentRenewals',
               'isAdmin', 'isHubStaff', 'linkedUid',
@@ -852,14 +903,20 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         isOwner(userId) || isHubStaff() || isAdminAuthClaim() || isSuperAdmin() || isOperationsAdmin() || isAgent()
       );
-      // On creation, driver cannot pre-seed approved verification, AI review authority fields, compliance overrides, balances, ratings, sequential ID, referral ID, or underage flag
+      // On creation, driver cannot pre-seed verification/grace/AI fields, compliance overrides, balances, ratings, sequential ID, referral ID, or underage flag
       allow create: if isAuthenticated() && request.auth.uid == userId && isNotSuspended() &&
         request.resource.data.get('isMinor', false) != true &&
         (!('isMinor' in request.resource.data) ||
           request.resource.data.isMinor == null ||
           request.resource.data.isMinor == false) &&
         areDriverRegistrationFieldsValid(request.resource.data) &&
-        (!request.resource.data.keys().hasAny(['verificationStatus']) || request.resource.data.verificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
+        (!request.resource.data.keys().hasAny([
+          'verificationStatus',
+          'firstOrderAcceptedAt', 'initialGraceExpiresAt',
+          'reviewGraceGranted', 'reviewGraceExpiresAt',
+          'aiVerificationFlags', 'aiDetectedIssues', 'aiAttemptCount',
+          'rejectionReason', 'timezone'
+        ])) &&
         (!request.resource.data.keys().hasAny(['customerVerificationStatus']) || request.resource.data.customerVerificationStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['profileStatus']) || request.resource.data.profileStatus in ['unverified', 'pending', 'pending_review', 'pending_onboarding', 'PENDING', '']) &&
         (!request.resource.data.keys().hasAny(['pendingUpdateStatus']) || request.resource.data.pendingUpdateStatus in ['pending', 'pending_review', '']) &&
@@ -1169,7 +1226,7 @@ service cloud.firestore {
              (data.get('isMinor', false) != true || data.showSosOnIdleHome == true))) &&
           (!('sosEmergencyContacts' in data) ||
             (data.sosEmergencyContacts is list &&
-             data.sosEmergencyContacts.size() <= 5));
+             data.sosEmergencyContacts.size() == 0));
       }
 
       function areUserSosFieldsValidOnUpdate(affected) {
@@ -1180,10 +1237,7 @@ service cloud.firestore {
              (!effectiveIsMinor || request.resource.data.showSosOnIdleHome == true))) &&
           (!affected.hasAny(['isMinor']) ||
             !effectiveIsMinor ||
-            request.resource.data.get('showSosOnIdleHome', true) != false) &&
-          (!affected.hasAny(['sosEmergencyContacts']) ||
-            (request.resource.data.sosEmergencyContacts is list &&
-             request.resource.data.sosEmergencyContacts.size() <= 5));
+            request.resource.data.get('showSosOnIdleHome', true) != false);
       }
 
       function isValidMinorVerificationEmergencyContact(data) {
@@ -1261,7 +1315,11 @@ service cloud.firestore {
               // Server-authoritative balances, compliance/lock gates, roles, and payment tokens.
               'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
               'complianceBlocked', 'complianceBlockedReason', 'isHubStaff', 'status',
-              'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode'
+              'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode',
+              // Emergency contacts are server-managed via Cloud Functions
+              // (`upsertEmergencyContact`, `deleteEmergencyContact`,
+              // `respondEmergencyContactRequest`) to prevent client spoofing.
+              'sosEmergencyContacts'
             ]);
       }
 
@@ -1581,16 +1639,49 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
+    // SOS Ambient Audio Recording & RideCheck safety settings.
+    // Readable by all authenticated clients; writable only by authorized Hub
+    // staff / admins with strict schema & range validation.
+    function isValidSafetySettings(data) {
+      return data.keys().hasOnly([
+          'sosAudioEnabled', 'sosMaxRecordingMinutes', 'sosChunkDurationSeconds',
+          'rideCheckStopThresholdMinutes', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasAll([
+          'sosAudioEnabled', 'sosMaxRecordingMinutes',
+          'sosChunkDurationSeconds', 'rideCheckStopThresholdMinutes'
+        ]) &&
+        data.sosAudioEnabled is bool &&
+        data.sosMaxRecordingMinutes is int &&
+        data.sosMaxRecordingMinutes >= 1 &&
+        data.sosMaxRecordingMinutes <= 60 &&
+        data.sosChunkDurationSeconds is int &&
+        data.sosChunkDurationSeconds >= 10 &&
+        data.sosChunkDurationSeconds <= 120 &&
+        data.rideCheckStopThresholdMinutes is int &&
+        data.rideCheckStopThresholdMinutes >= 1 &&
+        data.rideCheckStopThresholdMinutes <= 30 &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+        (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    match /app_config/safety_settings {
+      allow read: if isAuthenticated();
+      allow create, update: if (isAdminAuthClaim() || isHubStaff()) &&
+        isValidSafetySettings(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
     // Public-facing configuration documents (legal terms, app policies, etc.).
     // Any authenticated user may read; only Super Admins may write.
     // LegalConsentService reads app_config/legal_terms on startup; denying this
     // generates noisy PERMISSION_DENIED errors even though the service falls back
     // gracefully — granting read here silences the error for real.
-    // Excludes 'versions' so `/app_config/versions` writes cannot bypass
-    // `isValidAppVersionsConfig` via Firestore's OR evaluation across rules.
+    // Excludes 'versions' and 'safety_settings' so writes to those documents
+    // cannot bypass their dedicated validators via Firestore's OR evaluation.
     match /app_config/{docId} {
-      allow read: if isAuthenticated() && docId != 'versions';
-      allow create, update, delete: if isSuperAdmin() && docId != 'versions';
+      allow read: if isAuthenticated() && !(docId in ['versions', 'safety_settings']);
+      allow create, update, delete: if isSuperAdmin() && !(docId in ['versions', 'safety_settings']);
     }
 
     // Public UI icons configuration (service and vehicle icon URLs).
@@ -2530,10 +2621,15 @@ service cloud.firestore {
     }
     match /delivery_jobs/{jobId} {
       allow read: if isAuthenticated() && (
-        isDriver() ||
-        isAgent() ||
-        (resource.data.creatorId == request.auth.uid) ||
-        (resource.data.acceptedDriverId == request.auth.uid)
+        isAgent() || isHubStaff() || isAdminAuthClaim() || isOperationsAdmin() || isSuperAdmin() ||
+        resource.data.get('creatorId', '') == request.auth.uid ||
+        resource.data.get('customerId', '') == request.auth.uid ||
+        resource.data.get('driverId', '') == request.auth.uid ||
+        resource.data.get('acceptedDriverId', '') == request.auth.uid ||
+        (isDriver() && isNotSuspended() &&
+          resource.data.get('status', '') in ['open', 'searching', 'pending', 'OPEN', 'SEARCHING', 'PENDING'] &&
+          resource.data.get('driverId', '') == '' &&
+          resource.data.get('acceptedDriverId', '') == '')
       );
       allow create: if isAuthenticated() &&
         request.resource.data.creatorId == request.auth.uid &&
@@ -2665,17 +2761,17 @@ service cloud.firestore {
     // All balance mutations happen exclusively server-side via Cloud Functions (Admin SDK).
     function isZeroBalanceCreditCreate() {
       return request.resource.data.keys().hasOnly([
-        'userId', 'currency', 'balance', 'mainWalletBalance', 'driverBalance',
-        'availableBalance', 'createdAt', 'updatedAt',
+        'userId', 'currency', 'seseCredits', 'referralBalance',
+        'lockedReferralBalance', 'escrowBalance', 'createdAt', 'updatedAt',
       ]) &&
-        (!request.resource.data.keys().hasAny(['balance']) ||
-         request.resource.data.balance == 0) &&
-        (!request.resource.data.keys().hasAny(['mainWalletBalance']) ||
-         request.resource.data.mainWalletBalance == 0) &&
-        (!request.resource.data.keys().hasAny(['driverBalance']) ||
-         request.resource.data.driverBalance == 0) &&
-        (!request.resource.data.keys().hasAny(['availableBalance']) ||
-         request.resource.data.availableBalance == 0) &&
+        (!request.resource.data.keys().hasAny(['seseCredits']) ||
+         request.resource.data.seseCredits == 0) &&
+        (!request.resource.data.keys().hasAny(['referralBalance']) ||
+         request.resource.data.referralBalance == 0) &&
+        (!request.resource.data.keys().hasAny(['lockedReferralBalance']) ||
+         request.resource.data.lockedReferralBalance == 0) &&
+        (!request.resource.data.keys().hasAny(['escrowBalance']) ||
+         request.resource.data.escrowBalance == 0) &&
         request.resource.data.userId == request.auth.uid;
     }
 
@@ -3148,6 +3244,14 @@ service cloud.firestore {
         : '';
     }
 
+    // ===== FAMILY LINKS PRIVATE (Server-Only Salted Guardian PIN Hashes) =====
+    // Strictly managed by Cloud Functions Admin SDK (`setOrResetGuardianPin`,
+    // `verifyAndUnlockGuardianLink`, `parentOverrideGuardianLink`).
+    // All direct client reads and writes are unconditionally denied.
+    match /familyLinksPrivate/{linkId} {
+      allow read, write: if false;
+    }
+
     // ===== FAMILY LINKS (Two-Way Parent / Child Emergency & Guardian Links) =====
     match /family_links/{linkId} {
       function isFamilyLinkPhoneParticipant(data) {
@@ -3163,12 +3267,27 @@ service cloud.firestore {
           (data[field] is string && data[field].size() <= maxLen);
       }
 
+      function guardianLockFieldsUnchanged() {
+        return request.resource.data.get('isLockedByGuardian', false) ==
+            resource.data.get('isLockedByGuardian', false) &&
+          request.resource.data.get('guardianUid', null) ==
+            resource.data.get('guardianUid', null) &&
+          request.resource.data.get('guardianPinSet', false) ==
+            resource.data.get('guardianPinSet', false) &&
+          request.resource.data.get('failedPinAttempts', 0) ==
+            resource.data.get('failedPinAttempts', 0) &&
+          request.resource.data.get('pinLockedUntil', null) ==
+            resource.data.get('pinLockedUntil', null);
+      }
+
       function isValidFamilyLink(data) {
         return data.keys().hasOnly([
             'parentUid', 'parentName', 'parentPhoneNormalized',
             'childUid', 'childName', 'childPhoneNormalized',
             'relationship', 'initiatedBy', 'status',
-            'createdAt', 'confirmedAt', 'updatedAt'
+            'createdAt', 'confirmedAt', 'updatedAt',
+            'isLockedByGuardian', 'guardianUid', 'guardianPinSet',
+            'failedPinAttempts', 'pinLockedUntil'
           ]) &&
           isOptionalBoundedLinkString(data, 'parentUid', 128) &&
           isOptionalBoundedLinkString(data, 'childUid', 128) &&
@@ -3180,7 +3299,12 @@ service cloud.firestore {
           data.initiatedBy in ['child', 'parent'] &&
           (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
           (!('confirmedAt' in data) || data.confirmedAt == null || data.confirmedAt is timestamp) &&
-          (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+          (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+          (!('isLockedByGuardian' in data) || data.isLockedByGuardian is bool) &&
+          isOptionalBoundedLinkString(data, 'guardianUid', 128) &&
+          (!('guardianPinSet' in data) || data.guardianPinSet is bool) &&
+          (!('failedPinAttempts' in data) || (data.failedPinAttempts is int && data.failedPinAttempts >= 0)) &&
+          (!('pinLockedUntil' in data) || data.pinLockedUntil == null || data.pinLockedUntil is timestamp);
       }
 
       allow read: if (isAuthenticated() && isNotSuspended() && (
@@ -3203,32 +3327,61 @@ service cloud.firestore {
           'pending_parent_approval', 'pending_child_approval', 'unregistered', 'invited'
         ] &&
         request.resource.data.initiatedBy in ['child', 'parent'] &&
-        (!('confirmedAt' in request.resource.data) || request.resource.data.confirmedAt == null);
+        (!('confirmedAt' in request.resource.data) || request.resource.data.confirmedAt == null) &&
+        // Zero-Trust Guardian Lock fields are exclusively server-managed via Cloud Functions
+        request.resource.data.get('isLockedByGuardian', false) == false &&
+        request.resource.data.get('guardianUid', null) == null &&
+        request.resource.data.get('guardianPinSet', false) == false &&
+        request.resource.data.get('failedPinAttempts', 0) == 0 &&
+        request.resource.data.get('pinLockedUntil', null) == null;
 
-      allow update: if isAuthenticated() && isNotSuspended() &&
-        (resource.data.parentUid == request.auth.uid ||
-         resource.data.childUid == request.auth.uid ||
-         isFamilyLinkPhoneParticipant(resource.data)) &&
-        isValidFamilyLink(request.resource.data) &&
-        request.resource.data.status in [
-          'pending_parent_approval', 'pending_child_approval', 'linked',
-          'unregistered', 'invited', 'declined'
-        ] &&
-        request.resource.data.initiatedBy == resource.data.initiatedBy &&
-        !(request.resource.data.get('parentUid', '') != '' &&
-          request.resource.data.get('parentUid', '') == request.resource.data.get('childUid', '')) &&
-        (resource.data.get('parentUid', null) == null ||
-         resource.data.get('parentUid', '') == '' ||
-         request.resource.data.get('parentUid', null) == resource.data.get('parentUid', null)) &&
-        (resource.data.get('childUid', null) == null ||
-         resource.data.get('childUid', '') == '' ||
-         request.resource.data.get('childUid', null) == resource.data.get('childUid', null));
+      allow update: if isValidFamilyLink(request.resource.data) && (
+        isSuperAdmin() || (
+          isAuthenticated() && isNotSuspended() &&
+          // Zero-Trust Child Lock: locked links cannot be modified directly by non-super-admin clients
+          resource.data.get('isLockedByGuardian', false) != true &&
+          guardianLockFieldsUnchanged() &&
+          (resource.data.parentUid == request.auth.uid ||
+           resource.data.childUid == request.auth.uid ||
+           isFamilyLinkPhoneParticipant(resource.data)) &&
+          request.resource.data.status in [
+            'pending_parent_approval', 'pending_child_approval', 'linked',
+            'unregistered', 'invited', 'declined'
+          ] &&
+          request.resource.data.initiatedBy == resource.data.initiatedBy &&
+          !(request.resource.data.get('parentUid', '') != '' &&
+            request.resource.data.get('parentUid', '') == request.resource.data.get('childUid', '')) &&
+          (resource.data.get('parentUid', null) == null ||
+           resource.data.get('parentUid', '') == '' ||
+           request.resource.data.get('parentUid', null) == resource.data.get('parentUid', null)) &&
+          (resource.data.get('childUid', null) == null ||
+           resource.data.get('childUid', '') == '' ||
+           request.resource.data.get('childUid', null) == resource.data.get('childUid', null))
+        )
+      );
 
       allow delete: if isSuperAdmin() ||
-        (isAuthenticated() && isNotSuspended() && (
-          resource.data.parentUid == request.auth.uid ||
-          resource.data.childUid == request.auth.uid
-        ));
+        (isAuthenticated() && isNotSuspended() &&
+          // Locked links MUST be removed via server-side Cloud Functions so PIN/parent is verified
+          // and `familyLinksPrivate/{linkId}` is cleaned up atomically.
+          resource.data.get('isLockedByGuardian', false) != true && (
+            resource.data.parentUid == request.auth.uid ||
+            resource.data.childUid == request.auth.uid
+          ));
+    }
+
+    // ===== EMERGENCY CONTACT REQUESTS (Server-Managed Two-Way Confirmation) =====
+    // 100% Cloud Function managed via Admin SDK (`upsertEmergencyContact`,
+    // `deleteEmergencyContact`, `respondEmergencyContactRequest`). Clients may
+    // only read requests where they are the requester or recipient (plus Hub
+    // staff / admins); all direct client writes are strictly denied.
+    match /emergency_contact_requests/{requestId} {
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        resource.data.requesterUid == request.auth.uid;
+      allow read: if isAuthenticated() && isNotSuspended() &&
+        resource.data.recipientUid == request.auth.uid;
+      allow read: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // ===== SOS ALERTS (Real-Time Emergency & Live GPS Tracking) =====
@@ -3252,12 +3405,25 @@ service cloud.firestore {
             (loc.timestamp is string && loc.timestamp.size() <= 64));
       }
 
+      function isValidSosDeviceTelemetry(t) {
+        return t is map &&
+          t.keys().hasOnly(['batteryLevel', 'isCharging', 'networkType', 'lastSeenAt']) &&
+          (!('batteryLevel' in t) || t.batteryLevel == null ||
+            (t.batteryLevel is int && t.batteryLevel >= -1 && t.batteryLevel <= 100)) &&
+          (!('isCharging' in t) || t.isCharging == null || t.isCharging is bool) &&
+          (!('networkType' in t) || t.networkType == null ||
+            t.networkType in ['wifi', 'cellular', 'offline']) &&
+          (!('lastSeenAt' in t) || t.lastSeenAt == null || t.lastSeenAt is timestamp ||
+            (t.lastSeenAt is string && t.lastSeenAt.size() <= 64));
+      }
+
       function isValidSosAlert(data) {
         return data.keys().hasOnly([
             'alertId', 'triggeredByUid', 'triggeredByName', 'triggeredByPhone',
             'triggeredByRole', 'isMinor', 'status',
             'activeTripId', 'activeTripDriverUid', 'activeTripDriverName', 'activeTripVehiclePlate',
             'currentLocation', 'locationTrail',
+            'audioRecordingStatus', 'audioClips', 'deviceTelemetry',
             'notifiedContacts', 'notifiedContactUids', 'notifiedContactPhones',
             'createdAt', 'resolvedAt', 'resolvedByUid', 'updatedAt'
           ]) &&
@@ -3276,6 +3442,12 @@ service cloud.firestore {
           isOptionalBoundedSosString(data, 'activeTripVehiclePlate', 32) &&
           (!('currentLocation' in data) || data.currentLocation == null || isValidSosLocationMap(data.currentLocation)) &&
           (!('locationTrail' in data) || (data.locationTrail is list && data.locationTrail.size() <= 2000)) &&
+          (!('audioRecordingStatus' in data) || data.audioRecordingStatus == null ||
+            data.audioRecordingStatus in ['recording', 'completed', 'disabled', 'permission_denied']) &&
+          (!('audioClips' in data) || data.audioClips == null ||
+            (data.audioClips is list && data.audioClips.size() <= 120)) &&
+          (!('deviceTelemetry' in data) || data.deviceTelemetry == null ||
+            isValidSosDeviceTelemetry(data.deviceTelemetry)) &&
           (!('notifiedContacts' in data) || (data.notifiedContacts is list && data.notifiedContacts.size() <= 25)) &&
           (!('notifiedContactUids' in data) || (data.notifiedContactUids is list && data.notifiedContactUids.size() <= 25)) &&
           (!('notifiedContactPhones' in data) || (data.notifiedContactPhones is list && data.notifiedContactPhones.size() <= 25)) &&
@@ -3325,7 +3497,8 @@ service cloud.firestore {
         request.resource.data.status in ['active', 'resolved'] &&
         (resource.data.status == 'active' || request.resource.data.status == resource.data.status) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'currentLocation', 'locationTrail', 'status', 'resolvedAt', 'resolvedByUid', 'updatedAt'
+          'currentLocation', 'locationTrail', 'status', 'resolvedAt', 'resolvedByUid', 'updatedAt',
+          'audioRecordingStatus', 'audioClips', 'deviceTelemetry'
         ]) &&
         (!('resolvedByUid' in request.resource.data) ||
          request.resource.data.resolvedByUid == null ||

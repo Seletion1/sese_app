@@ -348,7 +348,15 @@ class RoleController extends ChangeNotifier {
       final isProfileVerified = data[DriverVerification.fieldProfileVerified] == true;
       final isVehicleVerified = data[DriverVerification.fieldVehicleVerified] == true;
       final step2Done = data['onboardingStep2CompletedAt'] != null ||
+          data['roadsideOnboardingCompleted'] == true ||
+          status == DriverVerification.unverifiedGrace ||
+          status == DriverVerification.underReviewGrace ||
+          status == DriverVerification.humanReviewPending ||
+          status == DriverVerification.rejectedAwaitingApproval ||
+          status == DriverVerification.verified ||
           status == DriverVerification.pending ||
+          status == DriverVerification.pendingReview ||
+          status == DriverVerification.pendingHumanReview ||
           status == DriverVerification.approved;
 
       if (!step2Done || status == DriverVerification.pendingOnboarding) {

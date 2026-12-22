@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sese_core/sese_core.dart';
 import '../sos/emergency_safety_contacts_screen.dart';
@@ -116,197 +118,16 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
   }
 
   Future<void> _openAddChildSheet() async {
-    final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    String relationship = 'Parent';
-    String? err;
-    bool sending = false;
-
     final result = await showModalBottomSheet<FamilyLink>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final theme = Theme.of(ctx);
-          final cs = theme.colorScheme;
-          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
-
-          return Container(
-            decoration: BoxDecoration(
-              color: theme.scaffoldBackgroundColor,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            padding: EdgeInsets.fromLTRB(20, 14, 20, bottomInset + 20),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 14),
-                      decoration: BoxDecoration(
-                        color: cs.onSurface.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  Text(
-                    'Add a Child to Family Profile',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Send a link request to your child\'s SeSe Ride account or invite them to join.',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: cs.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 14),
-                  if (err != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.red.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(err!,
-                          style: const TextStyle(
-                              color: Colors.red, fontSize: 12.5)),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  TextField(
-                    controller: nameCtrl,
-                    textCapitalization: TextCapitalization.words,
-                    decoration: InputDecoration(
-                      labelText: "Child's Full Name",
-                      prefixIcon: const Icon(Icons.person_outline),
-                      filled: true,
-                      fillColor: cs.surfaceContainerHighest,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: phoneCtrl,
-                    keyboardType: TextInputType.phone,
-                    decoration: InputDecoration(
-                      labelText: "Child's Phone Number",
-                      hintText: 'e.g. +234 801 234 5678',
-                      prefixIcon: const Icon(Icons.phone_outlined),
-                      filled: true,
-                      fillColor: cs.surfaceContainerHighest,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: relationship,
-                    decoration: InputDecoration(
-                      labelText: 'Relationship',
-                      prefixIcon:
-                          const Icon(Icons.supervisor_account_outlined),
-                      filled: true,
-                      fillColor: cs.surfaceContainerHighest,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                    items: AgeVerificationRules.parentRelationships
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setModalState(() => relationship = v);
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: sending
-                        ? null
-                        : () async {
-                            final cName = nameCtrl.text.trim();
-                            final cPhone = phoneCtrl.text.trim();
-                            if (cName.length < 2) {
-                              setModalState(() =>
-                                  err = "Enter child's full name (min 2 chars).");
-                              return;
-                            }
-                            final norm =
-                                AgeVerificationRules.normalizePhone(cPhone);
-                            if (norm.isEmpty) {
-                              setModalState(
-                                  () => err = 'Enter a valid phone number.');
-                              return;
-                            }
-                            if (_phoneNormalized.isNotEmpty &&
-                                norm == _phoneNormalized) {
-                              setModalState(() => err =
-                                  'Child phone number cannot match your own phone number.');
-                              return;
-                            }
-                            setModalState(() {
-                              sending = true;
-                              err = null;
-                            });
-                            try {
-                              final created =
-                                  await _service.sendParentInviteToChild(
-                                parentUid: widget.user.uid,
-                                parentName: widget.user.fullName,
-                                parentPhone: widget.user.phoneNumber,
-                                childName: cName,
-                                childPhone: cPhone,
-                                relationship: relationship,
-                              );
-                              if (ctx.mounted) Navigator.of(ctx).pop(created);
-                            } catch (e) {
-                              setModalState(() {
-                                sending = false;
-                                err = e
-                                    .toString()
-                                    .replaceFirst('Invalid argument(s): ', '');
-                              });
-                            }
-                          },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.seseGold,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 15),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(Icons.send_outlined),
-                    label: const Text('Send Request',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-                  ),
-                  const SizedBox(height: 6),
-                  TextButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('Cancel'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+      builder: (_) => _AddChildFamilySheet(
+        service: _service,
+        user: widget.user,
+        phoneNormalized: _phoneNormalized,
       ),
     );
-
-    nameCtrl.dispose();
-    phoneCtrl.dispose();
 
     if (result == null || !mounted) return;
     if (result.status == FamilyLink.statusPendingChildApproval) {
@@ -346,7 +167,78 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
     }
   }
 
+  Future<void> _openSetOrResetPinDialog(FamilyLink link) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _GuardianPinSetupDialog(
+        service: _service,
+        link: link,
+      ),
+    );
+    if (saved == true && mounted) {
+      _snack(
+        link.guardianPinSet
+            ? '4-digit Guardian PIN updated and link locked.'
+            : '4-digit Guardian Lock enabled.',
+      );
+    }
+  }
+
+  Future<void> _openChildPinUnlockDialog(
+    FamilyLink link,
+    int linkedParentCount,
+  ) async {
+    final isChildRemovingOnlyGuardian = _isMinorAccount &&
+        link.isChildSide(widget.user.uid, _phoneNormalized) &&
+        link.isLinked &&
+        linkedParentCount <= 1;
+
+    final actionTaken = await showDialog<String>(
+      context: context,
+      builder: (_) => _GuardianPinVerifyDialog(
+        service: _service,
+        link: link,
+      ),
+    );
+    if (actionTaken == null || !mounted) return;
+    if (actionTaken == 'remove') {
+      _snack('Family link unlocked and removed.');
+      if (isChildRemovingOnlyGuardian && mounted) {
+        _openAddParentSheet();
+      }
+    } else if (actionTaken == 'unlock') {
+      _snack('Guardian Lock unlocked.');
+    }
+  }
+
+  Future<void> _parentToggleLock(FamilyLink link) async {
+    final nextAction = link.isLockedByGuardian ? 'unlock' : 'lock';
+    try {
+      await _service.parentOverrideGuardianLink(
+        linkId: link.id,
+        action: nextAction,
+      );
+      _snack(
+        nextAction == 'unlock'
+            ? 'Guardian Lock turned off by Parent Override.'
+            : 'Guardian Lock re-enabled.',
+      );
+    } on FirebaseFunctionsException catch (e) {
+      _snack(e.message ?? 'Could not update Guardian Lock.', isError: true);
+    } catch (e) {
+      _snack('Could not update Guardian Lock: $e', isError: true);
+    }
+  }
+
   Future<void> _confirmUnlink(FamilyLink link, int linkedParentCount) async {
+    final asParent = link.isParentSide(widget.user.uid, _phoneNormalized);
+
+    // Locked links on the child side ALWAYS require 4-digit Guardian PIN verification
+    if (!asParent && link.isLockedByGuardian) {
+      await _openChildPinUnlockDialog(link, linkedParentCount);
+      return;
+    }
+
     final isChildRemovingOnlyGuardian = _isMinorAccount &&
         link.isChildSide(widget.user.uid, _phoneNormalized) &&
         link.isLinked &&
@@ -357,10 +249,12 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Remove / Unlink Family Member?'),
         content: Text(
-          isChildRemovingOnlyGuardian
-              ? 'This is your only confirmed Parent/Guardian emergency contact. '
-                  'After removing, please add a replacement emergency contact right away.'
-              : 'Are you sure you want to remove this family link?',
+          asParent && link.isLockedByGuardian
+              ? 'Parent Account Override: You are authenticated as the Guardian, so you can remove this locked link directly without entering the 4-digit PIN.'
+              : isChildRemovingOnlyGuardian
+                  ? 'This is your only confirmed Parent/Guardian emergency contact. '
+                      'After removing, please add a replacement emergency contact right away.'
+                  : 'Are you sure you want to remove this family link?',
         ),
         actions: [
           TextButton(
@@ -377,11 +271,20 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
     );
     if (ok != true) return;
     try {
-      await _service.unlinkFamilyMember(link.id);
+      if (asParent && link.isLockedByGuardian) {
+        await _service.parentOverrideGuardianLink(
+          linkId: link.id,
+          action: 'remove',
+        );
+      } else {
+        await _service.unlinkFamilyMember(link.id);
+      }
       _snack('Family link removed.');
       if (isChildRemovingOnlyGuardian && mounted) {
         _openAddParentSheet();
       }
+    } on FirebaseFunctionsException catch (e) {
+      _snack(e.message ?? 'Could not remove link.', isError: true);
     } catch (e) {
       _snack('Could not remove link: $e', isError: true);
     }
@@ -870,15 +773,94 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
                   );
                 },
               ),
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                style: TextButton.styleFrom(foregroundColor: Colors.red),
-                onPressed: () => _confirmUnlink(link, linkedParentCount),
-                icon: const Icon(Icons.link_off, size: 16),
-                label: const Text('Remove / Unlink'),
+            const SizedBox(height: 8),
+            if (link.isLockedByGuardian)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.seseGold.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: AppColors.seseGold.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.lock, size: 13, color: AppColors.seseGold),
+                          SizedBox(width: 5),
+                          Text(
+                            'Guardian Locked (4-Digit PIN)',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.seseGold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.end,
+              children: [
+                if (asParent) ...[
+                  if (!link.guardianPinSet)
+                    OutlinedButton.icon(
+                      onPressed: () => _openSetOrResetPinDialog(link),
+                      icon: const Icon(Icons.lock_outline, size: 16),
+                      label: const Text('Set Guardian PIN'),
+                    )
+                  else ...[
+                    OutlinedButton.icon(
+                      onPressed: () => _openSetOrResetPinDialog(link),
+                      icon: const Icon(Icons.pin_outlined, size: 16),
+                      label: const Text('Reset PIN'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _parentToggleLock(link),
+                      icon: Icon(
+                        link.isLockedByGuardian
+                            ? Icons.lock_open_outlined
+                            : Icons.lock_outline,
+                        size: 16,
+                      ),
+                      label: Text(
+                        link.isLockedByGuardian ? 'Unlock' : 'Lock',
+                      ),
+                    ),
+                  ],
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: Colors.red),
+                    onPressed: () => _confirmUnlink(link, linkedParentCount),
+                    icon: const Icon(Icons.link_off, size: 16),
+                    label: const Text('Remove / Unlink'),
+                  ),
+                ] else if (link.isLockedByGuardian) ...[
+                  FilledButton.tonalIcon(
+                    onPressed: () =>
+                        _openChildPinUnlockDialog(link, linkedParentCount),
+                    icon: const Icon(Icons.lock_outline, size: 16),
+                    label: const Text('Unlock / Remove'),
+                  ),
+                ] else ...[
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: Colors.red),
+                    onPressed: () => _confirmUnlink(link, linkedParentCount),
+                    icon: const Icon(Icons.link_off, size: 16),
+                    label: const Text('Remove / Unlink'),
+                  ),
+                ],
+              ],
             ),
           ],
         ),
@@ -951,6 +933,521 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AddChildFamilySheet extends StatefulWidget {
+  final FamilyProfileService service;
+  final AppUser user;
+  final String phoneNormalized;
+
+  const _AddChildFamilySheet({
+    required this.service,
+    required this.user,
+    required this.phoneNormalized,
+  });
+
+  @override
+  State<_AddChildFamilySheet> createState() => _AddChildFamilySheetState();
+}
+
+class _AddChildFamilySheetState extends State<_AddChildFamilySheet> {
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  String _relationship = 'Parent';
+  String? _err;
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 14, 20, bottomInset + 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: cs.onSurface.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Text(
+              'Add a Child to Family Profile',
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Send a link request to your child\'s SeSe Ride account or invite them to join.',
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 14),
+            if (_err != null) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(_err!,
+                    style: const TextStyle(color: Colors.red, fontSize: 12.5)),
+              ),
+              const SizedBox(height: 12),
+            ],
+            TextField(
+              controller: _nameCtrl,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                labelText: "Child's Full Name",
+                prefixIcon: const Icon(Icons.person_outline),
+                filled: true,
+                fillColor: cs.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: "Child's Phone Number",
+                hintText: 'e.g. +234 801 234 5678',
+                prefixIcon: const Icon(Icons.phone_outlined),
+                filled: true,
+                fillColor: cs.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _relationship,
+              decoration: InputDecoration(
+                labelText: 'Relationship',
+                prefixIcon: const Icon(Icons.supervisor_account_outlined),
+                filled: true,
+                fillColor: cs.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              items: AgeVerificationRules.parentRelationships
+                  .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _relationship = v);
+              },
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _sending
+                  ? null
+                  : () async {
+                      final cName = _nameCtrl.text.trim();
+                      final cPhone = _phoneCtrl.text.trim();
+                      if (cName.length < 2) {
+                        setState(() =>
+                            _err = "Enter child's full name (min 2 chars).");
+                        return;
+                      }
+                      final norm = AgeVerificationRules.normalizePhone(cPhone);
+                      if (norm.isEmpty) {
+                        setState(() => _err = 'Enter a valid phone number.');
+                        return;
+                      }
+                      if (widget.phoneNormalized.isNotEmpty &&
+                          norm == widget.phoneNormalized) {
+                        setState(() => _err =
+                            'Child phone number cannot match your own phone number.');
+                        return;
+                      }
+                      setState(() {
+                        _sending = true;
+                        _err = null;
+                      });
+                      try {
+                        final created =
+                            await widget.service.sendParentInviteToChild(
+                          parentUid: widget.user.uid,
+                          parentName: widget.user.fullName,
+                          parentPhone: widget.user.phoneNumber,
+                          childName: cName,
+                          childPhone: cPhone,
+                          relationship: _relationship,
+                        );
+                        if (context.mounted) Navigator.of(context).pop(created);
+                      } catch (e) {
+                        if (!mounted) return;
+                        setState(() {
+                          _sending = false;
+                          _err = e
+                              .toString()
+                              .replaceFirst('Invalid argument(s): ', '');
+                        });
+                      }
+                    },
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.seseGold,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.send_outlined),
+              label: const Text('Send Request',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Parent-only modal to set or reset the 4-digit Guardian PIN (server-hashed
+/// via `setOrResetGuardianPin`, never stored in plaintext on the client).
+class _GuardianPinSetupDialog extends StatefulWidget {
+  final FamilyProfileService service;
+  final FamilyLink link;
+
+  const _GuardianPinSetupDialog({
+    required this.service,
+    required this.link,
+  });
+
+  @override
+  State<_GuardianPinSetupDialog> createState() =>
+      _GuardianPinSetupDialogState();
+}
+
+class _GuardianPinSetupDialogState extends State<_GuardianPinSetupDialog> {
+  final _pinCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final pin = _pinCtrl.text.trim();
+    final confirm = _confirmCtrl.text.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
+      setState(() => _error = 'Enter a 4-digit numeric PIN.');
+      return;
+    }
+    if (pin != confirm) {
+      setState(() => _error = 'PINs do not match.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.service.setOrResetGuardianPin(
+        linkId: widget.link.id,
+        newPin: pin,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } on FirebaseFunctionsException catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = e.message ?? 'Could not save Guardian PIN.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = 'Could not save Guardian PIN: $e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isReset = widget.link.guardianPinSet;
+    return AlertDialog(
+      title: Row(
+        children: [
+          const Icon(Icons.lock_outline, color: AppColors.seseGold),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(isReset ? 'Reset Guardian PIN' : 'Set 4-Digit Guardian Lock'),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isReset
+                ? 'Choose a new 4-digit PIN. Because you are signed in as the Guardian, no previous PIN is required.'
+                : 'Lock this Family Link with a 4-digit PIN so the linked child cannot remove or modify it without your PIN.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _pinCtrl,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: 4,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: '4-Digit Guardian PIN',
+              border: OutlineInputBorder(),
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _confirmCtrl,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: 4,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: 'Confirm 4-Digit PIN',
+              border: OutlineInputBorder(),
+              counterText: '',
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _error!,
+              style: const TextStyle(
+                color: Colors.red,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.seseGold,
+            foregroundColor: Colors.black,
+          ),
+          onPressed: _saving ? null : _submit,
+          child: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.black,
+                  ),
+                )
+              : Text(isReset ? 'Reset PIN' : 'Enable Lock'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Child-side 4-digit obscured PIN verification modal for Guardian-locked links.
+/// Enforces server-side verification, attempt limits, and 15-minute cooldowns.
+class _GuardianPinVerifyDialog extends StatefulWidget {
+  final FamilyProfileService service;
+  final FamilyLink link;
+
+  const _GuardianPinVerifyDialog({
+    required this.service,
+    required this.link,
+  });
+
+  @override
+  State<_GuardianPinVerifyDialog> createState() =>
+      _GuardianPinVerifyDialogState();
+}
+
+class _GuardianPinVerifyDialogState extends State<_GuardianPinVerifyDialog> {
+  final _pinCtrl = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verify(String action) async {
+    final pin = _pinCtrl.text.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
+      setState(() => _error = 'Enter a 4-digit numeric Guardian PIN.');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await widget.service.verifyAndUnlockGuardianLink(
+        linkId: widget.link.id,
+        pin: pin,
+        action: action,
+      );
+      if (mounted) Navigator.of(context).pop(action);
+    } on FirebaseFunctionsException catch (e) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _error = e.message ?? 'Incorrect 4-digit Guardian PIN.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _error = 'Verification failed: $e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inCooldown = widget.link.isPinInCooldown;
+    final mins = widget.link.remainingPinCooldownMinutes;
+
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.lock, color: AppColors.seseGold),
+          SizedBox(width: 8),
+          Expanded(child: Text('Guardian Lock PIN Required')),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'This Parent / Guardian link is protected. Enter the 4-digit Guardian PIN to unlock or remove it. '
+            'Your Parent/Guardian can also unlock or reset the PIN directly from their own account.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 14),
+          if (inCooldown)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Too many incorrect PIN attempts. Try again in $mins minute${mins == 1 ? '' : 's'}.',
+                style: const TextStyle(
+                  color: Colors.red,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            )
+          else
+            TextField(
+              controller: _pinCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 4,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: '4-Digit Guardian PIN',
+                border: OutlineInputBorder(),
+                counterText: '',
+              ),
+            ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _error!,
+              style: const TextStyle(
+                color: Colors.red,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(null),
+          child: const Text('Cancel'),
+        ),
+        if (!inCooldown) ...[
+          OutlinedButton(
+            onPressed: _submitting ? null : () => _verify('unlock'),
+            child: const Text('Unlock Only'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: _submitting ? null : () => _verify('remove'),
+            child: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text('Unlock & Remove'),
+          ),
+        ],
+      ],
     );
   }
 }

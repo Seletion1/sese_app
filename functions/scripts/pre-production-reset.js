@@ -152,12 +152,10 @@ async function runReset() {
     if (!isDryRun) {
       await wDoc.ref.set(
         {
-          balance: 0,
-          mainWalletBalance: 0,
+          seseCredits: 0,
+          referralBalance: 0,
+          lockedReferralBalance: 0,
           escrowBalance: 0,
-          customerBalance: 0,
-          driverBalance: 0,
-          seseCoinBalance: 0,
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }

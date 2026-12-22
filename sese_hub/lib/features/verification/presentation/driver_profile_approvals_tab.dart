@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
@@ -29,10 +30,19 @@ class DriverProfileApprovalsTab extends StatefulWidget {
       _DriverProfileApprovalsTabState();
 }
 
+enum _HubVerificationQueueFilter {
+  humanReviewDesk,
+  underReviewGrace,
+  unverifiedGrace,
+  rejectedAwaitingApproval,
+  verified,
+}
+
 class _DriverProfileApprovalsTabState
     extends State<DriverProfileApprovalsTab> {
   FirebaseFirestore get _db => widget.firestore ?? FirebaseFirestore.instance;
-  bool _showIncompleteOnboarding = false;
+  _HubVerificationQueueFilter _activeFilter =
+      _HubVerificationQueueFilter.humanReviewDesk;
 
   @override
   void initState() {
@@ -41,137 +51,89 @@ class _DriverProfileApprovalsTabState
     ensureFreshHubIdToken();
   }
 
-  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _queue({
-    required bool showIncomplete,
-  }) {
+  static DateTime? _parseTs(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    if (raw is String && raw.trim().isNotEmpty) {
+      return DateTime.tryParse(raw.trim());
+    }
+    return null;
+  }
+
+  static String _formatCountdown(DateTime? target) {
+    if (target == null) return '—';
+    final diff = target.difference(DateTime.now());
+    if (diff.isNegative || diff.inSeconds <= 0) return 'Expired';
+    final h = diff.inHours;
+    final m = diff.inMinutes.remainder(60);
+    return h > 0 ? '${h}h ${m}m left' : '${m.clamp(1, 59)}m left';
+  }
+
+  bool _matchesFilter(
+    Map<String, dynamic> data,
+    _HubVerificationQueueFilter filter,
+  ) {
+    final status = (data[DriverVerification.fieldStatus] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isVerified = status == DriverVerification.verified ||
+        status == DriverVerification.approved ||
+        data[DriverVerification.fieldProfileVerified] == true;
+
+    switch (filter) {
+      case _HubVerificationQueueFilter.humanReviewDesk:
+        if (isVerified) return false;
+        return status == DriverVerification.humanReviewPending ||
+            status == DriverVerification.underReviewGrace ||
+            status == DriverVerification.pendingHumanReview ||
+            status == DriverVerification.pendingReview ||
+            status == DriverVerification.pending ||
+            DriverVerification.isPendingDriverKycDoc(data);
+      case _HubVerificationQueueFilter.underReviewGrace:
+        return status == DriverVerification.underReviewGrace;
+      case _HubVerificationQueueFilter.unverifiedGrace:
+        if (isVerified) return false;
+        return status == DriverVerification.unverifiedGrace ||
+            DriverVerification.isIncompleteOnboardingDoc(data);
+      case _HubVerificationQueueFilter.rejectedAwaitingApproval:
+        return status == DriverVerification.rejectedAwaitingApproval ||
+            status == DriverVerification.rejected;
+      case _HubVerificationQueueFilter.verified:
+        return isVerified;
+    }
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _queueForFilter(
+    _HubVerificationQueueFilter filter,
+  ) {
     try {
-      final stream1 = _db
-          .collection('drivers')
-          .where('profileStatus', isEqualTo: 'pending_verification')
-          .snapshots();
-      final stream2 = _db
-          .collection('drivers')
-          .where('isPendingReview', isEqualTo: true)
-          .snapshots();
-      final stream3 = _db
-          .collection('drivers')
-          .where(DriverVerification.fieldStatus, whereIn: [
-            DriverVerification.pending,
-            DriverVerification.pendingReview,
-            DriverVerification.pendingHumanReview,
-            'submitted',
-            DriverVerification.pendingOnboarding,
-            'PENDING',
-          ])
-          .snapshots();
-      final stream4 = _db
-          .collection('drivers')
-          .where(DriverVerification.fieldIsPendingPhotoReview, isEqualTo: true)
-          .snapshots();
-      final stream5 = _db
-          .collection('drivers')
-          .where('isPendingProfileUpdate', isEqualTo: true)
-          .snapshots();
-      final stream6 = _db
-          .collection('drivers')
-          .where('hasPendingProfileEdit', isEqualTo: true)
-          .snapshots();
-
-      late final StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>> controller;
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map1 = {};
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map2 = {};
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map3 = {};
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map4 = {};
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map5 = {};
-      Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> map6 = {};
-
-      StreamSubscription? sub1;
-      StreamSubscription? sub2;
-      StreamSubscription? sub3;
-      StreamSubscription? sub4;
-      StreamSubscription? sub5;
-      StreamSubscription? sub6;
-
-      void emit() {
-        final combined = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-        for (final doc in [
-          ...map1.values,
-          ...map2.values,
-          ...map3.values,
-          ...map4.values,
-          ...map5.values,
-          ...map6.values,
-        ]) {
-          final matches = showIncomplete
-              ? DriverVerification.isIncompleteOnboardingDoc(doc.data())
-              : DriverVerification.isPendingDriverKycDoc(doc.data());
-          if (!matches) {
-            continue;
+      return _db.collection('drivers').snapshots().map((snap) {
+        final filtered = snap.docs
+            .where((d) => _matchesFilter(d.data(), filter))
+            .toList();
+        // Prioritize human_review_pending (no grace) above under_review_grace
+        filtered.sort((a, b) {
+          final sa = (a.data()[DriverVerification.fieldStatus] ?? '')
+              .toString()
+              .toLowerCase();
+          final sb = (b.data()[DriverVerification.fieldStatus] ?? '')
+              .toString()
+              .toLowerCase();
+          int rank(String s) {
+            if (s == DriverVerification.humanReviewPending ||
+                s == DriverVerification.pendingHumanReview) {
+              return 0;
+            }
+            if (s == DriverVerification.underReviewGrace) return 1;
+            return 2;
           }
-          combined[doc.id] = doc;
-        }
-        if (!controller.isClosed) {
-          controller.add(combined.values.toList());
-        }
-      }
-
-      controller = StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.broadcast(
-        onListen: () {
-          sub1 = stream1.listen((snap) {
-            map1 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (e) {
-            if (map2.isEmpty && map3.isEmpty && map4.isEmpty) {
-              controller.addError(e);
-            }
-          });
-          sub2 = stream2.listen((snap) {
-            map2 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (e) {
-            if (map1.isEmpty && map3.isEmpty && map4.isEmpty) {
-              controller.addError(e);
-            }
-          });
-          sub3 = stream3.listen((snap) {
-            map3 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (e) {
-            if (map1.isEmpty && map2.isEmpty && map4.isEmpty) {
-              controller.addError(e);
-            }
-          });
-          sub4 = stream4.listen((snap) {
-            map4 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (e) {
-            if (map1.isEmpty && map2.isEmpty && map3.isEmpty) {
-              controller.addError(e);
-            }
-          });
-          sub5 = stream5.listen((snap) {
-            map5 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (_) {});
-          sub6 = stream6.listen((snap) {
-            map6 = {for (var d in snap.docs) d.id: d};
-            emit();
-          }, onError: (_) {});
-        },
-        onCancel: () async {
-          await sub1?.cancel();
-          await sub2?.cancel();
-          await sub3?.cancel();
-          await sub4?.cancel();
-          await sub5?.cancel();
-          await sub6?.cancel();
-          if (!controller.isClosed) {
-            await controller.close();
-          }
-        },
-      );
-
-      return controller.stream;
+          return rank(sa).compareTo(rank(sb));
+        });
+        return filtered;
+      });
     } catch (_) {
       return Stream.value(const []);
     }
@@ -231,6 +193,28 @@ class _DriverProfileApprovalsTabState
         final u = FirebaseAuth.instance.currentUser;
         reviewer = (u?.email?.isNotEmpty == true ? u!.email! : u?.uid) ?? '';
       } catch (_) {}
+      // Primary: authoritative server callable `reviewDriverVerification`
+      if (widget.firestore == null) {
+        try {
+          await FirebaseFunctions.instance
+              .httpsCallable('reviewDriverVerification')
+              .call<Map<String, dynamic>>({
+            'driverId': driverId,
+            'approved': true,
+          });
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Driver $name verified & full access unlocked.'),
+              backgroundColor: Colors.green.shade800,
+            ),
+          );
+          return;
+        } catch (fnErr) {
+          debugPrint('reviewDriverVerification(approve) fallback: $fnErr');
+        }
+      }
+
       final update = isPhotoOnlyApprove
           ? <String, dynamic>{
               'photoUrl': pendingPhotoUrl,
@@ -245,14 +229,19 @@ class _DriverProfileApprovalsTabState
             }
           : <String, dynamic>{
               'profileStatus': 'approved',
-              DriverVerification.fieldStatus: DriverVerification.approved,
+              DriverVerification.fieldStatus: DriverVerification.verified,
               DriverVerification.fieldProfileVerified: true,
               'isPendingReview': false,
               'isActive': true,
+              'canGoOnline': true,
               'complianceBlocked': false,
               'complianceBlockedReason': '',
               'rejectionReason': '',
               'profileRejectionReason': '',
+              DriverVerification.fieldAiVerificationFlags: const <String>[],
+              DriverVerification.fieldAiDetectedIssues: const <String>[],
+              DriverVerification.fieldInitialGraceExpiresAt: null,
+              DriverVerification.fieldReviewGraceExpiresAt: null,
               'reviewedAt': FieldValue.serverTimestamp(),
               'reviewedBy': reviewer,
               'profileApprovedAt': FieldValue.serverTimestamp(),
@@ -318,6 +307,31 @@ class _DriverProfileApprovalsTabState
       final isPhotoOnlyResubmission = pendingPhotoUrl.isNotEmpty &&
           (data?[DriverVerification.fieldProfileVerified] == true ||
               !isFullKycPending);
+      // Primary: authoritative server callable `reviewDriverVerification`
+      if (widget.firestore == null) {
+        try {
+          await FirebaseFunctions.instance
+              .httpsCallable('reviewDriverVerification')
+              .call<Map<String, dynamic>>({
+            'driverId': driverId,
+            'approved': false,
+            'rejectionReason': reason,
+          });
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Driver $name rejected (grace revoked; awaiting resubmission).',
+              ),
+              backgroundColor: Colors.red.shade800,
+            ),
+          );
+          return;
+        } catch (fnErr) {
+          debugPrint('reviewDriverVerification(reject) fallback: $fnErr');
+        }
+      }
+
       final update = isPhotoOnlyResubmission
           ? <String, dynamic>{
               DriverVerification.fieldIsPendingPhotoReview: false,
@@ -327,11 +341,12 @@ class _DriverProfileApprovalsTabState
             }
           : <String, dynamic>{
               'profileStatus': 'rejected',
-              DriverVerification.fieldStatus: DriverVerification.rejected,
+              DriverVerification.fieldStatus:
+                  DriverVerification.rejectedAwaitingApproval,
               DriverVerification.fieldProfileVerified: false,
               'isPendingReview': false,
-              'canGoOnline': false,
-              'isActive': false,
+              DriverVerification.fieldInitialGraceExpiresAt: null,
+              DriverVerification.fieldReviewGraceExpiresAt: null,
               'rejectionReason': reason,
               'profileRejectionReason': reason,
               'reviewedAt': FieldValue.serverTimestamp(),
@@ -380,37 +395,60 @@ class _DriverProfileApprovalsTabState
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Padding(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: Row(
             children: [
               FilterChip(
-                key: const Key('filter_ready_for_review'),
-                label: const Text('Ready for Review'),
-                selected: !_showIncompleteOnboarding,
-                onSelected: (_) {
-                  if (_showIncompleteOnboarding) {
-                    setState(() => _showIncompleteOnboarding = false);
-                  }
-                },
+                key: const Key('filter_human_review_desk'),
+                label: const Text('Human Review Desk'),
+                selected:
+                    _activeFilter == _HubVerificationQueueFilter.humanReviewDesk,
+                onSelected: (_) => setState(() =>
+                    _activeFilter = _HubVerificationQueueFilter.humanReviewDesk),
               ),
               const SizedBox(width: 8),
               FilterChip(
-                key: const Key('filter_incomplete_signups'),
-                label: const Text('Incomplete Sign-Ups'),
-                selected: _showIncompleteOnboarding,
-                onSelected: (_) {
-                  if (!_showIncompleteOnboarding) {
-                    setState(() => _showIncompleteOnboarding = true);
-                  }
-                },
+                key: const Key('filter_under_review_grace'),
+                label: const Text('Under Review (24h Grace)'),
+                selected: _activeFilter ==
+                    _HubVerificationQueueFilter.underReviewGrace,
+                onSelected: (_) => setState(() => _activeFilter =
+                    _HubVerificationQueueFilter.underReviewGrace),
+              ),
+              const SizedBox(width: 8),
+              FilterChip(
+                key: const Key('filter_unverified_grace'),
+                label: const Text('Unverified (Grace)'),
+                selected:
+                    _activeFilter == _HubVerificationQueueFilter.unverifiedGrace,
+                onSelected: (_) => setState(() =>
+                    _activeFilter = _HubVerificationQueueFilter.unverifiedGrace),
+              ),
+              const SizedBox(width: 8),
+              FilterChip(
+                key: const Key('filter_rejected_awaiting_approval'),
+                label: const Text('Rejected — Awaiting Approval'),
+                selected: _activeFilter ==
+                    _HubVerificationQueueFilter.rejectedAwaitingApproval,
+                onSelected: (_) => setState(() => _activeFilter =
+                    _HubVerificationQueueFilter.rejectedAwaitingApproval),
+              ),
+              const SizedBox(width: 8),
+              FilterChip(
+                key: const Key('filter_verified_drivers'),
+                label: const Text('Verified'),
+                selected: _activeFilter == _HubVerificationQueueFilter.verified,
+                onSelected: (_) => setState(
+                    () => _activeFilter = _HubVerificationQueueFilter.verified),
               ),
             ],
           ),
         ),
         Expanded(
           child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-            stream: _queue(showIncomplete: _showIncompleteOnboarding),
+            stream: _queueForFilter(_activeFilter),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting &&
                   !snapshot.hasData) {
@@ -426,6 +464,17 @@ class _DriverProfileApprovalsTabState
                 );
               }
               final docs = snapshot.data ?? [];
+              final headerTitle = switch (_activeFilter) {
+                _HubVerificationQueueFilter.humanReviewDesk =>
+                  'Human Review Desk (AI Escalations)',
+                _HubVerificationQueueFilter.underReviewGrace =>
+                  'Under Review (24h Grace Active)',
+                _HubVerificationQueueFilter.unverifiedGrace =>
+                  'Unverified Drivers (Roadside Grace)',
+                _HubVerificationQueueFilter.rejectedAwaitingApproval =>
+                  'Rejected — Awaiting Approval (No Grace)',
+                _HubVerificationQueueFilter.verified => 'Verified Drivers',
+              };
               if (docs.isEmpty) {
                 return Center(
                   child: Column(
@@ -434,11 +483,7 @@ class _DriverProfileApprovalsTabState
                       const Icon(Icons.check_circle_outline,
                           size: 64, color: Colors.green),
                       const SizedBox(height: 16),
-                      Text(
-                        _showIncompleteOnboarding
-                            ? 'No incomplete driver sign-ups.'
-                            : 'No pending driver profiles ready for review.',
-                      ),
+                      Text('No drivers in $headerTitle.'),
                     ],
                   ),
                 );
@@ -453,9 +498,7 @@ class _DriverProfileApprovalsTabState
                       child: Row(
                         children: [
                           Text(
-                            _showIncompleteOnboarding
-                                ? 'Incomplete Sign-Ups (KYC Not Submitted)'
-                                : 'Driver Profile Verification Queue',
+                            headerTitle,
                             style: const TextStyle(
                                 fontWeight: FontWeight.bold, fontSize: 16),
                           ),
@@ -483,7 +526,8 @@ class _DriverProfileApprovalsTabState
                     data: data,
                     firestore: _db,
                     onRecomputeCanGoOnline: _recomputeCanGoOnline,
-                    onQuickApprove: _showIncompleteOnboarding
+                    onQuickApprove: _activeFilter ==
+                            _HubVerificationQueueFilter.unverifiedGrace
                         ? null
                         : () => _approve(doc.id, name, data: data),
                     onQuickReject: () => _reject(doc.id, name, data: data),
@@ -1037,6 +1081,8 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
               ),
             ],
             const SizedBox(height: 16),
+            _RoadsideAiTriageSummary(data: data),
+            const SizedBox(height: 12),
             AiReviewReportCard(data: data),
             const Text('Per-Field Review',
                 style: TextStyle(
@@ -1084,6 +1130,44 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
                 imageUrl: data['idBackUrl'].toString().trim(),
                 label: 'ID Back',
                 fallbackIcon: Icons.badge_outlined,
+              ),
+              const SizedBox(height: 6),
+            ],
+            if (((data['driversLicenseFrontUrl'] ??
+                        data['driverLicenseFrontUrl'] ??
+                        data['driverLicenseUrl'] ??
+                        '')
+                    .toString()
+                    .trim())
+                .isNotEmpty) ...[
+              _fieldReviewRow(
+                  'driversLicenseFront', "Driver's License Front", ''),
+              CachedDocumentThumbnailChip(
+                imageUrl: (data['driversLicenseFrontUrl'] ??
+                        data['driverLicenseFrontUrl'] ??
+                        data['driverLicenseUrl'])
+                    .toString()
+                    .trim(),
+                label: "Driver's License Front",
+                fallbackIcon: Icons.credit_card_outlined,
+              ),
+              const SizedBox(height: 6),
+            ],
+            if (((data['driversLicenseBackUrl'] ??
+                        data['driverLicenseBackUrl'] ??
+                        '')
+                    .toString()
+                    .trim())
+                .isNotEmpty) ...[
+              _fieldReviewRow(
+                  'driversLicenseBack', "Driver's License Back", ''),
+              CachedDocumentThumbnailChip(
+                imageUrl: (data['driversLicenseBackUrl'] ??
+                        data['driverLicenseBackUrl'])
+                    .toString()
+                    .trim(),
+                label: "Driver's License Back",
+                fallbackIcon: Icons.credit_card_outlined,
               ),
               const SizedBox(height: 6),
             ],
@@ -1473,6 +1557,312 @@ class _DriverVehiclesSummary extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+
+class _RoadsideAiTriageSummary extends StatelessWidget {
+  final Map<String, dynamic> data;
+
+  const _RoadsideAiTriageSummary({required this.data});
+
+  static DateTime? _parseTs(dynamic raw) =>
+      _DriverProfileApprovalsTabState._parseTs(raw);
+
+  static String _fmtDateTime(DateTime? dt) {
+    if (dt == null) return '—';
+    final l = dt.toLocal();
+    final mm = l.month.toString().padLeft(2, '0');
+    final dd = l.day.toString().padLeft(2, '0');
+    final hh = l.hour.toString().padLeft(2, '0');
+    final min = l.minute.toString().padLeft(2, '0');
+    return '${l.year}-$mm-$dd $hh:$min';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = (data[DriverVerification.fieldStatus] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final firstOrderAt =
+        _parseTs(data[DriverVerification.fieldFirstOrderAcceptedAt]);
+    final initialGraceExp =
+        _parseTs(data[DriverVerification.fieldInitialGraceExpiresAt]);
+    final reviewGraceExp =
+        _parseTs(data[DriverVerification.fieldReviewGraceExpiresAt]);
+    final reviewGraceUsed =
+        data[DriverVerification.fieldReviewGraceGranted] == true;
+    final aiAttempts =
+        int.tryParse((data[DriverVerification.fieldAiAttemptCount] ?? '0').toString()) ??
+            0;
+    final rejectionReason = (data[DriverVerification.fieldRejectionReason] ??
+            data[DriverVerification.fieldProfileRejectionReason] ??
+            '')
+        .toString()
+        .trim();
+    final rawFlags = data[DriverVerification.fieldAiVerificationFlags] ??
+        data[DriverVerification.fieldAiDetectedIssues];
+    final flags = rawFlags is List
+        ? rawFlags
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
+
+    final (String badgeText, Color badgeColor) = switch (status) {
+      DriverVerification.unverifiedGrace => ('Unverified (Grace)', Colors.amber.shade800),
+      DriverVerification.underReviewGrace => (
+          'Under Review (24h Grace • ${_DriverProfileApprovalsTabState._formatCountdown(reviewGraceExp)})',
+          Colors.deepOrange.shade700,
+        ),
+      DriverVerification.humanReviewPending ||
+      DriverVerification.pendingHumanReview =>
+        ('Human Review Desk', Colors.blue.shade700),
+      DriverVerification.rejectedAwaitingApproval ||
+      DriverVerification.rejected =>
+        ('Rejected — Awaiting Approval (No Grace)', Colors.red.shade700),
+      DriverVerification.verified ||
+      DriverVerification.approved =>
+        ('Verified', Colors.green.shade700),
+      _ => (status.isEmpty ? 'Pending' : status, Colors.grey.shade700),
+    };
+
+    final firstName = (data['firstName'] ?? '').toString().trim();
+    final lastName = (data['lastName'] ?? '').toString().trim();
+    final dob = (data['dateOfBirth'] ?? '').toString().trim();
+    final plate = (data['plateNumber'] ?? data['activeVehiclePlateNumber'] ?? '')
+        .toString()
+        .trim();
+    final vehicleType = (data['vehicleType'] ?? data['activeVehicleCategory'] ?? '')
+        .toString()
+        .trim();
+    final nin = (data['nationalIdentificationNumber'] ?? data['idNumber'] ?? '')
+        .toString()
+        .trim();
+    final licenseNo = (data['driversLicenseNumber'] ?? data['licenseNo'] ?? '')
+        .toString()
+        .trim();
+
+    final selfieUrl = (data['selfieUrl'] ?? data['photoUrl'] ?? '').toString().trim();
+    final frontUrl = (data['vehicleFrontPhotoUrl'] ?? '').toString().trim();
+    final backUrl = (data['vehicleBackPhotoUrl'] ?? '').toString().trim();
+    final idFrontUrl = (data['idFrontUrl'] ?? '').toString().trim();
+    final idBackUrl = (data['idBackUrl'] ?? '').toString().trim();
+    final licenseFrontUrl = (data['driversLicenseFrontUrl'] ??
+            data['driverLicenseFrontUrl'] ??
+            data['driverLicenseUrl'] ??
+            '')
+        .toString()
+        .trim();
+    final licenseBackUrl =
+        (data['driversLicenseBackUrl'] ?? data['driverLicenseBackUrl'] ?? '')
+            .toString()
+            .trim();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: badgeColor.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: badgeColor.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badgeColor,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  badgeText,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  'AI Attempts: $aiAttempts',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                backgroundColor: reviewGraceUsed
+                    ? Colors.orange.withValues(alpha: 0.15)
+                    : Colors.green.withValues(alpha: 0.12),
+                label: Text(
+                  reviewGraceUsed ? '24h Grace Used' : '24h Grace Available',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            firstOrderAt == null
+                ? 'First Order Clock: Clock not started'
+                : 'First Order: ${_fmtDateTime(firstOrderAt)}  •  Midnight Cutoff: ${_fmtDateTime(initialGraceExp)}',
+            style: const TextStyle(fontSize: 12),
+          ),
+          if (reviewGraceExp != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              '24h Review Grace Expires: ${_fmtDateTime(reviewGraceExp)} (${_DriverProfileApprovalsTabState._formatCountdown(reviewGraceExp)})',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
+          if (rejectionReason.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                'Rejection Reason: $rejectionReason',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.red.shade900,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          if (flags.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.amber.shade700),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'AI Detected Issues (Human Review Required):',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.amber.shade900,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  for (final f in flags)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Text(
+                        '• $f',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          const Text(
+            'Side-by-Side Comparison (Profile vs. Photos)',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Name: ${'$firstName $lastName'.trim().isEmpty ? '—' : '$firstName $lastName'.trim()}',
+                        style: const TextStyle(fontSize: 12)),
+                    Text('DOB: ${dob.isEmpty ? '—' : dob}',
+                        style: const TextStyle(fontSize: 12)),
+                    Text('Plate: ${plate.isEmpty ? '—' : plate}',
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700)),
+                    Text('Vehicle: ${vehicleType.isEmpty ? '—' : vehicleType}',
+                        style: const TextStyle(fontSize: 12)),
+                    Text('NIN/ID: ${nin.isEmpty ? '—' : nin}',
+                        style: const TextStyle(fontSize: 12)),
+                    if (licenseNo.isNotEmpty)
+                      Text("License No: $licenseNo",
+                          style: const TextStyle(fontSize: 12)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (selfieUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: selfieUrl,
+                        label: 'Selfie',
+                        fallbackIcon: Icons.face,
+                      ),
+                    if (frontUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: frontUrl,
+                        label: 'Front Plate',
+                        fallbackIcon: Icons.directions_car,
+                      ),
+                    if (backUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: backUrl,
+                        label: 'Back Plate',
+                        fallbackIcon: Icons.local_taxi,
+                      ),
+                    if (idFrontUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: idFrontUrl,
+                        label: 'ID / NIN Front',
+                        fallbackIcon: Icons.badge,
+                      ),
+                    if (idBackUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: idBackUrl,
+                        label: 'ID / NIN Back',
+                        fallbackIcon: Icons.badge_outlined,
+                      ),
+                    if (licenseFrontUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: licenseFrontUrl,
+                        label: "Driver's License Front",
+                        fallbackIcon: Icons.credit_card,
+                      ),
+                    if (licenseBackUrl.isNotEmpty)
+                      CachedDocumentThumbnailChip(
+                        imageUrl: licenseBackUrl,
+                        label: "Driver's License Back",
+                        fallbackIcon: Icons.credit_card_outlined,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

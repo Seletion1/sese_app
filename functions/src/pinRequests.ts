@@ -471,6 +471,8 @@ export const confirmPublicPinRequest = onRequest(async (req, res) => {
       res.status(410).json({ error: "This location request has expired." });
     } else if (msg === "ALREADY_HANDLED") {
       res.status(409).json({ error: "This location request has already been handled." });
+    } else if (msg === "WEB_DISABLED") {
+      res.status(403).json({ error: "Web pin adjustment is disabled for this request." });
     } else {
       console.error("confirmPublicPinRequest error:", e);
       res.status(500).json({ error: "Could not confirm location." });
@@ -590,13 +592,9 @@ export const onPinRequestAccepted = onDocumentUpdated(
       initUserData = (uSnap.data() ?? {}) as Record<string, unknown>;
       const uDebt = Math.max(0, Number(initUserData.outstandingNegativeBalance ?? 0));
       const wData = wSnap.data() ?? {};
-      const mainBal =
-        typeof wData.mainWalletBalance === "number"
-          ? wData.mainWalletBalance
-          : typeof wData.balance === "number"
-            ? wData.balance / 100
-            : 0;
-      const wDebt = mainBal < 0 ? Math.abs(mainBal) : 0;
+      const creditBal =
+        typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
+      const wDebt = creditBal < 0 ? Math.abs(creditBal) : 0;
       recoveredDebt = Math.max(uDebt, wDebt);
     } catch (_) {}
 

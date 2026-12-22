@@ -263,6 +263,13 @@ class PermissionOnboardingService {
         return await Permission.photos.status;
       }
 
+      if (item.id == 'physical_activity') {
+        if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        return await Permission.sensors.status;
+      }
+
       return await item.permission.status;
     } catch (_) {
       return PermissionStatus.denied;
@@ -463,6 +470,13 @@ class PermissionOnboardingService {
           return await Permission.camera.request();
         }
         return await Permission.photos.request();
+      }
+
+      if (item.id == 'physical_activity') {
+        if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
+          return PermissionStatus.granted;
+        }
+        return await Permission.sensors.request();
       }
 
       final status = await item.permission.request();

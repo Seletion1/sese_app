@@ -716,7 +716,17 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
     addImg('Live Selfie', data['selfieUrl'] ?? data['photoUrl'] ?? kyc['selfieUrl']);
     addImg('ID Front', data['idFrontUrl'] ?? kyc['idFrontUrl'] ?? kyc['idDocumentUrl']);
     addImg('ID Back', data['idBackUrl'] ?? kyc['idBackUrl']);
-    addImg('Driver License', data['licenseRenewalUrl'] ?? data['driverLicenseUrl']);
+    addImg(
+      "Driver's License Front",
+      data['driversLicenseFrontUrl'] ??
+          data['driverLicenseFrontUrl'] ??
+          data['licenseRenewalUrl'] ??
+          data['driverLicenseUrl'],
+    );
+    addImg(
+      "Driver's License Back",
+      data['driversLicenseBackUrl'] ?? data['driverLicenseBackUrl'],
+    );
     addImg('Proof of Address', kyc['proofOfAddressUrl']);
 
     showModalBottomSheet<void>(

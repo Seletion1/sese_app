@@ -197,6 +197,11 @@ class FamilyLink {
   final String status;
   final DateTime? createdAt;
   final DateTime? confirmedAt;
+  final bool isLockedByGuardian;
+  final String? guardianUid;
+  final bool guardianPinSet;
+  final int failedPinAttempts;
+  final DateTime? pinLockedUntil;
 
   const FamilyLink({
     required this.id,
@@ -211,10 +216,30 @@ class FamilyLink {
     required this.status,
     this.createdAt,
     this.confirmedAt,
+    this.isLockedByGuardian = false,
+    this.guardianUid,
+    this.guardianPinSet = false,
+    this.failedPinAttempts = 0,
+    this.pinLockedUntil,
   });
 
   bool get isLinked => status == statusLinked;
   bool get isDeclined => status == statusDeclined;
+
+  String get effectiveGuardianUid =>
+      (guardianUid != null && guardianUid!.isNotEmpty)
+          ? guardianUid!
+          : (parentUid ?? '');
+
+  bool get isPinInCooldown =>
+      pinLockedUntil != null && pinLockedUntil!.isAfter(DateTime.now());
+
+  int get remainingPinCooldownMinutes {
+    if (pinLockedUntil == null) return 0;
+    final diff = pinLockedUntil!.difference(DateTime.now()).inSeconds;
+    if (diff <= 0) return 0;
+    return (diff / 60).ceil();
+  }
 
   bool isParentSide(String uid, String myPhoneNormalized) {
     if (parentUid != null && parentUid == uid) return true;
@@ -276,6 +301,13 @@ class FamilyLink {
       status: (map['status'] ?? statusUnregistered).toString().trim(),
       createdAt: parseTs(map['createdAt']),
       confirmedAt: parseTs(map['confirmedAt']),
+      isLockedByGuardian: map['isLockedByGuardian'] == true,
+      guardianUid: optStr(map['guardianUid']),
+      guardianPinSet: map['guardianPinSet'] == true,
+      failedPinAttempts: (map['failedPinAttempts'] is num)
+          ? (map['failedPinAttempts'] as num).toInt()
+          : 0,
+      pinLockedUntil: parseTs(map['pinLockedUntil']),
     );
   }
 
@@ -294,5 +326,12 @@ class FamilyLink {
             : FieldValue.serverTimestamp(),
         'confirmedAt':
             confirmedAt != null ? Timestamp.fromDate(confirmedAt!) : null,
+        'isLockedByGuardian': isLockedByGuardian,
+        'guardianUid': guardianUid,
+        'guardianPinSet': guardianPinSet,
+        'failedPinAttempts': failedPinAttempts,
+        'pinLockedUntil': pinLockedUntil != null
+            ? Timestamp.fromDate(pinLockedUntil!)
+            : null,
       };
 }

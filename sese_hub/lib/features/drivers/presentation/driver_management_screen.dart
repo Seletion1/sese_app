@@ -441,21 +441,90 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                                 ],
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: Colors.blue.shade50,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: Colors.blue.shade300),
-                              ),
-                              child: Text(
-                                verificationStatus,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.blue.shade800,
-                                ),
-                              ),
+                            Builder(
+                              builder: (_) {
+                                final rawStatus = verificationStatus.toLowerCase();
+                                final (String label, Color bg, Color border, Color fg) = switch (rawStatus) {
+                                  'unverified_grace' => (
+                                      'Unverified (Grace)',
+                                      Colors.amber.shade50,
+                                      Colors.amber.shade400,
+                                      Colors.amber.shade900,
+                                    ),
+                                  'under_review_grace' => (
+                                      'Under Review (24h Grace)',
+                                      Colors.deepOrange.shade50,
+                                      Colors.deepOrange.shade300,
+                                      Colors.deepOrange.shade900,
+                                    ),
+                                  'human_review_pending' || 'pending_human_review' => (
+                                      'Human Review Desk',
+                                      Colors.blue.shade50,
+                                      Colors.blue.shade300,
+                                      Colors.blue.shade900,
+                                    ),
+                                  'rejected_awaiting_approval' || 'rejected' => (
+                                      'Rejected — No Grace',
+                                      Colors.red.shade50,
+                                      Colors.red.shade300,
+                                      Colors.red.shade900,
+                                    ),
+                                  'verified' || 'approved' => (
+                                      'Verified',
+                                      Colors.green.shade50,
+                                      Colors.green.shade300,
+                                      Colors.green.shade900,
+                                    ),
+                                  _ => (
+                                      verificationStatus,
+                                      Colors.blue.shade50,
+                                      Colors.blue.shade300,
+                                      Colors.blue.shade800,
+                                    ),
+                                };
+                                final rawFlags = data[DriverVerification.fieldAiVerificationFlags] ??
+                                    data[DriverVerification.fieldAiDetectedIssues];
+                                final flagCount = rawFlags is List ? rawFlags.length : 0;
+                                return Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: bg,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(color: border),
+                                      ),
+                                      child: Text(
+                                        label,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: fg,
+                                        ),
+                                      ),
+                                    ),
+                                    if (flagCount > 0)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber.shade100,
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: Colors.amber.shade600),
+                                        ),
+                                        child: Text(
+                                          'AI Flags: $flagCount',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.amber.shade900,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -1299,6 +1368,19 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
 
                       addDoc('ID Front', liveDriverData['idFrontUrl'], Icons.badge_outlined);
                       addDoc('ID Back', liveDriverData['idBackUrl'], Icons.badge_outlined);
+                      addDoc(
+                        "Driver's License Front",
+                        liveDriverData['driversLicenseFrontUrl'] ??
+                            liveDriverData['driverLicenseFrontUrl'] ??
+                            liveDriverData['driverLicenseUrl'],
+                        Icons.credit_card_outlined,
+                      );
+                      addDoc(
+                        "Driver's License Back",
+                        liveDriverData['driversLicenseBackUrl'] ??
+                            liveDriverData['driverLicenseBackUrl'],
+                        Icons.credit_card_outlined,
+                      );
                       addDoc(
                         'Live Selfie',
                         liveDriverData['selfieUrl'] ?? liveDriverData['photoUrl'],

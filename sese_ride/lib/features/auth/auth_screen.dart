@@ -836,7 +836,11 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
       ),
     );
-    passwordCtrl.dispose();
+    Future.delayed(const Duration(milliseconds: 500), () {
+      try {
+        passwordCtrl.dispose();
+      } catch (_) {}
+    });
   }
 
   void _showForgotPasswordDialog() {

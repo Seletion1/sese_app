@@ -4,6 +4,10 @@ import { guardedOnCall } from "./accountGuard";
 import { isPlatformOwnerEmail } from "./hubBootstrap";
 import { _assignSequentialId } from "./sequentialIds";
 import { isDriverCompliancePaused } from "./documentCompliance";
+import {
+  isDriverAllowedOnlineBypass,
+  isDriverVerifiedRecord,
+} from "./driverOnboardingGrace";
 
 const db = () => admin.firestore();
 
@@ -76,14 +80,31 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
     throw new HttpsError("unavailable", "Unable to verify account status. Please try again.");
   }
 
-  // Hub profile verification gate: drivers CANNOT go online until BOTH
-  // `isProfileVerified == true` AND `isVehicleVerified == true`
-  // (sese_hub admin toggles both flags after manual document audit).
-  // Flags are absent on legacy documents — only an explicit `false`
-  // denies here; the fleet guard below remains the vehicle source of truth.
+  // Hub profile verification gate:
+  // Drivers in the fast roadside onboarding & grace lifecycle are NEVER blocked
+  // from going online server-side (enforcement happens at Accept Order instead).
+  let allowRoadsideOnlineBypass = false;
+  let profileFallbackVehicleId: string | null = null;
+  let profileFallbackCategory: string | null = null;
+  let profileFallbackPlate: string | null = null;
   try {
     const driverDoc = await db().collection("drivers").doc(uid).get();
     const profile = driverDoc.data() ?? {};
+    allowRoadsideOnlineBypass = isDriverAllowedOnlineBypass(
+      profile as Record<string, unknown>
+    );
+    profileFallbackVehicleId = profile.activeVehicleId
+      ? String(profile.activeVehicleId).trim()
+      : null;
+    profileFallbackCategory = String(
+      profile.activeVehicleCategory ?? profile.vehicleType ?? ""
+    )
+      .trim()
+      .toLowerCase() || null;
+    profileFallbackPlate = String(
+      profile.activeVehiclePlateNumber ?? profile.plateNumber ?? ""
+    ).trim() || null;
+
     if (profile.complianceBlocked === true) {
       const reason = String(
         profile.complianceBlockedReason ??
@@ -95,23 +116,24 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
         `Account access paused by SeseHub compliance: ${reason}`
       );
     }
-    if (profile.isProfileVerified !== true) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Account pending verification. Our team is reviewing your submission."
-      );
-    }
-    if (profile.isVehicleVerified !== true) {
-      throw new HttpsError(
-        "failed-precondition",
-        "No verified vehicle found. Register a vehicle and wait for admin approval before going online."
-      );
+    if (!allowRoadsideOnlineBypass) {
+      if (profile.isProfileVerified !== true && !isDriverVerifiedRecord(profile as Record<string, unknown>)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Account pending verification. Our team is reviewing your submission."
+        );
+      }
+      if (profile.isVehicleVerified !== true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No verified vehicle found. Register a vehicle and wait for admin approval before going online."
+        );
+      }
     }
     // Auto-assign sequential driver ID if verified and missing
-    const isDriverVerified =
-      profile.isProfileVerified === true ||
-      profile.verificationStatus === "approved" ||
-      profile.verificationStatus === "verified";
+    const isDriverVerified = isDriverVerifiedRecord(
+      profile as Record<string, unknown>
+    );
     if (isDriverVerified && (!profile.sequentialId || !String(profile.sequentialId).startsWith("SD"))) {
       try {
         await _assignSequentialId(uid, "driver");
@@ -120,14 +142,16 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
       }
     }
 
-    // Expired-document pause gate (automatically clears when renewed or Hub override active)
-    const compliance = await isDriverCompliancePaused(uid, profile as Record<string, unknown>);
-    if (compliance.paused) {
-      throw new HttpsError(
-        "failed-precondition",
-        compliance.reason ||
-          "New orders are paused because one or more required documents expired. Upload replacements to resume."
-      );
+    // Expired-document pause gate (only applies to verified drivers with tracked expiry dates)
+    if (isDriverVerified) {
+      const compliance = await isDriverCompliancePaused(uid, profile as Record<string, unknown>);
+      if (compliance.paused) {
+        throw new HttpsError(
+          "failed-precondition",
+          compliance.reason ||
+            "New orders are paused because one or more required documents expired. Upload replacements to resume."
+        );
+      }
     }
   } catch (e) {
     if (e instanceof HttpsError) throw e;
@@ -151,7 +175,13 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
     const isApprovedDoc = (doc: admin.firestore.QueryDocumentSnapshot) => {
       const vData = doc.data() ?? {};
       const canonical = String(vData.verificationStatus ?? vData.status ?? "").toUpperCase();
-      return canonical === "APPROVED" || canonical === "VERIFIED" || vData.isVerified === true;
+      return (
+        canonical === "APPROVED" ||
+        canonical === "VERIFIED" ||
+        vData.isVerified === true ||
+        (allowRoadsideOnlineBypass &&
+          String(vData.lifecycleStatus ?? "ACTIVE").toUpperCase() === "ACTIVE")
+      );
     };
 
     const targetVehicleId = data.vehicleId ? String(data.vehicleId).trim() : null;
@@ -188,10 +218,16 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
         if (approvedDocs.length === 1) {
           activeDoc = approvedDocs[0];
         } else if (approvedDocs.length === 0) {
-          throw new HttpsError(
-            "failed-precondition",
-            "No verified vehicle found. Register a vehicle and wait for admin approval before going online."
-          );
+          if (allowRoadsideOnlineBypass && profileFallbackCategory) {
+            activeVehicleId = profileFallbackVehicleId;
+            activeVehicleCategory = profileFallbackCategory;
+            activePlateNumber = profileFallbackPlate;
+          } else {
+            throw new HttpsError(
+              "failed-precondition",
+              "No verified vehicle found. Register a vehicle and wait for admin approval before going online."
+            );
+          }
         } else {
           throw new HttpsError(
             "failed-precondition",
@@ -216,7 +252,7 @@ export const goOnline = onCall<GoOnlineData>({ enforceAppCheck: false }, async (
         });
       }
       await batch.commit();
-    } else {
+    } else if (!allowRoadsideOnlineBypass || !activeVehicleCategory) {
       throw new HttpsError(
         "failed-precondition",
         "No verified vehicle found. Register a vehicle and wait for admin approval before going online."

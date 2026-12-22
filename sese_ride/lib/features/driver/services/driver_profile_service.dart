@@ -456,8 +456,18 @@ class DriverProfileService {
       await db.collection('drivers').doc(uid).update({
         'phoneNumber': e164,
         'phoneNumberE164': e164,
+        'phoneNormalized': e164,
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      // Best-effort mirror to users/{uid} so phone lookups stay in sync.
+      try {
+        await db.collection('users').doc(uid).set({
+          'phoneNumber': e164,
+          'phoneNumberE164': e164,
+          'phoneNormalized': e164,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } catch (_) {}
     } catch (e) {
       debugPrint('DriverProfileService.savePhoneNumber error: $e');
       throw const DriverProfileException(
@@ -541,14 +551,17 @@ class DriverProfileService {
 
       if (snap.exists) {
         final existingData = snap.data() ?? const <String, dynamic>{};
+        final existingStatus =
+            (existingData['verificationStatus'] ?? '').toString().toLowerCase();
         final isVerified = existingData['isProfileVerified'] == true ||
-            (existingData['verificationStatus'] ?? '').toString().toLowerCase() ==
-                'approved';
+            existingStatus == 'approved' ||
+            existingStatus == 'verified';
 
         if (isVerified) {
           // Verified drivers never overwrite their live approved profile directly.
-          // Stage edits into pendingProfileChanges & pendingProfileUpdates for SeseHub approval.
-          await docRef.set({
+          // Stage edits cleanly via update() so stale keys in prior pending maps
+          // cannot fail Firestore rules validation.
+          await docRef.update({
             'pendingProfileChanges': canonicalUpdates,
             'pendingProfileUpdates': canonicalUpdates,
             'hasPendingProfileUpdate': true,
@@ -559,15 +572,14 @@ class DriverProfileService {
             'profileUpdateSubmittedAt': FieldValue.serverTimestamp(),
             'profileUpdateRejectionReason': '',
             'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+          });
           return;
         }
 
+        // Unverified / grace drivers may update allowed profile fields directly
+        // without touching server-managed `verificationStatus`.
         await docRef.update({
           ...canonicalUpdates,
-          DriverVerification.fieldStatus: 'pending_review',
-          // Remove just this field from the fieldReviewStatus map so the hub
-          // sees it as fresh when re-reviewing.
           '${DriverVerification.fieldReviewStatus}.$fieldId':
               FieldValue.delete(),
           'updatedAt': FieldValue.serverTimestamp(),
@@ -575,7 +587,6 @@ class DriverProfileService {
       } else {
         await docRef.set({
           ...canonicalUpdates,
-          DriverVerification.fieldStatus: 'pending_review',
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       }

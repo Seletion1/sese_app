@@ -1577,11 +1577,123 @@ class _ProfilePage extends StatelessWidget {
 
 /// High-priority red Active SOS Monitor Banner for SeseHub Admins.
 /// Streams `sos_alerts` where `status == 'active'` and lets admins inspect
-/// live coordinates, trip/driver metadata, and mark alerts resolved.
+/// live coordinates, device battery/network telemetry, playable ambient audio
+/// clips (with Download Clip), trip/driver metadata, and mark alerts resolved.
 class _HubActiveSosBanner extends StatelessWidget {
   final String adminUid;
 
   const _HubActiveSosBanner({required this.adminUid});
+
+  void _openSosDetailPanel(BuildContext context, String alertId) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        return StreamBuilder<SosAlert?>(
+          stream: SosService.instance.streamSosAlertById(alertId),
+          builder: (context, snap) {
+            final alert = snap.data;
+            if (alert == null) {
+              return const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final loc = alert.currentLocation;
+            final coords = loc != null
+                ? '${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)}'
+                : 'Locating...';
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.78,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 22),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            alert.isActive
+                                ? Icons.warning_amber_rounded
+                                : Icons.check_circle,
+                            color: alert.isActive
+                                ? Theme.of(context).colorScheme.error
+                                : Colors.green,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${alert.isActive ? "ACTIVE SOS" : "RESOLVED"} — ${alert.triggeredByName}',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Role: ${alert.isMinor ? "MINOR • " : ""}${alert.triggeredByRole.toUpperCase()} • Phone: ${alert.triggeredByPhone}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Text(
+                        'Pin: $coords'
+                        '${alert.activeTripId != null ? " • Trip #${alert.activeTripId}" : ""}'
+                        '${alert.activeTripVehiclePlate != null ? " (${alert.activeTripVehiclePlate})" : ""}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (alert.deviceTelemetry != null) ...[
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SosTelemetryBadge(
+                            telemetry: alert.deviceTelemetry,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      SosAudioPlayerSection(
+                        alert: alert,
+                        showDownloadButton: true,
+                      ),
+                      if (alert.isActive) ...[
+                        const SizedBox(height: 14),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor:
+                                Theme.of(context).colorScheme.onError,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                          ),
+                          onPressed: () async {
+                            await SosService.instance.resolveSos(
+                              alertId: alert.alertId,
+                              resolvedByUid: adminUid,
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
+                          icon: const Icon(Icons.check_circle_outline),
+                          label: const Text('Mark SOS Resolved'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1602,6 +1714,8 @@ class _HubActiveSosBanner extends StatelessWidget {
                 final coords = loc != null
                     ? '${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)}'
                     : 'Locating...';
+                final clipCount = alert.audioClips.length;
+
                 return Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1610,55 +1724,96 @@ class _HubActiveSosBanner extends StatelessWidget {
                       bottom: BorderSide(color: Colors.white24),
                     ),
                   ),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Icon(Icons.warning_amber_rounded,
-                          color: Colors.amber, size: 22),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ACTIVE SOS: ${alert.triggeredByName} (${alert.isMinor ? "MINOR • " : ""}${alert.triggeredByRole.toUpperCase()})',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
+                      Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded,
+                              color: Colors.amber, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'ACTIVE SOS: ${alert.triggeredByName} (${alert.isMinor ? "MINOR • " : ""}${alert.triggeredByRole.toUpperCase()})',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  'Phone: ${alert.triggeredByPhone} • Pin: $coords'
+                                  '${alert.activeTripId != null ? " • Trip #${alert.activeTripId}" : ""}'
+                                  '${alert.activeTripVehiclePlate != null ? " (${alert.activeTripVehiclePlate})" : ""}',
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
                             ),
-                            Text(
-                              'Phone: ${alert.triggeredByPhone} • Pin: $coords'
-                              '${alert.activeTripId != null ? " • Trip #${alert.activeTripId}" : ""}'
-                              '${alert.activeTripVehiclePlate != null ? " (${alert.activeTripVehiclePlate})" : ""}',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 11.5,
-                              ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white70),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
                             ),
-                          ],
-                        ),
+                            onPressed: () =>
+                                _openSosDetailPanel(context, alert.alertId),
+                            icon: Icon(
+                              alert.isRecordingAudio
+                                  ? Icons.mic
+                                  : Icons.headphones,
+                              size: 15,
+                            ),
+                            label: Text(
+                              clipCount > 0
+                                  ? 'Audio ($clipCount)'
+                                  : (alert.isRecordingAudio
+                                      ? 'Recording...'
+                                      : 'Monitor'),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: Colors.red.shade900,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 6),
+                            ),
+                            onPressed: () async {
+                              await SosService.instance.resolveSos(
+                                alertId: alert.alertId,
+                                resolvedByUid: adminUid,
+                              );
+                            },
+                            child: const Text(
+                              'Mark Resolved',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: Colors.red.shade900,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
+                      if (alert.deviceTelemetry != null) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SosTelemetryBadge(
+                            telemetry: alert.deviceTelemetry,
+                            onDarkBanner: true,
+                          ),
                         ),
-                        onPressed: () async {
-                          await SosService.instance.resolveSos(
-                            alertId: alert.alertId,
-                            resolvedByUid: adminUid,
-                          );
-                        },
-                        child: const Text(
-                          'Mark Resolved',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                      ),
+                      ],
                     ],
                   ),
                 );
@@ -1768,7 +1923,7 @@ class _AdminReferralCreditsWidget extends StatelessWidget {
       stream: FirebaseFirestore.instance.collection('wallets').doc(uid).snapshots(),
       builder: (context, snap) {
         final data = snap.data?.data();
-        final seseCredits = (data?['seseCredits'] as num?)?.toDouble() ?? 0.0;
+        final referralBalance = (data?['referralBalance'] as num?)?.toDouble() ?? 0.0;
 
         return Container(
           margin: const EdgeInsets.only(top: 16),
@@ -1794,11 +1949,11 @@ class _AdminReferralCreditsWidget extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Accumulated Sese Credits',
+                      'Accumulated Referral Balance',
                       style: TextStyle(fontSize: 11, color: Colors.black54, fontWeight: FontWeight.w500),
                     ),
                     Text(
-                      '₦${seseCredits.toStringAsFixed(2)}',
+                      '₦${referralBalance.toStringAsFixed(2)}',
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
                     ),
                   ],

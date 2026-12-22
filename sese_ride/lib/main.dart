@@ -31,9 +31,12 @@ import 'features/address_request/pin_request_service.dart';
 import 'features/auth/login_page.dart';
 import 'features/driver/presentation/driver_onboarding_screen.dart';
 import 'features/driver/services/driver_wake_service.dart';
+import 'features/family/family_profile_screen.dart';
 import 'features/home/customer_home_shell.dart';
 import 'features/home/driver_home_shell.dart';
 import 'features/permissions/permission_onboarding_gate.dart';
+import 'features/sos/emergency_safety_contacts_screen.dart';
+import 'features/sos/sos_shield_button.dart';
 import 'features/trips/presentation/customer_bid_overlay.dart';
 import 'features/settings/role_controller.dart';
 import 'features/customer/services/location_service.dart';
@@ -432,6 +435,52 @@ Future<void> _handlePushTap(Map<String, String> data) async {
         }
       } catch (e) {
         debugPrint('sese_ride: incoming_pin_request push tap failed: $e');
+      }
+    }
+    return;
+  }
+
+  if (type == 'emergency_contact_request') {
+    final requestId = (data['requestId'] ?? '').trim();
+    final navCtx = IncomingCallOverlay.navigatorKey.currentContext;
+    if (requestId.isNotEmpty && navCtx != null && navCtx.mounted) {
+      unawaited(
+        showEmergencyContactRequestModal(
+          navCtx,
+          requestId: requestId,
+          fallbackRequesterFirstName: data['requesterFirstName'],
+          fallbackRelationship: data['relationship'],
+        ),
+      );
+    }
+    return;
+  }
+
+  if (type == 'emergency_contact_response' || type == 'family_link') {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final navState = IncomingCallOverlay.navigatorKey.currentState;
+    if (currentUid.isNotEmpty && navState != null) {
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(currentUid)
+            .get();
+        final d = snap.data();
+        if (d != null && navState.mounted) {
+          final user = AppUser.fromMap(<String, dynamic>{
+            ...d,
+            'uid': currentUid,
+          });
+          navState.push(
+            MaterialPageRoute(
+              builder: (_) => type == 'family_link'
+                  ? FamilyProfileScreen(user: user)
+                  : EmergencySafetyContactsScreen(user: user),
+            ),
+          );
+        }
+      } catch (e) {
+        debugPrint('sese_ride: $type push tap navigation failed: $e');
       }
     }
     return;
@@ -1034,9 +1083,18 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                       CustomerBidOverlay.activeCustomerUidNotifier.value ?? '';
                   final isDriverMode =
                       RoleController.instance.currentRole == UserRole.driver;
-                  return CustomerBidOverlay(
-                    userId: isDriverMode ? '' : uid,
-                    child: child ?? const SizedBox.shrink(),
+                  return Stack(
+                    children: [
+                      CustomerBidOverlay(
+                        userId: isDriverMode ? '' : uid,
+                        child: child ?? const SizedBox.shrink(),
+                      ),
+                      Positioned.fill(
+                        child: GlobalSosShieldOverlay(
+                          navigatorKey: IncomingCallOverlay.navigatorKey,
+                        ),
+                      ),
+                    ],
                   );
                 },
               ),

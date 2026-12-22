@@ -17,6 +17,7 @@ import '../../notifications/notification_inbox_screen.dart';
 import '../../permissions/location_permission_map_overlay.dart';
 import '../../permissions/permission_onboarding_screen.dart';
 import '../../permissions/permission_onboarding_service.dart';
+import '../../sos/ride_check_trip_watcher.dart';
 import '../../trips/models/trip_models.dart';
 import '../../trips/presentation/trip_rating_dialog.dart';
 import '../../trips/services/trip_rating_service.dart';
@@ -28,7 +29,6 @@ import '../services/navigation_launcher_service.dart';
 import '../services/driver_presence_service.dart';
 import '../services/driver_wake_service.dart';
 import 'driver_fleet_screen.dart';
-import 'driver_profile_screen.dart';
 import 'online_verification_shield_modal.dart';
 import 'widgets/driver_active_trip_card.dart';
 import 'widgets/document_compliance_countdown.dart';
@@ -41,6 +41,7 @@ import '../../payments/sese_service.dart';
 import 'earnings_screen.dart';
 import '../services/earnings_service.dart';
 import 'widgets/verification_banner.dart';
+import 'widgets/roadside_grace_helpers.dart';
 
 class _ProfileVerificationCheck {
   final bool isVerified;
@@ -72,6 +73,11 @@ class DriverDashboardScreen extends StatefulWidget {
   /// Test seam: seed map position without touching platform location APIs.
   final LatLng? initialPosition;
 
+  /// True when the driver is actively viewing the Home tab in [DriverHomeShell].
+  /// Used to gate automatic Order Pool presentation so it never pops up over
+  /// Menu, Trips, or Help.
+  final bool isHomeTabActive;
+
   const DriverDashboardScreen({
     super.key,
     required this.fleetService,
@@ -82,6 +88,7 @@ class DriverDashboardScreen extends StatefulWidget {
     this.user,
     this.onSignOut,
     this.initialPosition,
+    this.isHomeTabActive = true,
   });
 
   @override
@@ -101,6 +108,21 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   /// True when this device's online session was superseded or taken offline
   /// by another device. Drives the non-intrusive notification banner.
   bool _sessionOverriddenOnOtherDevice = false;
+  String? _lastOverriddenBySessionId;
+
+  String get _ackTakeoverPrefsKey =>
+      'driver_ack_takeover_session_${widget.driverId}';
+
+  Future<void> _acknowledgeTakeoverSession(String? sessionId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (sessionId == null || sessionId.isEmpty) {
+        await prefs.remove(_ackTakeoverPrefsKey);
+      } else {
+        await prefs.setString(_ackTakeoverPrefsKey, sessionId);
+      }
+    } catch (_) {}
+  }
 
   /// Real-time subscription to driver availability document (`driver_status/{uid}`).
   StreamSubscription<DriverStatusSnapshot>? _statusSubscription;
@@ -356,25 +378,91 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     } catch (_) {}
   }
 
+  /// Tracks Order Pool visibility and dismissed order IDs so the sheet
+  /// auto-opens whenever ANY new unseen order ID arrives (even if total count
+  /// stays the same after a removal, e.g. 3 -> 2 -> 3), while staying closed
+  /// when orders are merely removed (3 -> 2).
+  bool _isPoolSheetOpen = false;
+  Set<String> _latestPoolOrderIds = <String>{};
+  Set<String> _dismissedPoolOrderIds = <String>{};
+
+  void _handlePoolOrdersUpdated(
+    Set<String> currentIds, {
+    required bool hasActiveTrip,
+  }) {
+    _latestPoolOrderIds = currentIds;
+    // Prune order IDs that have left the pool so memory stays tiny and
+    // re-appearing / replacement orders are detected cleanly.
+    _dismissedPoolOrderIds.retainAll(currentIds);
+
+    if (!_isOnline) {
+      _dismissedPoolOrderIds.clear();
+      return;
+    }
+    if (hasActiveTrip ||
+        _isOnBreak ||
+        !widget.isHomeTabActive ||
+        _isPoolSheetOpen) {
+      return;
+    }
+
+    final hasNewUnseen =
+        currentIds.any((id) => !_dismissedPoolOrderIds.contains(id));
+    if (!hasNewUnseen) return;
+
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_isOnline ||
+          _isOnBreak ||
+          !widget.isHomeTabActive ||
+          _isPoolSheetOpen) {
+        return;
+      }
+      final currentRoute = ModalRoute.of(context);
+      if (currentRoute != null && !currentRoute.isCurrent) return;
+      final stillUnseen = _latestPoolOrderIds
+          .any((id) => !_dismissedPoolOrderIds.contains(id));
+      if (!stillUnseen) return;
+      // ignore: discarded_futures
+      AppSoundService.instance.playIncomingMessageSound();
+      // ignore: discarded_futures
+      _openPoolSheet();
+    });
+  }
+
   /// Opens the Tier-3 pool as a bottom sheet. Accepting inside calls the
   /// zero-trust `acceptTrip` callable (atomic first-wins + verified +
   /// approved-vehicle); there is deliberately no separate `claimPoolOrder`
   /// endpoint — a second entry point to the same transaction would be a
   /// duplicate, not a feature.
   Future<void> _openPoolSheet() async {
-    final accepted = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => OrderPoolSheet(
-        streakService: _streaks,
-        driverPosition: _driverPosition,
-        currencySymbol: _currencySymbol,
-        driverId: widget.driverId,
-        activeVehicleCategory: _activeVehicle?.category.name,
-      ),
-    );
+    if (_isPoolSheetOpen || !mounted) return;
+    _isPoolSheetOpen = true;
+    String? accepted;
+    try {
+      accepted = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => OrderPoolSheet(
+          streakService: _streaks,
+          driverPosition: _driverPosition,
+          currencySymbol: _currencySymbol,
+          driverId: widget.driverId,
+          activeVehicleCategory: _activeVehicle?.category.name,
+        ),
+      );
+    } finally {
+      _isPoolSheetOpen = false;
+      // Snapshot every order ID currently in the pool at dismissal time so
+      // removing orders keeps the sheet closed, while any brand-new order ID
+      // triggers auto-open again.
+      _dismissedPoolOrderIds = Set<String>.from(_latestPoolOrderIds);
+    }
     if (accepted != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Order accepted — head to pickup.')),
@@ -541,7 +629,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
         if (_isAutoScheduledSession(snapshot.activeSessionId)) {
           _applyAutoScheduledOnline(snapshot.activeSessionId!);
         } else {
-          _handleRemoteSessionTermination(overriddenOnOtherDevice: true);
+          _handleRemoteSessionTermination(
+            overriddenOnOtherDevice: true,
+            overridingSessionId: snapshot.activeSessionId,
+          );
         }
       }
     });
@@ -550,11 +641,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       final event = PushNotificationService.driverSessionTerminatedEvents.value;
       if (event == null || !mounted) return;
       final termSession = event['terminatedSessionId']?.toString();
+      final overridingSession = event['activeSessionId']?.toString();
+      // Consume the event so it cannot re-fire on subsequent rebuilds.
+      PushNotificationService.driverSessionTerminatedEvents.value = null;
       if (_isOnline &&
           (termSession == null ||
               termSession == _currentSessionId ||
               _currentSessionId == null)) {
-        _handleRemoteSessionTermination(overriddenOnOtherDevice: true);
+        _handleRemoteSessionTermination(
+          overriddenOnOtherDevice: true,
+          overridingSessionId: overridingSession,
+        );
       }
     };
     PushNotificationService.driverSessionTerminatedEvents
@@ -583,6 +680,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 fb.FirebaseAuth.instance.currentUser?.uid ??
                 widget.driverId);
     unawaited(_persistOnlineSession(sessionId));
+    _lastOverriddenBySessionId = null;
+    PushNotificationService.driverSessionTerminatedEvents.value = null;
+    unawaited(_acknowledgeTakeoverSession(null));
     DriverSessionCache.instance.saveSessionState(
       isOnline: true,
       driverUid: effectiveDriverId,
@@ -623,16 +723,35 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     }
 
     final activeSessionId = snapshot.activeSessionId;
+    final hasLocalSavedSession =
+        savedSessionId != null && savedSessionId.isNotEmpty;
     final matchesSaved =
-        activeSessionId != null && savedSessionId == activeSessionId;
+        hasLocalSavedSession &&
+        activeSessionId != null &&
+        savedSessionId == activeSessionId;
     final isAutoScheduled = _isAutoScheduledSession(activeSessionId);
 
     if (activeSessionId == null || (!matchesSaved && !isAutoScheduled)) {
-      if (savedSessionId != null) {
+      if (hasLocalSavedSession) {
         await prefs.remove('driver_online_session');
       }
-      if (mounted) {
-        setState(() => _sessionOverriddenOnOtherDevice = true);
+      // Show the takeover banner ONLY if THIS device genuinely had an active
+      // online session displaced by a different device's activeSessionId,
+      // and ONLY once per takeover event.
+      final alreadyAcked =
+          activeSessionId != null &&
+          prefs.getString(_ackTakeoverPrefsKey) == activeSessionId;
+      if (hasLocalSavedSession &&
+          activeSessionId != null &&
+          activeSessionId.isNotEmpty &&
+          !alreadyAcked) {
+        await prefs.setString(_ackTakeoverPrefsKey, activeSessionId);
+        if (mounted) {
+          setState(() {
+            _lastOverriddenBySessionId = activeSessionId;
+            _sessionOverriddenOnOtherDevice = true;
+          });
+        }
       }
       return;
     }
@@ -661,14 +780,24 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     }
   }
 
-  void _handleRemoteSessionTermination({bool overriddenOnOtherDevice = true}) {
+  void _handleRemoteSessionTermination({
+    bool overriddenOnOtherDevice = true,
+    String? overridingSessionId,
+  }) {
     if (!_isOnline && !_sessionOverriddenOnOtherDevice) return;
     setState(() {
       _isOnline = false;
       _currentSessionId = null;
       _streaks.activeSessionId = null;
+      _lastOverriddenBySessionId =
+          overriddenOnOtherDevice ? overridingSessionId : null;
       _sessionOverriddenOnOtherDevice = overriddenOnOtherDevice;
     });
+    if (overriddenOnOtherDevice &&
+        overridingSessionId != null &&
+        overridingSessionId.isNotEmpty) {
+      unawaited(_acknowledgeTakeoverSession(overridingSessionId));
+    }
 
     // Clear the driver session cache so the next cold-start knows the driver
     // is offline and shows the splash + normal boot sequence.
@@ -884,7 +1013,24 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   }
 
   void _recenterMap() {
-    _mapController.recenterTo(_driverPosition, 16.5);
+    if (_currentActiveTrip != null) {
+      final tbt = TurnByTurnNavigationEngine.instance;
+      final snapped = tbt.snappedDriverCoord;
+      final followTarget =
+          snapped != null ? LatLng(snapped.lat, snapped.lng) : _driverPosition;
+      final navBearing =
+          (tbt.isNavigating && tbt.routeCoordinates.length >= 2)
+              ? tbt.activeRouteBearing
+              : _driverBearing;
+      _mapController.followToBottomCenter(
+        followTarget,
+        zoom: 17.6,
+        bearing: navBearing,
+        tilt: 45.0,
+      );
+    } else {
+      _mapController.recenterTo(_driverPosition, 16.5);
+    }
     _mapInteractionController.restoreUI();
     if (mounted) {
       setState(() {
@@ -1012,9 +1158,28 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           // Persist GPS fix for zero-latency cold-start map centering.
           DriverSessionCache.instance.saveGpsFix(pos.latitude, pos.longitude);
 
-          // Live map camera follow during active trip or when set to follow
+          // Live map camera follow during active trip (forward-framed heading-up)
+          // or centered when idle online. Never fights manual pan (_isFollowingUser == false).
           if (_isFollowingUser) {
-            _mapController.followTo(newPos);
+            if (_currentActiveTrip != null) {
+              final tbt = TurnByTurnNavigationEngine.instance;
+              final snapped = tbt.snappedDriverCoord;
+              final followTarget = snapped != null
+                  ? LatLng(snapped.lat, snapped.lng)
+                  : newPos;
+              final navBearing =
+                  (tbt.isNavigating && tbt.routeCoordinates.length >= 2)
+                      ? tbt.activeRouteBearing
+                      : nextBearing;
+              _mapController.followToBottomCenter(
+                followTarget,
+                zoom: 17.6,
+                bearing: navBearing,
+                tilt: 45.0,
+              );
+            } else {
+              _mapController.followTo(newPos);
+            }
           } else {
             _checkAutoResumeTracking(pos, newPos);
           }
@@ -1636,162 +1801,76 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     final locationOk = await _ensureLocationPermissionsAndServices();
     if (!locationOk || !mounted) return;
 
-    // Hub verification gate: drivers CANNOT go Online until BOTH
-    // `isProfileVerified == true` AND an approved vehicle exist
-    // (sese_hub admin toggles both flags after document audit).
-    // Vehicle upload itself stays non-blocking while pending.
-    // A null read (offline / unavailable) falls through to the vehicle
-    // guard below; the Cloud Functions `goOnline` handshake remains the
-    // authoritative enforcement point.
+    // 2. Going Online is ALWAYS allowed for roadside/unverified/grace/pending/rejected
+    //    drivers — enforcement happens strictly at Accept Order server-side.
     final profileCheck = await _checkProfileVerified();
     if (!mounted) return;
-    if (profileCheck != null && !profileCheck.isVerified) {
-      if (profileCheck.isRejected) {
+    final isVerifiedProfile = profileCheck?.isVerified ?? false;
+    if (profileCheck != null && !isVerifiedProfile) {
+      showUnverifiedOnlineNotice(context);
+    }
+
+    // Document expiry guard — only blocks verified drivers with hard-expired docs.
+    if (isVerifiedProfile) {
+      final expiredDoc = await _checkDocExpiry();
+      if (!mounted) return;
+      if (expiredDoc != null) {
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Row(
               children: [
-                Icon(Icons.error_outline, color: Colors.red),
+                Icon(Icons.pause_circle_filled, color: Colors.red),
                 SizedBox(width: 8),
-                Text('Profile Rejected'),
+                Expanded(child: Text('Orders Paused — Document Expired')),
               ],
             ),
             content: Text(
-              profileCheck.rejectionReason.isNotEmpty
-                  ? 'Your profile verification was rejected: "${profileCheck.rejectionReason}".\n\nPlease update the rejected items in your Driver Profile and resubmit.'
-                  : 'Your profile verification was rejected. Please review highlighted items in Driver Profile, make corrections, and resubmit.',
+              'Your $expiredDoc has expired, so receiving new orders is paused. '
+              'Upload a replacement document with a new expiry date to resume going online.',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
+                child: const Text('Dismiss'),
               ),
-              FilledButton(
-                onPressed: () {
+              FilledButton.icon(
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Upload Replacement'),
+                onPressed: () async {
                   Navigator.pop(ctx);
-                  _openDriverProfile();
+                  final docSnap = await FirebaseFirestore.instance
+                      .collection('drivers')
+                      .doc(widget.driverId)
+                      .get();
+                  final fleetSnap = await FirebaseFirestore.instance
+                      .collection('drivers')
+                      .doc(widget.driverId)
+                      .collection('vehicles')
+                      .limit(20)
+                      .get();
+                  if (!mounted) return;
+                  final summary = DocumentComplianceSummary.evaluate(
+                    driverData: docSnap.data() ?? const <String, dynamic>{},
+                    vehicles: fleetSnap.docs
+                        .map((d) => VehicleModel.fromMap(d.data(), id: d.id))
+                        .toList(),
+                  );
+                  await showDocumentComplianceSheet(
+                    context,
+                    driverId: widget.driverId,
+                    summary: summary,
+                  );
                 },
-                child: const Text('Driver Profile'),
               ),
             ],
           ),
         );
         return;
       }
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.hourglass_top_outlined, color: Colors.orange),
-              SizedBox(width: 8),
-              Text('Verification Pending'),
-            ],
-          ),
-          content: const Text(
-            'Verifying your documents / Under Review by SeSe Hub.\n\n'
-            'Clear matching submissions auto-approve within seconds. If anything '
-            'needs human review, SeSe Hub will inspect it shortly. You can also '
-            'register vehicles in Fleet & Vehicles while you wait.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _openFleetManagement();
-              },
-              child: const Text('Fleet & Vehicles'),
-            ),
-          ],
-        ),
-      );
-      return;
     }
 
-    // Document expiry guard — check after profile passes because a fresh
-    // driver without any dates entered (nulls) is allowed through; only
-    // hard-expired documents block the flow.
-    final expiredDoc = await _checkDocExpiry();
-    if (!mounted) return;
-    if (expiredDoc != null) {
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.pause_circle_filled, color: Colors.red),
-              SizedBox(width: 8),
-              Expanded(child: Text('Orders Paused — Document Expired')),
-            ],
-          ),
-          content: Text(
-            'Your $expiredDoc has expired, so receiving new orders is paused. '
-            'Upload a replacement document with a new expiry date to resume going online.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Dismiss'),
-            ),
-            FilledButton.icon(
-              icon: const Icon(Icons.upload_file),
-              label: const Text('Upload Replacement'),
-              onPressed: () async {
-                Navigator.pop(ctx);
-                final docSnap = await FirebaseFirestore.instance
-                    .collection('drivers')
-                    .doc(widget.driverId)
-                    .get();
-                final fleetSnap = await FirebaseFirestore.instance
-                    .collection('drivers')
-                    .doc(widget.driverId)
-                    .collection('vehicles')
-                    .limit(20)
-                    .get();
-                if (!mounted) return;
-                final summary = DocumentComplianceSummary.evaluate(
-                  driverData: docSnap.data() ?? const <String, dynamic>{},
-                  vehicles: fleetSnap.docs
-                      .map((d) => VehicleModel.fromMap(d.data(), id: d.id))
-                      .toList(),
-                );
-                await showDocumentComplianceSheet(
-                  context,
-                  driverId: widget.driverId,
-                  summary: summary,
-                );
-              },
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
-    _goOnlineWithVerifiedProfile();
-  }
-
-  void _openDriverProfile() {
-    final user = widget.user ??
-        AppUser(
-          uid: widget.driverId,
-          fullName: 'Driver',
-          email: '',
-          phoneNumber: '',
-          createdAt: DateTime.now(),
-          role: UserRole.driver,
-        );
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => DriverProfileScreen(user: user),
-      ),
-    );
+    _goOnlineWithVerifiedProfile(allowUnverifiedVehicles: !isVerifiedProfile);
   }
 
   /// Reads the hub profile flag. Returns null when the read itself is
@@ -1805,15 +1884,19 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           .get();
       if (!doc.exists) return null;
       final data = doc.data();
-      final isVerified =
-          data?[DriverVerification.fieldProfileVerified] == true;
       final status = (data?[DriverVerification.fieldStatus] ?? '')
           .toString()
           .toLowerCase();
-      final isRejected = status == DriverVerification.rejected;
-      final reason =
-          (data?[DriverVerification.fieldProfileRejectionReason] ?? '')
-              .toString();
+      final isVerified =
+          data?[DriverVerification.fieldProfileVerified] == true ||
+              status == DriverVerification.verified ||
+              status == DriverVerification.approved;
+      final isRejected = status == DriverVerification.rejected ||
+          status == DriverVerification.rejectedAwaitingApproval;
+      final reason = (data?[DriverVerification.fieldRejectionReason] ??
+              data?[DriverVerification.fieldProfileRejectionReason] ??
+              '')
+          .toString();
       return _ProfileVerificationCheck(
         isVerified: isVerified,
         isRejected: isRejected,
@@ -1861,7 +1944,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     }
   }
 
-  void _goOnlineWithVerifiedProfile() async {
+  void _goOnlineWithVerifiedProfile({bool allowUnverifiedVehicles = false}) async {
 
     // Refresh the fleet right before the guard: the cached list is from
     // screen load, but hub approval may have landed after that — a stale
@@ -1871,8 +1954,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
     await _loadFleet(silent: true);
     if (!mounted) return;
     setState(() => _syncing = false);
-    // Driver wants to go online -> Strict Verification Guard
-    final verifiedVehicles = _fleet.where((v) => v.isApproved).toList();
+    // For roadside/unverified/grace drivers, any registered vehicle can go online;
+    // verified drivers select from their approved vehicles.
+    final verifiedVehicles = allowUnverifiedVehicles
+        ? _fleet.where((v) => !v.isDeletionRequested).toList()
+        : _fleet.where((v) => v.isApproved).toList();
 
     if (verifiedVehicles.isEmpty) {
       final anyRejected = _fleet.any((v) => v.isRejected);
@@ -2518,7 +2604,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 user: widget.user,
               ),
             ),
-            // New pool arrivals chime once while browsing the map.
+            // Live Order Pool watcher: auto-opens Order Pool sheet on any new
+            // unseen order ID while online on Home with no active trip.
             Positioned(
               top: 0,
               left: 0,
@@ -2528,7 +2615,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 streakService: _streaks,
                 driverPosition: _driverPosition,
                 driverId: widget.driverId,
-                enabled: _isOnline && active == null,
+                activeVehicleCategory: _activeVehicle?.category.name,
+                enabled: _isOnline && active == null && widget.isHomeTabActive,
+                onVisibleOrderIdsChanged: (ids) => _handlePoolOrdersUpdated(
+                  ids,
+                  hasActiveTrip: active != null,
+                ),
               ),
             ),
             // Top Header Overlay (Wallet, Status Bar, Bell, Banners)
@@ -2583,44 +2675,35 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                               child: _buildOnlineHeader(),
                             ),
                             const SizedBox(height: 6),
-                            // Live document compliance HUD: circular 3-day countdown + bell + banners
+                            // Live document compliance HUD: circular 3-day countdown + banners
                             DocumentComplianceLiveBuilder(
                               driverId: widget.driverId,
                               builder: (ctx, summary) => Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        if (summary.shouldShowCountdownBadge) ...[
+                                  if (summary.shouldShowCountdownBadge)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 16),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.end,
+                                        children: [
                                           DocumentComplianceCountdownBadge(
                                             driverId: widget.driverId,
                                             summary: summary,
                                           ),
-                                          const SizedBox(width: 8),
                                         ],
-                                        Material(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .surface
-                                              .withValues(alpha: 0.9),
-                                          shape: const CircleBorder(),
-                                          elevation: 2,
-                                          child: NotificationBellButton(
-                                              uid: widget.driverId),
-                                        ),
-                                      ],
+                                      ),
                                     ),
-                                  ),
                                   const SizedBox(height: 6),
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 12),
                                     child: VerificationBanner(
-                                        driverId: widget.driverId),
+                                      driverId: widget.driverId,
+                                      user: widget.user,
+                                    ),
                                   ),
                                   DocumentCompliancePauseBanner(
                                     driverId: widget.driverId,
@@ -2638,11 +2721,32 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
               ),
             ),
 
-            // Left Speed Limit / Current Speed indicator badge (active in_progress)
+            // Proactive RideCheck monitor during active in-progress trips
+            if (active != null && active.status == TripStatus.inProgress)
+              RideCheckTripWatcher(
+                tripId: active.tripId,
+                isInProgress: true,
+                userUid: widget.user?.uid ?? widget.driverId,
+                userName: widget.user?.fullName ?? active.driver?.fullName ?? 'SeSe Driver',
+                userPhone: widget.user?.phoneNumber ?? '',
+                role: 'driver',
+                pickup: RideCheckPoint(active.pickupLat, active.pickupLng),
+                dropoff: RideCheckPoint(active.dropoffLat, active.dropoffLng),
+                routePolyline: _activeRoutePoints
+                    .map((p) => RideCheckPoint(p.latitude, p.longitude))
+                    .toList(),
+                activeTripDriverUid: widget.user?.uid ?? widget.driverId,
+                activeTripDriverName:
+                    widget.user?.fullName ?? active.driver?.fullName,
+                activeTripVehiclePlate: active.driver?.plateNumber,
+              ),
+
+            // Left Speed Limit / Current Speed indicator badge (active in_progress).
+            // Positioned above the live bottom sheet + Google watermark clearance.
             if (active != null && active.status == TripStatus.inProgress)
               Positioned(
                 left: 14,
-                bottom: MediaQuery.sizeOf(context).height * _sheetCollapsedSize + 16,
+                bottom: MediaQuery.sizeOf(context).height * _activeSheetExtent + 58,
                 child: Container(
                   key: const Key('hud_speed_limit_badge'),
                   padding:
@@ -2924,17 +3028,20 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
           ),
         );
 
-        // Road-snapped turn-by-turn route polyline path (never draw a straight line)
+        // Road-snapped turn-by-turn route polyline path (never draw a straight line).
+        // Prefer live TurnByTurnNavigationEngine coordinates first so off-route
+        // auto-reroutes immediately replace the polyline on the map.
         if (_driverPosition.latitude != 0.0 &&
             _driverPosition.longitude != 0.0) {
-          final tbtCoords = TurnByTurnNavigationEngine.instance.routeCoordinates;
+          final tbt = TurnByTurnNavigationEngine.instance;
+          final tbtCoords = tbt.routeCoordinates;
           final List<LatLng> routePoints;
-          if (_activeRoutePoints.length >= 2 && !_activeRouteIsFallback) {
-            routePoints = _activeRoutePoints;
-          } else if (tbtCoords.length >= 2) {
+          if (tbt.isNavigating && tbtCoords.length >= 2) {
             routePoints = tbtCoords
                 .map((c) => LatLng(c.lat, c.lng))
                 .toList(growable: false);
+          } else if (_activeRoutePoints.length >= 2 && !_activeRouteIsFallback) {
+            routePoints = _activeRoutePoints;
           } else {
             routePoints = const [];
           }
@@ -2978,6 +3085,19 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       );
     }
 
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final visibleMapHeight = hasActiveTrip
+        ? (screenHeight * (1.0 - _activeSheetExtent)).clamp(220.0, screenHeight)
+        : screenHeight;
+    // Dynamic top padding = top banner clearance + lower-third forward-framing
+    // offset so the vehicle marker sits in the lower-third right above the
+    // bottom sheet, maximizing visible road ahead.
+    final navTopPadding = hasActiveTrip
+        ? (topInset + 124.0 + (visibleMapHeight * 0.30))
+            .clamp(topInset + 124.0, visibleMapHeight * 0.62)
+        : 0.0;
+
     final mapWidget = SeSeMapView(
       mapContext: hasActiveTrip
           ? MapContext.realtimeTracking
@@ -2994,14 +3114,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
       userLocation: _driverPosition,
       userBearing: resolvedNavBearing,
       isNavigationMode: hasActiveTrip,
-      mapTopPadding: hasActiveTrip
-          ? (MediaQuery.paddingOf(context).top + 115.0)
-          : 0.0,
+      mapTopPadding: navTopPadding,
       markers: markers,
       polylines: polylines,
-      // The map widget itself is now positioned strictly above the bottom
-      // sheet, so only a small visual breathing margin is needed at the bottom.
-      mapBottomPadding: hasActiveTrip ? 16.0 : 0.0,
+      // Bottom breathing margin above the active bottom sheet so Google's
+      // watermark stays clearly visible and unclipped.
+      mapBottomPadding: hasActiveTrip ? 24.0 : 0.0,
     );
 
     if (!_hasLocationPermission &&
@@ -3109,66 +3227,92 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
 
   Widget _buildOnlineHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _isOnline
-              ? SlideToOffline(
-                  key: const Key('slide_to_offline'),
-                  enabled: !_syncing,
-                  onSlideComplete: _showGoOfflineConfirmation,
-                  onTapBreak: _showBreakOptions,
-                  breakTimerText: _breakThumbText(),
-                )
-              : GestureDetector(
-                  key: const Key('power_toggle'),
-                  onTap: _syncing ? null : _goOnlineNow,
-                  child: Container(
-                    height: 52,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary,
-                      borderRadius: BorderRadius.circular(28),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black26,
-                          blurRadius: 8,
-                          offset: Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: _syncing
-                        ? SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Theme.of(context).colorScheme.onPrimary),
-                          )
-                        : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.power_settings_new,
-                                  color: Theme.of(context).colorScheme.onPrimary,
-                                  size: 22),
-                              const SizedBox(width: 8),
-                              Text(
-                                'GO ONLINE',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(
-                                      color: Theme.of(context).colorScheme.onPrimary,
-                                      fontWeight: FontWeight.bold,
-                                      letterSpacing: 0.5,
-                                    ),
-                                overflow: TextOverflow.ellipsis,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: _isOnline
+                    ? SlideToOffline(
+                        key: const Key('slide_to_offline'),
+                        enabled: !_syncing,
+                        onSlideComplete: _showGoOfflineConfirmation,
+                        onTapBreak: _showBreakOptions,
+                        breakTimerText: _breakThumbText(),
+                      )
+                    : GestureDetector(
+                        key: const Key('power_toggle'),
+                        onTap: _syncing ? null : _goOnlineNow,
+                        child: Container(
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primary,
+                            borderRadius: BorderRadius.circular(28),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black26,
+                                blurRadius: 8,
+                                offset: Offset(0, 3),
                               ),
                             ],
                           ),
-                  ),
-                ),
+                          alignment: Alignment.center,
+                          child: _syncing
+                              ? SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color:
+                                        Theme.of(context).colorScheme.onPrimary,
+                                  ),
+                                )
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.power_settings_new,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
+                                      size: 22,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'GO ONLINE',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onPrimary,
+                                            fontWeight: FontWeight.bold,
+                                            letterSpacing: 0.5,
+                                          ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+              ),
+              const SizedBox(width: 10),
+              Material(
+                color: Theme.of(context)
+                    .colorScheme
+                    .surface
+                    .withValues(alpha: 0.94),
+                shape: const CircleBorder(),
+                elevation: 3,
+                shadowColor: Colors.black26,
+                child: NotificationBellButton(uid: widget.driverId),
+              ),
+            ],
+          ),
           _buildBalancePill(),
         ],
       ),
@@ -3220,7 +3364,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
             constraints: const BoxConstraints(),
             splashRadius: 16,
             onPressed: () {
-              setState(() => _sessionOverriddenOnOtherDevice = false);
+              final ackId = _lastOverriddenBySessionId;
+              setState(() {
+                _sessionOverriddenOnOtherDevice = false;
+                _lastOverriddenBySessionId = null;
+              });
+              if (ackId != null && ackId.isNotEmpty) {
+                unawaited(_acknowledgeTakeoverSession(ackId));
+              }
             },
           ),
         ],
@@ -3397,13 +3548,17 @@ class _PoolArrivalChime extends StatefulWidget {
   final DriverStreakService streakService;
   final LatLng driverPosition;
   final String? driverId;
+  final String? activeVehicleCategory;
   final bool enabled;
+  final ValueChanged<Set<String>> onVisibleOrderIdsChanged;
 
   const _PoolArrivalChime({
     required this.streakService,
     required this.driverPosition,
     this.driverId,
+    this.activeVehicleCategory,
     required this.enabled,
+    required this.onVisibleOrderIdsChanged,
   });
 
   @override
@@ -3411,34 +3566,40 @@ class _PoolArrivalChime extends StatefulWidget {
 }
 
 class _PoolArrivalChimeState extends State<_PoolArrivalChime> {
-  bool _seenFirst = false;
-  int _lastCount = 0;
+  String _lastIdsSignature = '';
+
+  bool _matchesActiveVehicle(ActiveTrip trip) {
+    final activeCat = widget.activeVehicleCategory?.trim().toLowerCase() ?? '';
+    final tripCat = trip.vehicleCategory.trim().toLowerCase();
+    if (activeCat.isEmpty || tripCat.isEmpty) return true;
+    return activeCat == tripCat;
+  }
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<ActiveTrip>>(
       stream: widget.streakService.marketplaceStream(driverId: widget.driverId),
       builder: (context, snap) {
-        final trips = snap.data ?? const <ActiveTrip>[];
-        final count = trips
-            .where((t) => widget.driverId == null || widget.driverId!.isEmpty || t.customerId != widget.driverId)
+        final trips = (snap.data ?? const <ActiveTrip>[])
+            .where((t) =>
+                t.status != TripStatus.returnedToCustomer &&
+                t.status != TripStatus.expired)
+            .where((t) =>
+                widget.driverId == null ||
+                widget.driverId!.isEmpty ||
+                t.customerId != widget.driverId)
             .where((t) => OrderFeedState.withinPoolRadius(
                 t, widget.driverPosition))
-            .length;
-        if (!_seenFirst) {
-          // First snapshot seeds the baseline — never chimes.
-          _seenFirst = true;
-          _lastCount = count;
-        } else if (count != _lastCount) {
-          final grew = count > _lastCount;
-          _lastCount = count;
-          if (grew && widget.enabled) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              // ignore: discarded_futures
-              AppSoundService.instance.playIncomingMessageSound();
-            });
-          }
+            .where((t) => !OrderPoolSession.isDismissed(t.tripId, t))
+            .where(_matchesActiveVehicle)
+            .toList();
+
+        final visibleIds = trips.map((t) => t.tripId).toSet();
+        final sorted = visibleIds.toList()..sort();
+        final sig = '${widget.enabled}|${sorted.join(',')}';
+        if (sig != _lastIdsSignature) {
+          _lastIdsSignature = sig;
+          widget.onVisibleOrderIdsChanged(visibleIds);
         }
         return const SizedBox.shrink();
       },

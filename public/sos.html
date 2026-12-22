@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Live SOS Emergency Tracker | SeSe</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-alt: #f0f2f6;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #111827;
+      --text-muted: #4b5563;
+      --gold: #ffb800;
+      --green: #10b981;
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.14);
+      --radius: 16px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1015;
+        --surface: #181a22;
+        --surface-alt: #222531;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f3f4f6;
+        --text-muted: #9ca3af;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .banner {
+      padding: 12px 16px;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--red);
+    }
+    .banner.resolved { background: var(--green); }
+    #map {
+      width: 100%;
+      height: 44vh;
+      min-height: 260px;
+      background: var(--surface-alt);
+    }
+    .panel {
+      flex: 1;
+      padding: 16px;
+      max-width: 760px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+    }
+    .stat {
+      background: var(--surface-alt);
+      border-radius: 10px;
+      padding: 10px;
+      text-align: center;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .stat small {
+      display: block;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--red-soft);
+      color: var(--red);
+    }
+    .clip-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      margin-bottom: 8px;
+    }
+    .clip-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .clip-meta a {
+      color: var(--gold);
+      text-decoration: none;
+      font-size: 12px;
+    }
+    audio { width: 100%; height: 36px; }
+    .muted { color: var(--text-muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="banner" class="banner">Loading live SOS alert...</div>
+  <div id="map"></div>
+  <main class="panel">
+    <div class="card">
+      <div class="stats">
+        <div class="stat"><small>Speed</small><span id="stat-speed">--</span></div>
+        <div class="stat"><small>Last Seen</small><span id="stat-updated">--</span></div>
+        <div class="stat"><small>Battery</small><span id="stat-battery">--</span></div>
+        <div class="stat"><small>Network</small><span id="stat-network">--</span></div>
+      </div>
+      <p id="trip-info" class="muted" style="margin-top: 10px; display: none;"></p>
+    </div>
+
+    <div class="card">
+      <div class="section-header">
+        <strong style="font-size: 15px;">Emergency Audio Recording</strong>
+        <span id="rec-badge" class="badge" style="display: none;">Recording ambient audio...</span>
+      </div>
+      <div id="clips-container" class="muted">Waiting for audio segments...</div>
+    </div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+  <script>
+    const parts = window.location.pathname.split('/').filter(Boolean);
+    const alertId = new URLSearchParams(window.location.search).get('alertId') || (parts[0] === 'sos' && parts[1] ? parts[1] : '');
+    const map = L.map('map').setView([6.5244, 3.3792], 14);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    let marker = null;
+    let trailLine = null;
+    let renderedClipCount = -1;
+
+    function fmtDuration(sec) {
+      const s = Math.max(0, Math.round(sec || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${r.toString().padStart(2, '0')}`;
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      } catch { return ''; }
+    }
+
+    function fmtAgo(iso) {
+      if (!iso) return 'Just now';
+      const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+      if (sec < 10) return 'Just now';
+      if (sec < 60) return `${sec}s ago`;
+      return `${Math.floor(sec / 60)}m ago`;
+    }
+
+    async function refresh() {
+      if (!alertId) {
+        document.getElementById('banner').textContent = 'Invalid SOS tracking link.';
+        return;
+      }
+      try {
+        const res = await fetch(`/api/sos-alert?alertId=${encodeURIComponent(alertId)}`);
+        if (!res.ok) {
+          document.getElementById('banner').textContent = 'SOS alert not found or unavailable.';
+          return;
+        }
+        const data = await res.json();
+        const banner = document.getElementById('banner');
+        const active = data.status === 'active';
+        banner.className = active ? 'banner' : 'banner resolved';
+        banner.textContent = active
+          ? `ACTIVE SOS — ${data.triggeredByName} (${data.isMinor ? 'Minor' : data.triggeredByRole})`
+          : `RESOLVED — ${data.triggeredByName} is marked safe`;
+
+        const loc = data.currentLocation;
+        if (loc) {
+          const ll = [loc.lat, loc.lng];
+          if (!marker) {
+            marker = L.circleMarker(ll, { radius: 9, color: '#dc2626', fillColor: '#dc2626', fillOpacity: 0.9 }).addTo(map);
+            map.setView(ll, 16);
+          } else {
+            marker.setLatLng(ll);
+          }
+          document.getElementById('stat-speed').textContent = `${Math.round((loc.speed || 0) * 3.6)} km/h`;
+          document.getElementById('stat-updated').textContent = fmtAgo(loc.updatedAt);
+        }
+
+        if (Array.isArray(data.locationTrail) && data.locationTrail.length >= 2) {
+          const pts = data.locationTrail.map(p => [p.lat, p.lng]);
+          if (!trailLine) {
+            trailLine = L.polyline(pts, { color: '#dc2626', weight: 4 }).addTo(map);
+          } else {
+            trailLine.setLatLngs(pts);
+          }
+        }
+
+        const tel = data.deviceTelemetry;
+        if (tel && tel.batteryLevel >= 0) {
+          document.getElementById('stat-battery').textContent = `${tel.batteryLevel}%${tel.isCharging ? ' (Charging)' : ''}`;
+        } else {
+          document.getElementById('stat-battery').textContent = 'N/A';
+        }
+        if (tel && tel.networkType) {
+          document.getElementById('stat-network').textContent = tel.networkType.toUpperCase();
+        } else {
+          document.getElementById('stat-network').textContent = 'N/A';
+        }
+
+        const tripEl = document.getElementById('trip-info');
+        if (data.activeTripId) {
+          tripEl.style.display = 'block';
+          tripEl.textContent = `Active Trip #${data.activeTripId}`
+            + (data.activeTripDriverName ? ` • Driver: ${data.activeTripDriverName}` : '')
+            + (data.activeTripVehiclePlate ? ` • Plate: ${data.activeTripVehiclePlate}` : '');
+        }
+
+        const recBadge = document.getElementById('rec-badge');
+        recBadge.style.display = data.audioRecordingStatus === 'recording' ? 'inline-flex' : 'none';
+
+        const clips = Array.isArray(data.audioClips) ? data.audioClips : [];
+        if (clips.length !== renderedClipCount) {
+          renderedClipCount = clips.length;
+          const container = document.getElementById('clips-container');
+          if (clips.length === 0) {
+            container.textContent = data.audioRecordingStatus === 'recording'
+              ? 'Recording first audio segment (~30s)...'
+              : 'No emergency audio clips uploaded.';
+          } else {
+            container.innerHTML = '';
+            clips.forEach((clip, idx) => {
+              const row = document.createElement('div');
+              row.className = 'clip-row';
+              const meta = document.createElement('div');
+              meta.className = 'clip-meta';
+              const label = document.createElement('span');
+              label.textContent = `Clip ${clip.chunkIndex || (idx + 1)} • ${fmtTime(clip.recordedAt)} (${fmtDuration(clip.durationSeconds)})`;
+              const dl = document.createElement('a');
+              dl.href = clip.downloadUrl;
+              dl.target = '_blank';
+              dl.rel = 'noopener noreferrer';
+              dl.textContent = 'Download';
+              meta.appendChild(label);
+              meta.appendChild(dl);
+              const audio = document.createElement('audio');
+              audio.controls = true;
+              audio.preload = 'none';
+              audio.src = clip.downloadUrl;
+              row.appendChild(meta);
+              row.appendChild(audio);
+              container.appendChild(row);
+            });
+          }
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+</body>
+</html>

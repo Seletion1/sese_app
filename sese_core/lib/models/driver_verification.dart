@@ -19,10 +19,32 @@ abstract final class DriverVerification {
   static const String approved = 'approved';
   static const String rejected = 'rejected';
 
+  /// Canonical Fast Roadside Onboarding & Grace lifecycle statuses.
+  static const String unverifiedGrace = 'unverified_grace';
+  static const String underReviewGrace = 'under_review_grace';
+  static const String humanReviewPending = 'human_review_pending';
+  static const String rejectedAwaitingApproval = 'rejected_awaiting_approval';
+  static const String verified = 'verified';
+
+  /// Structured error code returned by `acceptTrip` / `submitBid` when a
+  /// driver's grace period has expired or human approval is required.
+  static const String acceptBlockedErrorCode = 'PROFILE_INCOMPLETE_ACCEPT_BLOCKED';
+
   static const String fieldStatus = 'verificationStatus';
   static const String fieldProfileVerified = 'isProfileVerified';
   static const String fieldVehicleVerified = 'isVehicleVerified';
   static const String fieldCanGoOnline = 'canGoOnline';
+
+  /// Server-managed roadside onboarding & grace fields on `drivers/{driverId}`.
+  static const String fieldTimezone = 'timezone';
+  static const String fieldFirstOrderAcceptedAt = 'firstOrderAcceptedAt';
+  static const String fieldInitialGraceExpiresAt = 'initialGraceExpiresAt';
+  static const String fieldReviewGraceGranted = 'reviewGraceGranted';
+  static const String fieldReviewGraceExpiresAt = 'reviewGraceExpiresAt';
+  static const String fieldAiVerificationFlags = 'aiVerificationFlags';
+  static const String fieldAiDetectedIssues = 'aiDetectedIssues';
+  static const String fieldAiAttemptCount = 'aiAttemptCount';
+  static const String fieldRejectionReason = 'rejectionReason';
 
   /// Firestore field holding the per-field review status map written by hub.
   /// `Map<fieldId, {status, reason}>`.
@@ -83,15 +105,19 @@ abstract final class DriverVerification {
         profileStatus == 'verified') {
       return false;
     }
-    if (status == 'rejected' || profileStatus == 'rejected') {
+    if (status == 'rejected' ||
+        status == rejectedAwaitingApproval ||
+        profileStatus == 'rejected') {
       return false;
     }
-    if (status == pendingOnboarding) {
+    if (status == pendingOnboarding || status == unverifiedGrace) {
       return false;
     }
     if (status == 'pending' ||
         status == 'pending_review' ||
         status == 'pending_human_review' ||
+        status == underReviewGrace ||
+        status == humanReviewPending ||
         status == 'submitted' ||
         profileStatus == 'pending_verification' ||
         profileStatus == 'pending_human_review' ||
@@ -110,7 +136,7 @@ abstract final class DriverVerification {
     }
     final status =
         (data[fieldStatus] ?? '').toString().trim().toLowerCase();
-    return status == pendingOnboarding;
+    return status == pendingOnboarding || status == unverifiedGrace;
   }
 }
 

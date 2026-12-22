@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:sese_core/sese_core.dart';
 import 'emergency_safety_contacts_screen.dart';
 import 'live_sos_tracking_screen.dart';
+import 'sos_button_layout_controller.dart';
 
 /// Persistent, pocket-proof Red Shield "SOS" button with dual activation:
 ///   - Single Tap: Shows a 2.5s floating hint ("Hold SOS for 2.5s or tap 3 times quickly for Emergency")
@@ -27,6 +28,11 @@ class SosShieldButton extends StatefulWidget {
   final String? activeTripDriverUid;
   final String? activeTripDriverName;
   final String? activeTripVehiclePlate;
+  final bool enableDrag;
+  final bool showHintOnRight;
+  final ValueChanged<Offset>? onDragDelta;
+  final VoidCallback? onDragEnd;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   const SosShieldButton({
     super.key,
@@ -37,6 +43,11 @@ class SosShieldButton extends StatefulWidget {
     this.activeTripDriverUid,
     this.activeTripDriverName,
     this.activeTripVehiclePlate,
+    this.enableDrag = false,
+    this.showHintOnRight = false,
+    this.onDragDelta,
+    this.onDragEnd,
+    this.navigatorKey,
   });
 
   @override
@@ -59,6 +70,9 @@ class _SosShieldButtonState extends State<SosShieldButton>
   bool _showHint = false;
   bool _isCountdownOpen = false;
   bool _isFiring = false;
+  Offset? _pointerDownGlobal;
+  bool _isDragging = false;
+  bool _suppressNextTap = false;
 
   @override
   void initState() {
@@ -125,6 +139,10 @@ class _SosShieldButtonState extends State<SosShieldButton>
   }
 
   Future<void> _onTap(SosAlert? activeSos) async {
+    if (_suppressNextTap) {
+      _suppressNextTap = false;
+      return;
+    }
     if (_triggeredFromHold) {
       _triggeredFromHold = false;
       return;
@@ -166,6 +184,9 @@ class _SosShieldButtonState extends State<SosShieldButton>
     await HapticFeedback.heavyImpact();
   }
 
+  BuildContext get _navContext =>
+      widget.navigatorKey?.currentContext ?? context;
+
   Future<void> _openSosCountdownOverlay() async {
     if (!mounted || _isCountdownOpen || _isFiring) return;
     _isCountdownOpen = true;
@@ -176,7 +197,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
       await Future<void>.delayed(const Duration(milliseconds: 450));
       if (!mounted) return;
       final shouldFire = await showDialog<bool>(
-        context: context,
+        context: _navContext,
         barrierDismissible: false,
         useSafeArea: false,
         builder: (_) => const _SosCountdownOverlay(),
@@ -239,7 +260,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
       _showSosActiveSheet(alert);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.maybeOf(_navContext)?.showSnackBar(
         SnackBar(
           content: Text('SOS alert error: $e'),
           backgroundColor: Colors.red,
@@ -253,7 +274,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
   void _showSosActiveSheet(SosAlert alert) {
     final hasContacts = alert.notifiedContacts.isNotEmpty;
     showModalBottomSheet<void>(
-      context: context,
+      context: _navContext,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
@@ -342,7 +363,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
                   ),
                   onPressed: () {
                     Navigator.pop(ctx);
-                    Navigator.of(context).push(
+                    Navigator.of(_navContext).push(
                       MaterialPageRoute(
                         builder: (_) =>
                             EmergencySafetyContactsScreen(user: widget.user),
@@ -384,152 +405,414 @@ class _SosShieldButtonState extends State<SosShieldButton>
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<UserSafetyProfile>(
-      stream: SosService.instance.streamUserSafetyProfile(widget.user.uid),
-      builder: (context, profileSnap) {
-        final profile = profileSnap.data ?? const UserSafetyProfile();
-        return StreamBuilder<SosAlert?>(
-          stream: SosService.instance.streamMyActiveSos(widget.user.uid),
-          builder: (context, activeSnap) {
-            final activeSos = activeSnap.data;
-            final isActive = activeSos != null;
-            final visible =
-                isActive || widget.isOnActiveTrip || profile.shouldShowSosOnIdleHome;
-            if (!visible) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: SosButtonLayoutController.instance,
+      builder: (context, _) {
+        final layout = SosButtonLayoutController.instance;
+        final btnSize = layout.buttonSize;
+        final hitSize = btnSize + 12.0;
+        final scale = layout.scaleFactor;
+        final canDrag = widget.enableDrag && !layout.isPositionLocked;
 
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (_showHint && !isActive)
-                  Container(
-                    constraints: const BoxConstraints(maxWidth: 230),
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.88),
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black26,
-                          blurRadius: 8,
-                          offset: Offset(0, 3),
+        return StreamBuilder<UserSafetyProfile>(
+          stream: SosService.instance.streamUserSafetyProfile(widget.user.uid),
+          builder: (context, profileSnap) {
+            final profile = profileSnap.data ?? const UserSafetyProfile();
+            return StreamBuilder<SosAlert?>(
+              stream: SosService.instance.streamMyActiveSos(widget.user.uid),
+              builder: (context, activeSnap) {
+                final activeSos = activeSnap.data;
+                final isActive = activeSos != null;
+                final visible = isActive ||
+                    widget.isOnActiveTrip ||
+                    profile.shouldShowSosOnIdleHome;
+                if (!visible) return const SizedBox.shrink();
+
+                final hintWidget = (_showHint && !isActive)
+                    ? Container(
+                        constraints: const BoxConstraints(maxWidth: 230),
+                        margin: widget.showHintOnRight
+                            ? const EdgeInsets.only(left: 8)
+                            : const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.88),
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Colors.black26,
+                              blurRadius: 8,
+                              offset: Offset(0, 3),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          'Hold SOS for 2.5s or tap 3 times quickly for Emergency',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'Hold SOS for 2.5s or tap 3 times quickly for Emergency',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            GestureDetector(
+                              onTap: () {
+                                _dismissHint();
+                                Navigator.of(_navContext).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        EmergencySafetyContactsScreen(
+                                            user: widget.user),
+                                  ),
+                                );
+                              },
+                              child: const Text(
+                                'Emergency Contacts & Safety →',
+                                style: TextStyle(
+                                  color: AppColors.seseGold,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 6),
-                        GestureDetector(
-                          onTap: () {
+                      )
+                    : null;
+
+                final buttonWidget = Listener(
+                  onPointerDown: (e) {
+                    _pointerDownGlobal = e.position;
+                    _isDragging = false;
+                  },
+                  onPointerMove: (e) {
+                    if (!canDrag || _pointerDownGlobal == null) return;
+                    if (!_isDragging &&
+                        (e.position - _pointerDownGlobal!).distance > 10.0) {
+                      _isDragging = true;
+                      _suppressNextTap = true;
+                      _onHoldEnd();
+                      _dismissHint();
+                    }
+                  },
+                  onPointerUp: (_) {
+                    _pointerDownGlobal = null;
+                    if (_isDragging) {
+                      _isDragging = false;
+                      widget.onDragEnd?.call();
+                    }
+                  },
+                  onPointerCancel: (_) {
+                    _pointerDownGlobal = null;
+                    if (_isDragging) {
+                      _isDragging = false;
+                      widget.onDragEnd?.call();
+                    }
+                  },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _onTap(activeSos),
+                    onLongPressStart: (_) {
+                      if (!_isDragging) _onHoldStart(activeSos);
+                    },
+                    onLongPressEnd: (_) => _onHoldEnd(),
+                    onLongPressCancel: _onHoldEnd,
+                    onPanStart: canDrag
+                        ? (_) {
+                            _isDragging = true;
+                            _suppressNextTap = true;
+                            _onHoldEnd();
                             _dismissHint();
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => EmergencySafetyContactsScreen(
-                                    user: widget.user),
-                              ),
-                            );
-                          },
-                          child: const Text(
-                            'Emergency Contacts & Safety →',
-                            style: TextStyle(
-                              color: AppColors.seseGold,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                GestureDetector(
-                  onTap: () => _onTap(activeSos),
-                  onLongPressStart: (_) => _onHoldStart(activeSos),
-                  onLongPressEnd: (_) => _onHoldEnd(),
-                  onLongPressCancel: _onHoldEnd,
-                  child: SizedBox(
-                    width: 60,
-                    height: 60,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        if (isActive)
-                          AnimatedBuilder(
-                            animation: _pulseCtrl,
-                            builder: (_, _) => Container(
-                              width: 50 + (_pulseCtrl.value * 10),
-                              height: 50 + (_pulseCtrl.value * 10),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Colors.red.withValues(
-                                  alpha: 0.42 * (1.0 - _pulseCtrl.value * 0.6),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (_holding && !isActive)
-                          AnimatedBuilder(
-                            animation: _holdCtrl,
-                            builder: (_, _) => SizedBox(
-                              width: 58,
-                              height: 58,
-                              child: CircularProgressIndicator(
-                                value: _holdCtrl.value,
-                                strokeWidth: 4.5,
-                                color: Colors.redAccent,
-                                backgroundColor:
-                                    Colors.red.withValues(alpha: 0.25),
-                              ),
-                            ),
-                          ),
-                        Material(
-                          elevation: 6,
-                          shape: const CircleBorder(),
-                          color: isActive
-                              ? Colors.red.shade800
-                              : Colors.red.shade700,
-                          child: SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  isActive ? Icons.sensors : Icons.shield,
-                                  color: Colors.white,
-                                  size: 18,
-                                ),
-                                Text(
-                                  isActive ? 'LIVE' : 'SOS',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.5,
+                          }
+                        : null,
+                    onPanUpdate: canDrag
+                        ? (details) => widget.onDragDelta?.call(details.delta)
+                        : null,
+                    onPanEnd: canDrag
+                        ? (_) {
+                            _isDragging = false;
+                            widget.onDragEnd?.call();
+                          }
+                        : null,
+                    child: SizedBox(
+                      width: hitSize,
+                      height: hitSize,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          if (isActive)
+                            AnimatedBuilder(
+                              animation: _pulseCtrl,
+                              builder: (_, _) => Container(
+                                width: btnSize + (_pulseCtrl.value * 10),
+                                height: btnSize + (_pulseCtrl.value * 10),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: Colors.red.withValues(
+                                    alpha: 0.42 *
+                                        (1.0 - _pulseCtrl.value * 0.6),
                                   ),
                                 ),
-                              ],
+                              ),
+                            ),
+                          if (_holding && !isActive)
+                            AnimatedBuilder(
+                              animation: _holdCtrl,
+                              builder: (_, _) => SizedBox(
+                                width: btnSize + 10.0,
+                                height: btnSize + 10.0,
+                                child: CircularProgressIndicator(
+                                  value: _holdCtrl.value,
+                                  strokeWidth: 4.5,
+                                  color: Colors.redAccent,
+                                  backgroundColor:
+                                      Colors.red.withValues(alpha: 0.25),
+                                ),
+                              ),
+                            ),
+                          Material(
+                            elevation: 6,
+                            shape: const CircleBorder(),
+                            color: isActive
+                                ? Colors.red.shade800
+                                : Colors.red.shade700,
+                            child: SizedBox(
+                              width: btnSize,
+                              height: btnSize,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    isActive
+                                        ? Icons.sensors
+                                        : Icons.shield,
+                                    color: Colors.white,
+                                    size: (18.0 * scale).clamp(14.0, 28.0),
+                                  ),
+                                  Text(
+                                    isActive ? 'LIVE' : 'SOS',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize:
+                                          (9.5 * scale).clamp(8.0, 14.0),
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                  ),
+                );
+
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: widget.showHintOnRight
+                      ? [buttonWidget, ?hintWidget]
+                      : [?hintWidget, buttonWidget],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Safe-area-clamped, draggable, resizable floating SOS button overlay for
+/// Customer and Driver home / active trip screens.
+///
+/// Restores normalized `(x, y)` coordinates from [SosButtonLayoutController]
+/// and clamps within visible safe bounds so the button can never be lost
+/// off-screen or behind top/bottom system chrome.
+class DraggableSosShieldOverlay extends StatefulWidget {
+  final AppUser user;
+  final String role;
+  final bool isOnActiveTrip;
+  final double defaultTopOffset;
+  final double defaultRightOffset;
+  final String? activeTripId;
+  final String? activeTripDriverUid;
+  final String? activeTripDriverName;
+  final String? activeTripVehiclePlate;
+  final GlobalKey<NavigatorState>? navigatorKey;
+
+  const DraggableSosShieldOverlay({
+    super.key,
+    required this.user,
+    required this.role,
+    this.isOnActiveTrip = false,
+    required this.defaultTopOffset,
+    this.defaultRightOffset = 14.0,
+    this.activeTripId,
+    this.activeTripDriverUid,
+    this.activeTripDriverName,
+    this.activeTripVehiclePlate,
+    this.navigatorKey,
+  });
+
+  @override
+  State<DraggableSosShieldOverlay> createState() =>
+      _DraggableSosShieldOverlayState();
+}
+
+class _DraggableSosShieldOverlayState extends State<DraggableSosShieldOverlay> {
+  Offset? _liveDragPos;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth;
+        final maxH = constraints.maxHeight;
+        if (!maxW.isFinite || !maxH.isFinite || maxW <= 0 || maxH <= 0) {
+          return const SizedBox.shrink();
+        }
+
+        final safePad = MediaQuery.paddingOf(context);
+        return ListenableBuilder(
+          listenable: SosButtonLayoutController.instance,
+          builder: (context, _) {
+            final layout = SosButtonLayoutController.instance;
+            if (layout.isSuppressedForPermissionsBoard) {
+              return const SizedBox.shrink();
+            }
+            final hitSize = layout.buttonSize + 12.0;
+
+            const double minX = 10.0;
+            final double maxX = (maxW - hitSize - 10.0).clamp(minX, maxW);
+            final double minY = safePad.top + 8.0;
+            final double maxY =
+                (maxH - safePad.bottom - hitSize - 14.0).clamp(minY, maxH);
+
+            double resolvedLeft;
+            double resolvedTop;
+
+            if (_liveDragPos != null) {
+              resolvedLeft = _liveDragPos!.dx.clamp(minX, maxX);
+              resolvedTop = _liveDragPos!.dy.clamp(minY, maxY);
+            } else if (layout.hasCustomPosition) {
+              resolvedLeft =
+                  (minX + layout.normalizedX! * (maxX - minX)).clamp(minX, maxX);
+              resolvedTop =
+                  (minY + layout.normalizedY! * (maxY - minY)).clamp(minY, maxY);
+            } else {
+              resolvedLeft =
+                  (maxW - hitSize - widget.defaultRightOffset).clamp(minX, maxX);
+              resolvedTop = widget.defaultTopOffset.clamp(minY, maxY);
+            }
+
+            final showHintOnRight = (resolvedLeft + hitSize / 2.0) < (maxW / 2.0);
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  left: showHintOnRight ? resolvedLeft : null,
+                  right: showHintOnRight
+                      ? null
+                      : (maxW - resolvedLeft - hitSize).clamp(0.0, maxW),
+                  top: resolvedTop,
+                  child: SosShieldButton(
+                    user: widget.user,
+                    role: widget.role,
+                    isOnActiveTrip: widget.isOnActiveTrip,
+                    activeTripId: widget.activeTripId,
+                    activeTripDriverUid: widget.activeTripDriverUid,
+                    activeTripDriverName: widget.activeTripDriverName,
+                    activeTripVehiclePlate: widget.activeTripVehiclePlate,
+                    enableDrag: true,
+                    showHintOnRight: showHintOnRight,
+                    navigatorKey: widget.navigatorKey,
+                    onDragDelta: (delta) {
+                      final base =
+                          _liveDragPos ?? Offset(resolvedLeft, resolvedTop);
+                      setState(() {
+                        _liveDragPos = Offset(
+                          (base.dx + delta.dx).clamp(minX, maxX),
+                          (base.dy + delta.dy).clamp(minY, maxY),
+                        );
+                      });
+                    },
+                    onDragEnd: () {
+                      final pos = _liveDragPos;
+                      if (pos != null) {
+                        final spanX = (maxX - minX).abs();
+                        final spanY = (maxY - minY).abs();
+                        final normX =
+                            spanX > 1.0 ? ((pos.dx - minX) / spanX) : 1.0;
+                        final normY =
+                            spanY > 1.0 ? ((pos.dy - minY) / spanY) : 0.0;
+                        unawaited(
+                          layout.setNormalizedPosition(normX, normY),
+                        );
+                      }
+                      setState(() => _liveDragPos = null);
+                    },
                   ),
                 ),
               ],
             );
           },
+        );
+      },
+    );
+  }
+}
+
+/// App-root global SOS shield overlay mounted inside `MaterialApp.builder`.
+///
+/// Renders the draggable, resizable, lockable SOS button across EVERY tab and
+/// pushed route (`Home`, `Trips`, `Menu`, `Settings`, `LiveTripScreen`, etc.),
+/// while staying hidden on Login/Onboarding (no bound shell user), Permissions
+/// Required, and Emergency & Safety Contacts (`isSuppressed == true`).
+class GlobalSosShieldOverlay extends StatelessWidget {
+  final GlobalKey<NavigatorState>? navigatorKey;
+
+  const GlobalSosShieldOverlay({super.key, this.navigatorKey});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        SosButtonLayoutController.instance,
+        TurnByTurnNavigationEngine.instance,
+      ]),
+      builder: (context, _) {
+        final layout = SosButtonLayoutController.instance;
+        final user = layout.activeUser;
+        if (user == null || layout.isSuppressed) {
+          return const SizedBox.shrink();
+        }
+        final navBannerVisible =
+            layout.activeRole == 'driver' &&
+            TurnByTurnNavigationEngine.instance.isNavigating;
+        final onActiveTrip = layout.isOnActiveTrip || navBannerVisible;
+        final topPad = MediaQuery.paddingOf(context).top;
+        final defaultTopOffset =
+            navBannerVisible ? topPad + 162.0 : topPad + 64.0;
+
+        return DraggableSosShieldOverlay(
+          user: user,
+          role: layout.activeRole,
+          isOnActiveTrip: onActiveTrip,
+          defaultTopOffset: defaultTopOffset,
+          activeTripId: layout.activeTripId,
+          activeTripDriverUid: layout.activeTripDriverUid,
+          activeTripDriverName: layout.activeTripDriverName,
+          activeTripVehiclePlate: layout.activeTripVehiclePlate,
+          navigatorKey: navigatorKey,
         );
       },
     );
@@ -655,26 +938,96 @@ class _SosCountdownOverlayState extends State<_SosCountdownOverlay> {
 }
 
 /// Persistent top banner displayed whenever:
-///   1. The current user has an active SOS ("SOS ACTIVE — Sharing Live Location" + "I'm Safe / End SOS").
+///   1. The current user has an active SOS ("SOS ACTIVE — Sharing Live Location"
+///      + "Hide / Discreet Mode" toggle + "I'm Safe / End SOS").
 ///   2. A linked family member / contact has an active SOS ("EMERGENCY SOS: [Name] needs help!").
-class ActiveSosTopBanner extends StatelessWidget {
+class ActiveSosTopBanner extends StatefulWidget {
   final AppUser user;
 
   const ActiveSosTopBanner({super.key, required this.user});
 
   @override
+  State<ActiveSosTopBanner> createState() => _ActiveSosTopBannerState();
+}
+
+class _ActiveSosTopBannerState extends State<ActiveSosTopBanner> {
+  bool _discreetMode = false;
+
+  @override
   Widget build(BuildContext context) {
+    final user = widget.user;
     final phoneNorm = AgeVerificationRules.normalizePhone(user.phoneNumber);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 1. Sender's own active SOS
+        // 1. Sender's own active SOS (supports Hide / Discreet Mode)
         StreamBuilder<SosAlert?>(
           stream: SosService.instance.streamMyActiveSos(user.uid),
           builder: (ctx, snap) {
             final alert = snap.data;
-            if (alert == null) return const SizedBox.shrink();
+            if (alert == null) {
+              if (_discreetMode) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) setState(() => _discreetMode = false);
+                });
+              }
+              return const SizedBox.shrink();
+            }
+
+            if (_discreetMode) {
+              // Minimal subtle status dot; live GPS + ambient audio continue in background.
+              return SafeArea(
+                bottom: false,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 14, top: 4, bottom: 2),
+                    child: GestureDetector(
+                      onTap: () => setState(() => _discreetMode = false),
+                      child: Tooltip(
+                        message: 'SOS active in discreet mode — tap to expand',
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Theme.of(ctx)
+                                .colorScheme
+                                .surfaceContainerHighest
+                                .withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(ctx).colorScheme.error,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Icon(
+                                Icons.visibility_outlined,
+                                size: 13,
+                                color: Theme.of(ctx)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+
             return Material(
               color: Colors.red.shade800,
               child: SafeArea(
@@ -686,16 +1039,46 @@ class ActiveSosTopBanner extends StatelessWidget {
                     children: [
                       const Icon(Icons.shield, color: Colors.white, size: 18),
                       const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'SOS ACTIVE — Sharing Live Location',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12.5,
-                          ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'SOS ACTIVE — Sharing Live Location',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            if (alert.isRecordingAudio)
+                              const Text(
+                                'Recording ambient audio silently',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
+                          ],
                         ),
                       ),
+                      IconButton(
+                        tooltip: 'Hide / Discreet Mode',
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        onPressed: () => setState(() => _discreetMode = true),
+                        icon: const Icon(
+                          Icons.visibility_off_outlined,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
                       TextButton(
                         style: TextButton.styleFrom(
                           backgroundColor: Colors.white,

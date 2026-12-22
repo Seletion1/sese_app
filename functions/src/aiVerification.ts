@@ -7,6 +7,7 @@ import { writeOperationalAuditLog } from "./auditLogs";
 import { maskFirst4Last4 } from "./email";
 import { isPlatformOwnerEmail } from "./hubBootstrap";
 import { assertHubStaffOrAdmin } from "./verification";
+import { computeAiEscalationGraceTransition } from "./driverOnboardingGrace";
 
 const db = () => admin.firestore();
 
@@ -33,14 +34,15 @@ export const DEFAULT_AI_VERIFICATION_CONFIG: AiVerificationConfig = {
   autoApproveEnabled: true,
   confidenceThreshold: 0.9,
   checkConfidenceThreshold: 0.85,
-  model: "gemini-3.5-flash-lite",
+  model: "gemini-2.5-flash-lite",
   useVertexFallback: true,
 };
 
 export const DEFAULT_KYC_SYSTEM_PROMPT = [
   "You are SeSe Technology Ltd's automated first-pass KYC & vehicle document verification engine.",
-  "STRICT RULE: You may ONLY output decision 'AUTO_APPROVE' or 'ESCALATE_TO_HUMAN'. You are strictly forbidden from rejecting any user.",
-  "Only output 'AUTO_APPROVE' if EVERY relevant check is 100% clear, authentic, sharp, uncropped, non-expired (expiry > today, or no printed expiry such as Nigerian NIN slips), and matches the typed profile fields with >= 0.90 overall confidence.",
+  "STRICT RULE: You may ONLY output decision 'AUTO_APPROVE' or 'ESCALATE_TO_HUMAN'. You are strictly forbidden from rejecting or blocking any user.",
+  "Verify: (1) Image clarity and readability of all uploaded documents/photos; (2) Driver First Name, Last Name, and Date of Birth matching across profile and submitted ID/NIN/documents; (3) Manually entered Vehicle Plate Number matching the front and back vehicle/plate photos; (4) Consistency against any existing driver record already on file.",
+  "Only output 'AUTO_APPROVE' if EVERY relevant check is 100% clear, authentic, sharp, uncropped, non-expired (expiry > today, or no printed expiry such as Nigerian NIN slips), and matches the typed profile fields and existing record with >= 0.90 overall confidence.",
   "If ANY detail is blurry, glare-obscured, cropped, mismatched (even minor spelling differences), missing, suspicious, or expired, output 'ESCALATE_TO_HUMAN' and list concrete, helpful humanReviewReasons.",
 ].join("\n");
 
@@ -70,10 +72,10 @@ export interface UnifiedAiSettings {
 export const DEFAULT_UNIFIED_AI_SETTINGS: UnifiedAiSettings = {
   useSharedApiKey: true,
   supportAiEnabled: true,
-  supportModelId: "gemini-3.5-flash-lite",
+  supportModelId: "gemini-2.5-flash-lite",
   supportSystemPrompt: DEFAULT_SUPPORT_SYSTEM_PROMPT,
   kycAiEnabled: true,
-  kycModelId: "gemini-3.5-flash-lite",
+  kycModelId: "gemini-2.5-flash-lite",
   kycSystemPrompt: DEFAULT_KYC_SYSTEM_PROMPT,
   confidenceThreshold: 0.9,
   checkConfidenceThreshold: 0.85,
@@ -255,13 +257,17 @@ export function detectPendingSubmission(
     (pendingRenewalKeys.length > 0 ||
       String(data.documentRenewalStatus ?? "").toLowerCase() === "pending_review");
 
-  // 3. Initial / Resubmitted KYC (exclude 'pending_human_review' so AI does not re-loop after escalation)
+  // 3. Initial / Resubmitted KYC (exclude escalated, unverified_grace, and rejected states so AI does not loop)
   const verificationStatus = String(data.verificationStatus ?? "").toLowerCase();
   const customerStatus = String(data.customerVerificationStatus ?? "").toLowerCase();
   const profileStatus = String(data.profileStatus ?? "").toLowerCase();
 
   const isAlreadyHumanEscalated =
     verificationStatus === "pending_human_review" ||
+    verificationStatus === "human_review_pending" ||
+    verificationStatus === "under_review_grace" ||
+    verificationStatus === "unverified_grace" ||
+    verificationStatus === "rejected_awaiting_approval" ||
     customerStatus === "pending_human_review" ||
     profileStatus === "pending_human_review";
 
@@ -312,6 +318,12 @@ export function detectPendingSubmission(
         kyc.idNumber
     ),
     idType: str(data.idType ?? kyc.idType),
+    driversLicenseNumber: str(
+      pendingUpdatesObj?.driversLicenseNumber ??
+        data.driversLicenseNumber ??
+        data.licenseNo ??
+        data.licenseNumber
+    ),
     plateNumber: str(
       pendingUpdatesObj?.plateNumber ??
         data.activeVehiclePlateNumber ??
@@ -327,6 +339,12 @@ export function detectPendingSubmission(
         data.residentialAddress ??
         kyc.residentialAddress
     ),
+    ...(Number(data.aiAttemptCount ?? 0) > 0
+      ? { priorAiAttemptCount: String(data.aiAttemptCount) }
+      : {}),
+    ...(str(data.rejectionReason)
+      ? { priorHumanRejectionReason: str(data.rejectionReason) }
+      : {}),
   };
 
   const imageEntries: Array<{ label: string; url: string; required: boolean }> = [];
@@ -387,7 +405,25 @@ export function detectPendingSubmission(
     pushExp("Driver Inspection Expiry", data.inspectionExpiry);
 
     if (collection === "drivers") {
-      pushImg("Driver License", data.licenseRenewalUrl ?? data.driverLicenseUrl, false);
+      const licenseFrontUrl =
+        pendingUpdatesObj?.driversLicenseFrontUrl ??
+        data.driversLicenseFrontUrl ??
+        data.driverLicenseFrontUrl ??
+        data.licenseRenewalUrl ??
+        data.driverLicenseUrl;
+      const licenseBackUrl =
+        pendingUpdatesObj?.driversLicenseBackUrl ??
+        data.driversLicenseBackUrl ??
+        data.driverLicenseBackUrl;
+      const hasLicenseInput = Boolean(
+        mergedFields.driversLicenseNumber ||
+          str(licenseFrontUrl) ||
+          str(licenseBackUrl)
+      );
+      pushImg("Driver's License Front", licenseFrontUrl, hasLicenseInput);
+      pushImg("Driver's License Back", licenseBackUrl, hasLicenseInput);
+      pushImg("Vehicle Front / Plate Photo", data.vehicleFrontPhotoUrl, false);
+      pushImg("Vehicle Back / Plate Photo", data.vehicleBackPhotoUrl, false);
       for (const veh of vehicleDocs) {
         const plate = str(veh.plateNumber ?? veh.licensePlate);
         if (!mergedFields.plateNumber && plate) mergedFields.plateNumber = plate;
@@ -401,7 +437,18 @@ export function detectPendingSubmission(
         for (const [docLabel, docUrl] of Object.entries(vDocs)) {
           pushImg(`Vehicle ${docLabel}`, docUrl, false);
         }
-        pushImg("Vehicle Photo", veh.vehiclePhotoUrl ?? veh.photoUrl, false);
+        const frontUrl = str(veh.frontPhotoUrl ?? veh.vehicleFrontPhotoUrl);
+        if (frontUrl && !imageEntries.some((e) => e.url === frontUrl)) {
+          pushImg("Vehicle Front / Plate Photo", frontUrl, false);
+        }
+        const backUrl = str(veh.backPhotoUrl ?? veh.vehicleBackPhotoUrl);
+        if (backUrl && !imageEntries.some((e) => e.url === backUrl)) {
+          pushImg("Vehicle Back / Plate Photo", backUrl, false);
+        }
+        const vehPhoto = str(veh.vehiclePhotoUrl ?? veh.photoUrl);
+        if (vehPhoto && !imageEntries.some((e) => e.url === vehPhoto)) {
+          pushImg("Vehicle Photo", vehPhoto, false);
+        }
 
         const vExpiries =
           veh.documentExpiries && typeof veh.documentExpiries === "object"
@@ -1313,6 +1360,7 @@ async function callGeminiMultimodal(params: {
 
   const schemaContract = [
     `Today's UTC date is ${todayIso}.`,
+    "When Driver's License Front/Back photos or driversLicenseNumber are provided: verify image clarity and readability of BOTH sides, and verify that the license number, driver's full name, and date of birth match submittedFields. If either side is blurry, unreadable, missing when a license number was entered, or mismatched, NEVER reject or block — set decision to \"ESCALATE_TO_HUMAN\" and list the exact issue in humanReviewReasons.",
     "Return ONLY valid JSON matching this exact schema (no markdown fences):",
     JSON.stringify({
       decision: "AUTO_APPROVE | ESCALATE_TO_HUMAN",
@@ -1371,7 +1419,7 @@ async function callGeminiMultimodal(params: {
 
   const apiKey = await resolveGeminiApiKeyForService("kyc");
   const modelsToTry = Array.from(
-    new Set([config.model || "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash"])
+    new Set([config.model || "gemini-2.5-flash-lite", "gemini-2.5-flash"])
   );
 
   let lastError: Error | null = null;
@@ -1551,18 +1599,23 @@ export async function applyAutoApproval(params: {
       const approveVehicleToo =
         hasVehicleEvidence === true || afterData.isVehicleVerified === true;
       const payload: Record<string, unknown> = {
-        verificationStatus: "approved",
+        verificationStatus: "verified",
         profileStatus: "approved",
         isPendingReview: false,
         isProfileVerified: true,
         isVehicleVerified: approveVehicleToo,
-        canGoOnline: approveVehicleToo,
+        canGoOnline: true,
         isActive: true,
         complianceBlocked: false,
         complianceBlockedReason: "",
         rejectionReason: "",
         profileRejectionReason: "",
         aiEscalationReason: "",
+        aiVerificationFlags: [],
+        aiDetectedIssues: [],
+        aiAttemptCount: admin.firestore.FieldValue.increment(1),
+        initialGraceExpiresAt: null,
+        reviewGraceExpiresAt: null,
         verifiedBy: verifierTag,
         reviewedBy: verifierTag,
         reviewedAt: now,
@@ -1582,6 +1635,35 @@ export async function applyAutoApproval(params: {
         payload.lastPhotoApprovedAt = now;
       }
       await driverRef.set(payload, { merge: true });
+
+      // Approve active vehicle if vehicle evidence passed alongside driver KYC
+      const activeVehicleId = String(afterData.activeVehicleId ?? "").trim();
+      if (approveVehicleToo && activeVehicleId) {
+        try {
+          await driverRef
+            .collection("vehicles")
+            .doc(activeVehicleId)
+            .set(
+              {
+                verificationStatus: "APPROVED",
+                isVerified: true,
+                status: "active",
+                rejectionReason: "",
+                aiEscalationReason: "",
+                verifiedBy: verifierTag,
+                reviewedBy: verifierTag,
+                reviewedAt: now,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+        } catch (vehErr) {
+          console.warn(
+            `AI auto-approve active vehicle sync warning (${uid}/${activeVehicleId}):`,
+            vehErr
+          );
+        }
+      }
     }
 
     // Set Auth custom claim isVerified: true
@@ -1726,32 +1808,79 @@ export async function applyHumanEscalation(params: {
     report.humanReviewReasons.join(" | ") ||
     "Submission requires manual human verification in SeSe Hub.";
 
-  // NEVER auto-reject: route submission explicitly to `pending_human_review`
-  // with a clear human-readable `aiEscalationReason` for Hub staff.
-  const escalationPayload: Record<string, unknown> = {
-    aiEscalationReason: escalationReason,
-    aiReviewReport: storedReport,
-    aiReviewSummary: report.aiReviewSummary,
-    aiCheckSubmissionHash: submissionHash,
-    aiCheckedAt: now,
-    updatedAt: now,
-  };
+  // NEVER auto-reject: route submission explicitly to the Human Review Desk
+  // with clear human-readable `aiVerificationFlags` / `aiDetectedIssues` and `aiEscalationReason`.
+  const flaggedIssues =
+    report.humanReviewReasons.length > 0
+      ? report.humanReviewReasons
+      : [escalationReason];
 
-  if (kind === "initial_kyc") {
-    escalationPayload.verificationStatus = "pending_human_review";
-    escalationPayload.isPendingReview = true;
-    if (collection === "users") {
+  if (collection === "drivers" && kind === "initial_kyc") {
+    const driverRef = db().collection("drivers").doc(uid);
+    await db().runTransaction(async (tx) => {
+      const snap = await tx.get(driverRef);
+      const existing = snap.exists ? (snap.data() ?? {}) : {};
+      const nowMs = Date.now();
+      const transition = computeAiEscalationGraceTransition(
+        existing as Record<string, unknown>,
+        nowMs
+      );
+      const prevAttempts =
+        typeof existing.aiAttemptCount === "number" &&
+        Number.isFinite(existing.aiAttemptCount)
+          ? existing.aiAttemptCount
+          : 0;
+
+      tx.set(
+        driverRef,
+        {
+          verificationStatus: transition.verificationStatus,
+          profileStatus: "pending_human_review",
+          isPendingReview: true,
+          reviewGraceGranted: transition.reviewGraceGranted,
+          reviewGraceExpiresAt:
+            transition.reviewGraceExpiresAtMs !== null
+              ? admin.firestore.Timestamp.fromMillis(
+                  transition.reviewGraceExpiresAtMs
+                )
+              : null,
+          aiVerificationFlags: flaggedIssues,
+          aiDetectedIssues: flaggedIssues,
+          aiAttemptCount: prevAttempts + 1,
+          aiEscalationReason: escalationReason,
+          aiReviewReport: storedReport,
+          aiReviewSummary: report.aiReviewSummary,
+          aiCheckSubmissionHash: submissionHash,
+          aiCheckedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    });
+  } else {
+    const escalationPayload: Record<string, unknown> = {
+      aiEscalationReason: escalationReason,
+      aiVerificationFlags: flaggedIssues,
+      aiDetectedIssues: flaggedIssues,
+      aiReviewReport: storedReport,
+      aiReviewSummary: report.aiReviewSummary,
+      aiCheckSubmissionHash: submissionHash,
+      aiCheckedAt: now,
+      updatedAt: now,
+    };
+
+    if (kind === "initial_kyc") {
+      escalationPayload.verificationStatus = "pending_human_review";
+      escalationPayload.isPendingReview = true;
       escalationPayload.customerVerificationStatus = "pending_human_review";
-    } else {
-      escalationPayload.profileStatus = "pending_human_review";
+    } else if (kind === "document_renewal") {
+      escalationPayload.documentRenewalStatus = "pending_human_review";
+    } else if (kind === "profile_update") {
+      escalationPayload.pendingUpdateStatus = "pending_human_review";
     }
-  } else if (kind === "document_renewal") {
-    escalationPayload.documentRenewalStatus = "pending_human_review";
-  } else if (kind === "profile_update") {
-    escalationPayload.pendingUpdateStatus = "pending_human_review";
-  }
 
-  await db().collection(collection).doc(uid).set(escalationPayload, { merge: true });
+    await db().collection(collection).doc(uid).set(escalationPayload, { merge: true });
+  }
 
   await writeOperationalAuditLog({
     actorUid: "ai_gemini_3_5_flash_lite",
@@ -1938,7 +2067,8 @@ async function applyVehicleAutoApproval(params: {
   const isProfileApproved =
     driverData.isProfileVerified === true ||
     profileStatus === "approved" ||
-    vStatus === "approved";
+    vStatus === "approved" ||
+    vStatus === "verified";
 
   await driverRef.set(
     {
@@ -2176,8 +2306,8 @@ async function handleVerificationWrite(
   collection: "users" | "drivers",
   uid: string,
   afterData: Record<string, unknown> | undefined
-): Promise<void> {
-  if (!afterData) return;
+): Promise<AiReviewReport | null> {
+  if (!afterData) return null;
 
   // Fetch vehicle docs if driver so plate/vehicle checks have full context
   let vehicleDocs: Array<Record<string, unknown>> = [];
@@ -2201,11 +2331,11 @@ async function handleVerificationWrite(
     afterData,
     vehicleDocs
   );
-  if (!submission) return;
+  if (!submission) return null;
 
   // Idempotency / infinite-loop guard: run once per distinct submission hash
   if (String(afterData.aiCheckSubmissionHash ?? "") === submission.submissionHash) {
-    return;
+    return null;
   }
 
   const unifiedSettings = await getUnifiedAiSettings();
@@ -2218,7 +2348,7 @@ async function handleVerificationWrite(
   };
   const todayIso = new Date().toISOString().slice(0, 10);
 
-  // If AI KYC Verification is OFF, route to `pending_human_review` without spending API quota
+  // If AI KYC Verification is OFF, route to Human Review Desk without spending API quota
   if (!config.autoApproveEnabled) {
     const report = enforceAiVerificationGuardrails({
       config,
@@ -2232,14 +2362,14 @@ async function handleVerificationWrite(
       submissionHash: submission.submissionHash,
     });
     await applyHumanEscalation({ submission, report });
-    return;
+    return report;
   }
 
-  // Download submitted images (max 8)
+  // Download submitted images (max 12 so Selfie + ID Front/Back + License Front/Back + Vehicle docs all fit)
   const fetchedImages: FetchedImage[] = [];
   const missingOrUnreadableImages: string[] = [];
 
-  for (const item of submission.imageEntries.slice(0, 8)) {
+  for (const item of submission.imageEntries.slice(0, 12)) {
     if (!item.url) {
       if (item.required) missingOrUnreadableImages.push(item.label);
       continue;
@@ -2297,6 +2427,18 @@ async function handleVerificationWrite(
   } else {
     await applyHumanEscalation({ submission, report });
   }
+  return report;
+}
+
+/**
+ * Direct server-side entry point for running the AI KYC verification pipeline
+ * for a driver submission (used by `submitDriverVerificationDocuments`).
+ */
+export async function runDriverAiVerificationPipeline(
+  uid: string,
+  afterData: Record<string, unknown>
+): Promise<AiReviewReport | null> {
+  return handleVerificationWrite("drivers", uid, afterData);
 }
 
 export const onVerificationSubmittedRunAiCheck = onDocumentWritten(
@@ -2311,6 +2453,11 @@ export const onVerificationSubmittedRunAiCheck = onDocumentWritten(
     const afterData = event.data?.after.data() as
       | Record<string, unknown>
       | undefined;
+    // Prevent double-execution race with `submitDriverVerificationDocuments`,
+    // which invokes `runDriverAiVerificationPipeline` directly in-process.
+    if (afterData?.aiDirectPipelineInFlight === true) {
+      return;
+    }
     await handleVerificationWrite("drivers", uid, afterData);
   }
 );

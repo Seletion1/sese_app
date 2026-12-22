@@ -635,9 +635,7 @@ export async function checkWalletHistory(
     const wSnap = await db().collection("wallets").doc(userId).get();
     const wData = wSnap.data() ?? {};
     const creditBalance =
-      (wData["driverBalance"] as number) ??
-      (wData["mainWalletBalance"] as number) ??
-      (((wData["balance"] as number) ?? 0) / 100.0);
+      typeof wData["seseCredits"] === "number" ? (wData["seseCredits"] as number) : 0;
 
     const txSnap = await db()
       .collection("wallets")

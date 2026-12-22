@@ -47,8 +47,8 @@ class PermissionItem {
 
   /// Role-specific permission bundle for Customer / Rider & Courier Booking mode.
   static List<PermissionItem> bundleForCustomer() {
-    return const [
-      PermissionItem(
+    return [
+      const PermissionItem(
         id: 'location',
         title: 'Location Access',
         description:
@@ -59,7 +59,7 @@ class PermissionItem {
         permission: Permission.locationWhenInUse,
         isMandatory: true,
       ),
-      PermissionItem(
+      const PermissionItem(
         id: 'notifications',
         title: 'Notifications',
         description:
@@ -70,7 +70,7 @@ class PermissionItem {
         permission: Permission.notification,
         isMandatory: true,
       ),
-      PermissionItem(
+      const PermissionItem(
         id: 'photos_storage',
         title: 'Camera & Photos',
         description:
@@ -81,7 +81,7 @@ class PermissionItem {
         permission: Permission.camera,
         isMandatory: false,
       ),
-      PermissionItem(
+      const PermissionItem(
         id: 'microphone',
         title: 'Microphone (Calls & Voice)',
         description:
@@ -92,7 +92,7 @@ class PermissionItem {
         permission: Permission.microphone,
         isMandatory: false,
       ),
-      PermissionItem(
+      const PermissionItem(
         id: 'contacts',
         title: 'Contacts',
         description:

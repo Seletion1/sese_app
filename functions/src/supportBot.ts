@@ -205,7 +205,7 @@ async function askLiveGeminiSupport(params: {
   ];
 
   const modelsToTry = Array.from(
-    new Set([modelId || "gemini-3.5-flash-lite", "gemini-4-hydrogen"])
+    new Set([modelId || "gemini-2.5-flash-lite", "gemini-2.5-flash"])
   );
 
   for (const candidateModel of modelsToTry) {
@@ -513,9 +513,7 @@ export const onSupportMessageCreated = onDocumentCreated(
     ]);
 
     if (!aiSettings.supportAiEnabled) {
-      await db().collection("support_chats").doc(chatId).update({
-        awaitingAiReply: false,
-      }).catch(() => {});
+      await escalateChat(chatId, "ai_disabled", userText);
       return;
     }
 

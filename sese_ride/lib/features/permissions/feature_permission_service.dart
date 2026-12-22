@@ -178,4 +178,30 @@ abstract final class FeaturePermissionService {
       confirmLabel: 'Allow Notifications',
     );
   }
+
+  /// Opens the full unified [PermissionOnboardingScreen] board focused on
+  /// **Physical Activity** (`Permission.sensors` on iOS). On Android,
+  /// `ACTIVITY_RECOGNITION` is intentionally removed for Google Play policy
+  /// compliance, so this returns `true` immediately without prompting.
+  static Future<bool> ensurePhysicalActivity({
+    required BuildContext context,
+    required String featureName,
+    required String rationale,
+    AppUser? user,
+    UserRole role = UserRole.driver,
+  }) {
+    if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
+      return Future.value(true);
+    }
+    return ensurePermission(
+      context: context,
+      permission: Permission.sensors,
+      featureName: featureName,
+      rationale: rationale,
+      user: user,
+      role: role,
+      icon: Icons.directions_walk_rounded,
+      confirmLabel: 'Allow Physical Activity',
+    );
+  }
 }

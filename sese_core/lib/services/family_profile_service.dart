@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sese_core/models/family_link.dart';
 
@@ -319,6 +320,26 @@ class FamilyProfileService {
     final safePhone = childNorm.replaceAll(RegExp(r'[^0-9]'), '');
     final linkId = 'parent_${parentUid}_c_$safePhone';
 
+    // Prevent duplicate spam if already pending or linked
+    try {
+      final existingSnap = await col.doc(linkId).get();
+      if (existingSnap.exists) {
+        final existingStatus =
+            (existingSnap.data()?['status'] ?? '').toString().toLowerCase();
+        if (existingStatus == FamilyLink.statusLinked) {
+          throw ArgumentError(
+              'This child is already linked in your Family Profile.');
+        }
+        if (existingStatus == FamilyLink.statusPendingChildApproval ||
+            existingStatus == FamilyLink.statusPendingParentApproval) {
+          throw ArgumentError(
+              'A family link request for this phone number is already pending.');
+        }
+      }
+    } on ArgumentError {
+      rethrow;
+    } catch (_) {}
+
     final payload = <String, dynamic>{
       'parentUid': parentUid,
       'parentName': parentName.trim().isEmpty ? 'Parent' : parentName.trim(),
@@ -380,11 +401,72 @@ class FamilyProfileService {
     }, SetOptions(merge: true));
   }
 
-  /// Removes/unlinks an existing family link.
+  /// Removes/unlinks an existing unlocked family link directly.
   Future<void> unlinkFamilyMember(String linkId) async {
     final col = _links;
     if (col == null) throw StateError('Firestore is not available.');
     await col.doc(linkId).delete();
+  }
+
+  /// Parent-only server-enforced callable to set or reset a 4-digit Guardian PIN
+  /// and enable Guardian Lock on `family_links/{linkId}`.
+  Future<Map<String, dynamic>> setOrResetGuardianPin({
+    required String linkId,
+    required String newPin,
+  }) async {
+    final callable = FirebaseFunctions.instance.httpsCallable(
+      'setOrResetGuardianPin',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+    );
+    final res = await callable.call<dynamic>({
+      'linkId': linkId,
+      'newPin': newPin.trim(),
+    });
+    return res.data is Map
+        ? Map<String, dynamic>.from(res.data as Map)
+        : const <String, dynamic>{};
+  }
+
+  /// Verifies the 4-digit Guardian PIN server-side and either unlocks
+  /// (`action: 'unlock'`) or removes (`action: 'remove'`) the Guardian-locked link.
+  Future<Map<String, dynamic>> verifyAndUnlockGuardianLink({
+    required String linkId,
+    required String pin,
+    String action = 'remove',
+  }) async {
+    final callable = FirebaseFunctions.instance.httpsCallable(
+      'verifyAndUnlockGuardianLink',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+    );
+    final res = await callable.call<dynamic>({
+      'linkId': linkId,
+      'pin': pin.trim(),
+      'action': action,
+    });
+    return res.data is Map
+        ? Map<String, dynamic>.from(res.data as Map)
+        : const <String, dynamic>{};
+  }
+
+  /// Parent Account Override (no 4-digit PIN needed when authenticated as the
+  /// linked Parent/Guardian). Supports `action`: `'unlock' | 'lock' | 'remove' | 'edit'`.
+  Future<Map<String, dynamic>> parentOverrideGuardianLink({
+    required String linkId,
+    required String action,
+    String? relationship,
+  }) async {
+    final callable = FirebaseFunctions.instance.httpsCallable(
+      'parentOverrideGuardianLink',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+    );
+    final res = await callable.call<dynamic>({
+      'linkId': linkId,
+      'action': action,
+      if (relationship != null) 'relationship': relationship.trim(),
+    });
+    return res.data is Map
+        ? Map<String, dynamic>.from(res.data as Map)
+        : const <String, dynamic>{};
   }
 
   /// Streams the child's current active trip ID (or null if none) so parents

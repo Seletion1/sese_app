@@ -13,8 +13,19 @@ import '../../trips/models/trip_models.dart';
 class DriverDispatchException implements Exception {
   final String code;
   final String userMessage;
+  final String? structuredCode;
+  final Map<String, dynamic>? details;
 
-  const DriverDispatchException(this.code, this.userMessage);
+  const DriverDispatchException(
+    this.code,
+    this.userMessage, {
+    this.structuredCode,
+    this.details,
+  });
+
+  bool get isProfileIncompleteAcceptBlocked =>
+      structuredCode == DriverVerification.acceptBlockedErrorCode ||
+      details?['code'] == DriverVerification.acceptBlockedErrorCode;
 
   @override
   String toString() => 'DriverDispatchException($code): $userMessage';
@@ -561,7 +572,16 @@ class DriverDispatchService {
       await call();
     } on FirebaseFunctionsException catch (e) {
       debugPrint('DriverDispatchService ${e.code}: ${e.message}');
-      throw DriverDispatchException(e.code, _mapError(e.code, e.message));
+      final detailsMap = e.details is Map
+          ? Map<String, dynamic>.from(e.details as Map)
+          : null;
+      final structuredCode = detailsMap?['code']?.toString();
+      throw DriverDispatchException(
+        e.code,
+        _mapError(e.code, e.message),
+        structuredCode: structuredCode,
+        details: detailsMap,
+      );
     } catch (e) {
       debugPrint('DriverDispatchService error: $e');
       if (e is DriverDispatchException) rethrow;

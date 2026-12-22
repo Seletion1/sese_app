@@ -12,6 +12,7 @@ import '../../../trips/models/trip_models.dart';
 import '../../../trips/services/trip_service.dart';
 import '../../services/driver_dispatch_service.dart';
 import 'low_balance_dialog.dart';
+import 'roadside_grace_helpers.dart';
 
 /// One incoming ride in the driver home feed.
 ///
@@ -241,7 +242,14 @@ class _OrderCardState extends State<OrderCard> {
       );
     } on DriverStreakException catch (e) {
       if (!mounted) return;
-      if (e.userMessage.toLowerCase().contains('balance is low') ||
+      if (e.isProfileIncompleteAcceptBlocked) {
+        await showCompleteProfileAcceptBlockedSheet(
+          context,
+          driverId: widget.streakService.driverId ?? '',
+          serverMessage: e.userMessage,
+          verificationStatus: e.details?['verificationStatus']?.toString(),
+        );
+      } else if (e.userMessage.toLowerCase().contains('balance is low') ||
           e.userMessage.toLowerCase().contains('top up')) {
         await showLowBalanceAcceptancePrompt(
           context,

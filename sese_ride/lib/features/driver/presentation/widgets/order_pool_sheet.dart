@@ -16,6 +16,7 @@ import '../../../../widgets/map_provider.dart';
 import '../../../payments/sese_service.dart';
 import 'low_balance_dialog.dart';
 import 'order_feed.dart';
+import 'roadside_grace_helpers.dart';
 
 /// Snapshot of a trip recorded when a driver hides/dismisses an order.
 ///
@@ -324,11 +325,17 @@ class _OrderPoolSheetState extends State<OrderPoolSheet>
           });
 
         final bool isEmpty = trips.isEmpty;
+        final mq = MediaQuery.of(context);
+        final availHeight = (mq.size.height - mq.padding.top).clamp(400.0, 2000.0);
+        // Open high enough so only the top "Slide to go offline" + bell row
+        // (~84px below the status bar) stays visible above the Order Pool sheet.
+        final double tallExtent =
+            ((availHeight - 84.0) / availHeight).clamp(0.78, 0.88);
         return DraggableScrollableSheet(
           expand: false,
-          initialChildSize: isEmpty ? 0.35 : 0.65,
-          minChildSize: isEmpty ? 0.22 : 0.35,
-          maxChildSize: isEmpty ? 0.50 : 0.92,
+          initialChildSize: isEmpty ? 0.42 : tallExtent,
+          minChildSize: isEmpty ? 0.25 : 0.35,
+          maxChildSize: isEmpty ? 0.60 : (tallExtent + 0.04).clamp(0.84, 0.92),
           builder: (context, scrollController) {
             // Opaque sheet surface: the modal opens with a transparent
             // barrier background, so the content must carry its own
@@ -1089,7 +1096,14 @@ class _PoolOrderDetailSheetState extends State<PoolOrderDetailSheet> {
       widget.onAccepted(widget.trip.tripId);
     } on DriverStreakException catch (e) {
       if (!mounted) return;
-      if (e.userMessage.toLowerCase().contains('balance is low') ||
+      if (e.isProfileIncompleteAcceptBlocked) {
+        await showCompleteProfileAcceptBlockedSheet(
+          context,
+          driverId: driverId,
+          serverMessage: e.userMessage,
+          verificationStatus: e.details?['verificationStatus']?.toString(),
+        );
+      } else if (e.userMessage.toLowerCase().contains('balance is low') ||
           e.userMessage.toLowerCase().contains('top up')) {
         await showLowBalanceAcceptancePrompt(
           context,

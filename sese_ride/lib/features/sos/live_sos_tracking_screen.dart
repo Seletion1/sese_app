@@ -151,109 +151,129 @@ class _LiveSosTrackingScreenState extends State<LiveSosTrackingScreen> {
                 ),
               ),
 
-              // ── Telemetry, Trip Info & 1-Tap Actions ────────────────────
+              // ── Telemetry, Audio Recording, Trip Info & 1-Tap Actions ───
               SafeArea(
                 top: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _statChip(
-                              Icons.speed,
-                              '${speedKmh.toStringAsFixed(0)} km/h',
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.46,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _statChip(
+                                Icons.speed,
+                                '${speedKmh.toStringAsFixed(0)} km/h',
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _statChip(
-                              Icons.access_time,
-                              _formatUpdatedAgo(loc?.updatedAt),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _statChip(
+                                Icons.access_time,
+                                _formatUpdatedAgo(loc?.updatedAt),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _statChip(
-                              Icons.timeline,
-                              '${alert.locationTrail.length} pts',
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _statChip(
+                                Icons.timeline,
+                                '${alert.locationTrail.length} pts',
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (alert.deviceTelemetry != null) ...[
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: SosTelemetryBadge(
+                              telemetry: alert.deviceTelemetry,
                             ),
                           ),
                         ],
-                      ),
-                      if (alert.activeTripId != null) ...[
                         const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            'Active Trip #${alert.activeTripId}'
-                            '${alert.activeTripDriverName != null ? " • Driver: ${alert.activeTripDriverName}" : ""}'
-                            '${alert.activeTripVehiclePlate != null ? " • Plate: ${alert.activeTripVehiclePlate}" : ""}',
-                            style: const TextStyle(
-                                fontSize: 12.5, fontWeight: FontWeight.w600),
-                          ),
+                        SosAudioPlayerSection(
+                          alert: alert,
+                          mutePlayback:
+                              alert.triggeredByUid == widget.viewerUid,
                         ),
-                      ],
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: Colors.green.shade700,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14),
-                              ),
-                              onPressed: alert.triggeredByPhone.isEmpty
-                                  ? null
-                                  : () async {
-                                      final uri = Uri(
-                                        scheme: 'tel',
-                                        path: alert.triggeredByPhone,
-                                      );
-                                      if (await canLaunchUrl(uri)) {
-                                        await launchUrl(uri);
-                                      }
-                                    },
-                              icon: const Icon(Icons.call),
-                              label: Text('Call ${alert.triggeredByName}'),
+                        if (alert.activeTripId != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              'Active Trip #${alert.activeTripId}'
+                              '${alert.activeTripDriverName != null ? " • Driver: ${alert.activeTripDriverName}" : ""}'
+                              '${alert.activeTripVehiclePlate != null ? " • Plate: ${alert.activeTripVehiclePlate}" : ""}',
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w600),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          IconButton.filledTonal(
-                            tooltip: 'Share Tracking Link',
-                            onPressed: () {
-                              SharePlus.instance.share(
-                                ShareParams(
-                                  text:
-                                      'EMERGENCY SOS: Track ${alert.triggeredByName} live: ${alert.shareTrackingUrl}',
+                        ],
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.green.shade700,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 14),
                                 ),
+                                onPressed: alert.triggeredByPhone.isEmpty
+                                    ? null
+                                    : () async {
+                                        final uri = Uri(
+                                          scheme: 'tel',
+                                          path: alert.triggeredByPhone,
+                                        );
+                                        if (await canLaunchUrl(uri)) {
+                                          await launchUrl(uri);
+                                        }
+                                      },
+                                icon: const Icon(Icons.call),
+                                label: Text('Call ${alert.triggeredByName}'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton.filledTonal(
+                              tooltip: 'Share Tracking Link',
+                              onPressed: () {
+                                SharePlus.instance.share(
+                                  ShareParams(
+                                    text:
+                                        'EMERGENCY SOS: Track ${alert.triggeredByName} live: ${alert.shareTrackingUrl}',
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.share),
+                            ),
+                          ],
+                        ),
+                        if (alert.isActive && showResolve) ...[
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              await SosService.instance.resolveSos(
+                                alertId: alert.alertId,
+                                resolvedByUid: widget.viewerUid,
                               );
                             },
-                            icon: const Icon(Icons.share),
+                            icon: const Icon(Icons.check_circle_outline),
+                            label: const Text('Mark SOS Resolved'),
                           ),
                         ],
-                      ),
-                      if (alert.isActive && showResolve) ...[
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            await SosService.instance.resolveSos(
-                              alertId: alert.alertId,
-                              resolvedByUid: widget.viewerUid,
-                            );
-                          },
-                          icon: const Icon(Icons.check_circle_outline),
-                          label: const Text('Mark SOS Resolved'),
-                        ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),

@@ -23,6 +23,7 @@
     }
   ],
   "hosting": {
+    "site": "sese-ride",
     "public": "public",
     "ignore": [
       "firebase.json",
@@ -78,6 +79,21 @@
           "functionId": "getSharedTrip",
           "region": "us-central1"
         }
+      },
+      {
+        "source": "/api/sos-alert",
+        "function": {
+          "functionId": "getPublicSosAlert",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/sos",
+        "destination": "/sos.html"
+      },
+      {
+        "source": "/sos/**",
+        "destination": "/sos.html"
       },
       {
         "source": "/track",

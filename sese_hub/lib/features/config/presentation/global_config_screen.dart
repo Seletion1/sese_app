@@ -12,6 +12,7 @@ import 'ai_verification_config_screen.dart';
 import '../../verification/presentation/ai_approved_audit_screen.dart';
 import '../../../widgets/exchange_rate_sync_status_card.dart';
 import 'referral_payouts_screen.dart';
+import 'widgets/safety_sos_settings_card.dart';
 
 class GlobalConfigScreen extends StatefulWidget {
   final SystemConfigService configService;
@@ -1297,6 +1298,15 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           permission: secConfigApiKeys,
           child: sectionScroll([
             _buildMapAndCallSettingsCard(),
+          ]),
+        ),
+        HubModuleSection(
+          id: 'safety_sos',
+          title: 'Safety & SOS',
+          icon: Icons.shield_outlined,
+          permission: secConfigApiKeys,
+          child: sectionScroll([
+            const SafetySosSettingsCard(),
           ]),
         ),
         HubModuleSection(

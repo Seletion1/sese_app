@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sese_core/sese_core.dart';
 
 import '../../widgets/map_provider.dart';
+import '../sos/sos_button_layout_controller.dart';
 import 'permission_item_model.dart';
 import 'permission_onboarding_service.dart';
 
@@ -89,12 +90,14 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SosButtonLayoutController.instance.setSuppressedForPermissionsBoard(true);
     _bundleItems = PermissionItem.bundleForRole(widget.role);
     _loadStatuses(showSpinner: true);
   }
 
   @override
   void dispose() {
+    SosButtonLayoutController.instance.setSuppressedForPermissionsBoard(false);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -167,7 +170,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
 
     setState(() => _activeItemId = item.id);
     try {
-      await PermissionOnboardingService.requestOrOpenSettings(
+      final resultStatus = await PermissionOnboardingService.requestOrOpenSettings(
         item,
         confirmDisclosure: _confirmDisclosure,
       );
@@ -180,6 +183,15 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         _activeItemId = null;
       });
 
+      // On Android 11+, Background Location ("Allow all the time") may refuse
+      // to show an in-app prompt and return denied silently — guide the user
+      // to App Settings cleanly.
+      final nowStatus = refreshed[item.id] ?? resultStatus;
+      if (!_isGranted(nowStatus) &&
+          item.permission == Permission.locationAlways) {
+        await _showSettingsGuidanceDialog(item);
+      }
+
       if (widget.autoCloseOnComplete && _shouldAutoComplete) {
         await PermissionOnboardingService.setCompleted(
           userId: widget.user.uid,
@@ -191,6 +203,38 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
       if (mounted && _activeItemId == item.id) {
         setState(() => _activeItemId = null);
       }
+    }
+  }
+
+  Future<void> _showSettingsGuidanceDialog(PermissionItem item) async {
+    if (!mounted) return;
+    const title = 'Allow Background Location';
+    const body =
+        'Android requires you to enable background location in System Settings. Tap Open Settings → Permissions → Location → select "Allow all the time".';
+
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Not Now'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: _seseGold,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Open Settings'),
+          ),
+        ],
+      ),
+    );
+    if (open == true) {
+      await PermissionOnboardingService.openSettings();
     }
   }
 

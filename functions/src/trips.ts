@@ -21,6 +21,12 @@ import { requireAccountActive, guardedOnCall, hubAdminOnCall } from "./accountGu
 import { chargePaystackCardAuthorization } from "./payments";
 import { assertHubStaffOrAdmin } from "./verification";
 import { evaluateDriverDocumentCompliance } from "./documentCompliance";
+import {
+  buildFirstOrderGracePatch,
+  evaluateDriverOrderAcceptanceEligibility,
+  parseServerTimestampMs,
+  PROFILE_INCOMPLETE_ACCEPT_BLOCKED,
+} from "./driverOnboardingGrace";
 
 /**
  * Live dispatch state machine (server-authoritative).
@@ -1213,14 +1219,12 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     const custWalletSnap = await custWalletRef.get();
     if (custWalletSnap.exists) {
       const wData = custWalletSnap.data()!;
-      const mainBal = typeof wData.mainWalletBalance === "number"
-        ? wData.mainWalletBalance
-        : (typeof wData.balance === "number" ? wData.balance / 100 : 0);
+      const creditBal = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
       const escrowBal = typeof wData.escrowBalance === "number" ? wData.escrowBalance : 0;
-      if (mainBal < 0) {
-        walletNegativeBalance = Math.abs(mainBal);
+      if (creditBal < 0) {
+        walletNegativeBalance = Math.abs(creditBal);
       }
-      availableWalletBalance = Math.max(0, mainBal - escrowBal);
+      availableWalletBalance = Math.max(0, creditBal - escrowBal);
     }
   } catch (e) {
     console.warn(`createTrip: wallet lookup warning: ${e}`);
@@ -1231,15 +1235,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
   const baseFare = proposedFare;
   const totalFare = baseFare + recoveredDebt;
 
-  // Clear outstanding negative balance from user account since it is rolled into the new trip fare
-  if (userNegativeBalance > 0) {
-    try {
-      await db().collection("users").doc(customerId).set(
-        { outstandingNegativeBalance: 0 },
-        { merge: true }
-      );
-    } catch (_) {}
-  }
+  // Do NOT clear users/{customerId}.outstandingNegativeBalance here!
+  // Clearing happens ONLY when the trip completes & settles in tripSettlement.ts,
+  // preventing a customer from wiping debt by booking and immediately cancelling.
 
   let walletCoverageAmount = 0;
   let cashToCollect = totalFare;
@@ -1293,27 +1291,27 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     }
   }
 
-  // Lookup available seseCredits for automatic Trip Discount
+  // Lookup available referralBalance for automatic Trip Discount
   let availableSeseCredits = 0;
   try {
     const custWalletSnap = await custWalletRef.get();
     if (custWalletSnap.exists) {
       const wData = custWalletSnap.data()!;
-      if (typeof wData.seseCredits === "number" && wData.seseCredits > 0) {
-        availableSeseCredits = wData.seseCredits;
+      if (typeof wData.referralBalance === "number" && wData.referralBalance > 0) {
+        availableSeseCredits = wData.referralBalance;
       }
     }
     if (availableSeseCredits <= 0) {
       const custUserSnap = await db().collection("users").doc(customerId).get();
       if (custUserSnap.exists) {
         const uData = custUserSnap.data()!;
-        if (typeof uData.seseCredits === "number" && uData.seseCredits > 0) {
-          availableSeseCredits = uData.seseCredits;
+        if (typeof uData.referralBalance === "number" && uData.referralBalance > 0) {
+          availableSeseCredits = uData.referralBalance;
         }
       }
     }
   } catch (e) {
-    console.warn(`createTrip: seseCredits lookup warning: ${e}`);
+    console.warn(`createTrip: referralBalance lookup warning: ${e}`);
   }
 
   const applySeseCredits = (d as any).useSeseCredits !== false && (d as any).applySeseCredits !== false;
@@ -1631,11 +1629,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
 
     if (escrowLocked && walletCoverageAmount > 0 && escrowWalletSnap) {
       const wData = escrowWalletSnap.exists ? escrowWalletSnap.data()! : {};
-      const mainBal = typeof wData.mainWalletBalance === "number"
-        ? wData.mainWalletBalance
-        : (typeof wData.balance === "number" ? wData.balance / 100 : 0);
+      const creditBal = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
       const currentEscrow = typeof wData.escrowBalance === "number" ? wData.escrowBalance : 0;
-      const realAvailable = Math.max(0, mainBal - currentEscrow);
+      const realAvailable = Math.max(0, creditBal - currentEscrow);
 
       actualCoverage = Math.min(walletCoverageAmount, realAvailable);
       actualCoverageKobo = nairaToKobo(actualCoverage);
@@ -1644,10 +1640,10 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
         tx.set(
           custWalletRef,
           {
-            mainWalletBalance: admin.firestore.FieldValue.increment(-actualCoverage),
-            balance: admin.firestore.FieldValue.increment(-actualCoverageKobo),
-            customerBalance: admin.firestore.FieldValue.increment(-actualCoverage),
+            userId: customerId,
+            seseCredits: admin.firestore.FieldValue.increment(-actualCoverage),
             escrowBalance: admin.firestore.FieldValue.increment(actualCoverage),
+            currency: "NGN",
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           },
           { merge: true }
@@ -1693,10 +1689,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
       tx.set(
         custWalletRef,
         {
-          seseCredits: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
-          balance: admin.firestore.FieldValue.increment(-discountKobo),
-          mainWalletBalance: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
-          customerBalance: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
+          userId: customerId,
+          referralBalance: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
+          currency: "NGN",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -1713,7 +1708,7 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
         orderCode: allocatedOrderCode,
         displayOrderId: allocatedOrderCode,
         currency: "NGN",
-        note: `Sese Credits applied as Trip Discount on trip ${allocatedOrderCode}`,
+        note: `Referral Balance applied as Trip Discount on trip ${allocatedOrderCode}`,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
@@ -1721,7 +1716,7 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
       tx.set(
         custUserRef,
         {
-          seseCredits: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
+          referralBalance: admin.firestore.FieldValue.increment(-seseCreditsDiscount),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -1883,6 +1878,15 @@ async function findNearestDrivers(
       }));
       const compliance = evaluateDriverDocumentCompliance(dData, vehicles);
       if (compliance.isOrderPaused) {
+        continue;
+      }
+      // Do not direct-ping accept-blocked drivers (avoids ignored-ping acceptance-rate penalties;
+      // locked drivers remain online and can still browse marketplace orders).
+      const acceptEligibility = evaluateDriverOrderAcceptanceEligibility(
+        dData,
+        nowMs()
+      );
+      if (!acceptEligibility.allowed) {
         continue;
       }
     } catch (_) {}
@@ -2255,14 +2259,28 @@ export const sweepTripPings = onSchedule("* * * * *", async () => {
     if (data.isHubReassignedPool === true) continue;
     const ignored: string | undefined = data.pingDriverId;
     if (ignored) {
-      await doc.ref.update({
-        cancellationSource: "skipped_by_driver",
-        rejections: admin.firestore.FieldValue.arrayUnion({
-          driverId: ignored,
-          action: "skipped",
-          timestamp: cutoff,
-        }),
-      });
+      // Do NOT penalize a locked/unverified driver's acceptance rate or mark orders as
+      // ignored/rejected if they are blocked at Accept.
+      let driverAcceptBlocked = false;
+      try {
+        const drvDoc = await db().collection("drivers").doc(ignored).get();
+        if (drvDoc.exists) {
+          driverAcceptBlocked = !evaluateDriverOrderAcceptanceEligibility(
+            (drvDoc.data() ?? {}) as Record<string, unknown>,
+            cutoff
+          ).allowed;
+        }
+      } catch (_) {}
+      if (!driverAcceptBlocked) {
+        await doc.ref.update({
+          cancellationSource: "skipped_by_driver",
+          rejections: admin.firestore.FieldValue.arrayUnion({
+            driverId: ignored,
+            action: "skipped",
+            timestamp: cutoff,
+          }),
+        });
+      }
     }
     const fresh = (await doc.ref.get()).data();
     if (!fresh || fresh["status"] !== "WAITING_FOR_ACCEPTANCE") continue;
@@ -2282,20 +2300,40 @@ export const sweepTripPings = onSchedule("* * * * *", async () => {
     // Never leak Hub-assigned exclusive trips into SEARCHING_DRIVER / public pool.
     if (data.isHubReassignedPool === true) continue;
     const ignoredDriverId: string | undefined = data.pingDriverId;
+    let legacyDriverAcceptBlocked = false;
+    if (ignoredDriverId) {
+      try {
+        const drvDoc = await db().collection("drivers").doc(ignoredDriverId).get();
+        if (drvDoc.exists) {
+          legacyDriverAcceptBlocked = !evaluateDriverOrderAcceptanceEligibility(
+            (drvDoc.data() ?? {}) as Record<string, unknown>,
+            cutoff
+          ).allowed;
+        }
+      } catch (_) {}
+    }
     await doc.ref.update({
       status: "SEARCHING_DRIVER",
       pingDriverId: null,
       pingExpiresAt: null,
-      cancellationSource: "skipped_by_driver",
-      declineCount: admin.firestore.FieldValue.increment(1),
+      ...(legacyDriverAcceptBlocked
+        ? {}
+        : {
+            cancellationSource: "skipped_by_driver",
+            declineCount: admin.firestore.FieldValue.increment(1),
+          }),
       ...(ignoredDriverId
         ? {
             attemptedDriverIds: admin.firestore.FieldValue.arrayUnion(ignoredDriverId),
-            rejections: admin.firestore.FieldValue.arrayUnion({
-              driverId: ignoredDriverId,
-              action: "skipped",
-              timestamp: cutoff,
-            }),
+            ...(legacyDriverAcceptBlocked
+              ? {}
+              : {
+                  rejections: admin.firestore.FieldValue.arrayUnion({
+                    driverId: ignoredDriverId,
+                    action: "skipped",
+                    timestamp: cutoff,
+                  }),
+                }),
           }
         : {}),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -2718,20 +2756,30 @@ export const acceptTrip = guardedOnCall(async (request) => {
   // so a banned driver with a still-valid driver doc cannot slip through.
   await requireAccountActive(driverId, "driver");
   const drvSnap = await db().collection("drivers").doc(driverId).get();
-  if (
-    drvSnap.exists &&
-    (drvSnap.data()?.complianceBlocked === true ||
-      drvSnap.data()?.isProfileVerified === false)
-  ) {
-    const reason = String(
-      drvSnap.data()?.complianceBlockedReason ??
-        drvSnap.data()?.rejectionReason ??
-        "Resolve your verification status in Profile before accepting trips."
-    ).trim();
-    throw new HttpsError(
-      "failed-precondition",
-      `Driver access paused until verification is resolved: ${reason}`
+  if (drvSnap.exists) {
+    const preDriverData = (drvSnap.data() ?? {}) as Record<string, unknown>;
+    const preEligibility = evaluateDriverOrderAcceptanceEligibility(
+      preDriverData,
+      nowMs()
     );
+    if (!preEligibility.allowed) {
+      throw new HttpsError(
+        "failed-precondition",
+        preEligibility.reason ||
+          "Complete your profile verification to continue accepting orders.",
+        {
+          code: preEligibility.errorCode || PROFILE_INCOMPLETE_ACCEPT_BLOCKED,
+          verificationStatus: String(preDriverData.verificationStatus ?? ""),
+          reviewGraceGranted: preDriverData.reviewGraceGranted === true,
+          initialGraceExpiresAtMs: parseServerTimestampMs(
+            preDriverData.initialGraceExpiresAt
+          ),
+          reviewGraceExpiresAtMs: parseServerTimestampMs(
+            preDriverData.reviewGraceExpiresAt
+          ),
+        }
+      );
+    }
   }
 
   const snapshot = await driverSnapshot(driverId);
@@ -2792,14 +2840,12 @@ export const acceptTrip = guardedOnCall(async (request) => {
       }
     }
 
-    // Low balance guard: Drivers with balance below minWalletBalanceToOnline (< 1.00) cannot accept trips.
+    // Low balance guard: Drivers with seseCredits below minWalletBalanceToOnline (< 1.00) cannot accept trips.
     const walletDoc = await tx.get(db().collection("wallets").doc(driverId));
     const wData = walletDoc.exists ? (walletDoc.data() ?? {}) : {};
-    const mainBal = typeof wData.mainWalletBalance === "number"
-      ? wData.mainWalletBalance
-      : ((typeof wData.balance === "number" ? wData.balance : 0) / 100);
+    const driverCredits = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
     const minBalance = await getMinWalletBalanceToOnline();
-    if (mainBal < minBalance) {
+    if (driverCredits < minBalance) {
       throw new HttpsError(
         "failed-precondition",
         "Your balance is low. Please top up to accept trips."
@@ -2833,19 +2879,27 @@ export const acceptTrip = guardedOnCall(async (request) => {
       );
     }
     const claimer = driverDocSnap.data()!;
-    const claimerStatus = String(
-      claimer.verificationStatus ?? claimer.status ?? ""
-    ).toLowerCase();
-    const claimerVerified =
-      claimerStatus === "verified" ||
-      claimerStatus === "approved" ||
-      claimerStatus === "active_verified" ||
-      claimer.isVerified === true ||
-      claimer.isProfileVerified === true;
-    if (!claimerVerified) {
+    const txNow = new Date();
+    const txEligibility = evaluateDriverOrderAcceptanceEligibility(
+      claimer as Record<string, unknown>,
+      txNow.getTime()
+    );
+    if (!txEligibility.allowed) {
       throw new HttpsError(
-        "permission-denied",
-        "Only active verified drivers can accept trips."
+        "failed-precondition",
+        txEligibility.reason ||
+          "Complete your profile verification to continue accepting orders.",
+        {
+          code: txEligibility.errorCode || PROFILE_INCOMPLETE_ACCEPT_BLOCKED,
+          verificationStatus: String(claimer.verificationStatus ?? ""),
+          reviewGraceGranted: claimer.reviewGraceGranted === true,
+          initialGraceExpiresAtMs: parseServerTimestampMs(
+            claimer.initialGraceExpiresAt
+          ),
+          reviewGraceExpiresAtMs: parseServerTimestampMs(
+            claimer.reviewGraceExpiresAt
+          ),
+        }
       );
     }
 
@@ -2860,19 +2914,21 @@ export const acceptTrip = guardedOnCall(async (request) => {
         .limit(20)
     );
 
-    const compliance = evaluateDriverDocumentCompliance(
-      claimer as Record<string, unknown>,
-      fleetSnap.docs.map((vDoc) => ({
-        id: vDoc.id,
-        data: (vDoc.data() ?? {}) as Record<string, unknown>,
-      }))
-    );
-    if (compliance.isOrderPaused) {
-      throw new HttpsError(
-        "failed-precondition",
-        compliance.pausedReason ||
-          "New orders are paused because a required document expired. Upload a replacement to resume."
+    if (txEligibility.isVerified) {
+      const compliance = evaluateDriverDocumentCompliance(
+        claimer as Record<string, unknown>,
+        fleetSnap.docs.map((vDoc) => ({
+          id: vDoc.id,
+          data: (vDoc.data() ?? {}) as Record<string, unknown>,
+        }))
       );
+      if (compliance.isOrderPaused) {
+        throw new HttpsError(
+          "failed-precondition",
+          compliance.pausedReason ||
+            "New orders are paused because a required document expired. Upload a replacement to resume."
+        );
+      }
     }
 
     let activeDoc = fleetSnap.docs.find((vDoc) => vDoc.id === activeVehicleId);
@@ -2880,37 +2936,52 @@ export const acceptTrip = guardedOnCall(async (request) => {
       activeDoc = fleetSnap.docs.find((vDoc) => vDoc.data()?.isActiveSelected === true);
     }
 
-    if (!activeDoc) {
+    if (!activeDoc && !txEligibility.isInGrace) {
       throw new HttpsError(
         "failed-precondition",
         "No active vehicle selected for this session. Go offline and select a verified vehicle."
       );
     }
 
-    const activeVData = activeDoc.data() ?? {};
+    const activeVData = activeDoc?.data() ?? {};
     const vStatus = String(activeVData.verificationStatus ?? activeVData.status ?? "").toUpperCase();
     const isVehicleApproved = vStatus === "APPROVED" || vStatus === "VERIFIED" || activeVData.isVerified === true;
-    if (!isVehicleApproved) {
+    if (!isVehicleApproved && !txEligibility.isInGrace) {
       throw new HttpsError(
         "failed-precondition",
         "Your active vehicle is pending admin approval and cannot accept orders."
       );
     }
 
-    // Category & Tier Isolation Check
-    const reqCat = String(data.vehicleCategory ?? "").toLowerCase();
+    // Category & Tier Isolation Check (strict multi-vehicle + ride-tier enforcement)
+    const reqCat = String(data.vehicleCategory ?? "").toLowerCase().trim();
     const reqTiers = Array.isArray(data.selectedTiers)
-      ? data.selectedTiers.map((t: unknown) => String(t).toLowerCase())
+      ? data.selectedTiers
+          .map((t: unknown) => String(t).toLowerCase().trim())
+          .filter(Boolean)
       : [];
     const allowedCats = new Set<string>();
-    if (reqCat) allowedCats.add(reqCat);
-    for (const t of reqTiers) if (t) allowedCats.add(t);
+    if (reqTiers.length > 0) {
+      for (const t of reqTiers) allowedCats.add(t);
+    } else if (reqCat) {
+      allowedCats.add(reqCat);
+    }
 
-    const effectiveDriverCat = activeVehicleCategory || String(activeVData.category ?? "").toLowerCase();
-    if (allowedCats.size > 0 && !allowedCats.has(effectiveDriverCat)) {
+    const effectiveDriverCat = (
+      activeVehicleCategory || String(activeVData.category ?? "").toLowerCase()
+    ).trim();
+    const activeDriverRideTier = String(
+      activeVData.rideTier ?? activeVData.tier ?? ""
+    )
+      .toLowerCase()
+      .trim();
+    const matchesCategoryOrTier =
+      allowedCats.has(effectiveDriverCat) ||
+      (activeDriverRideTier.length > 0 && allowedCats.has(activeDriverRideTier));
+    if (allowedCats.size > 0 && !matchesCategoryOrTier) {
       throw new HttpsError(
         "failed-precondition",
-        `Your active vehicle (${effectiveDriverCat}) cannot accept orders for this trip category.`
+        `Your active vehicle (${activeDriverRideTier || effectiveDriverCat}) cannot accept orders for this trip category.`
       );
     }
 
@@ -3136,6 +3207,25 @@ export const acceptTrip = guardedOnCall(async (request) => {
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
+    // 00:00 Local Midnight Grace Trigger (First Accepted Order):
+    // Atomically stamp `firstOrderAcceptedAt` and `initialGraceExpiresAt`
+    // (upcoming 00:00 local midnight in the driver's recorded IANA timezone)
+    // when an `unverified_grace` driver accepts their very first order.
+    if (txEligibility.shouldStartInitialGraceClock) {
+      const gracePatch = buildFirstOrderGracePatch(
+        claimer as Record<string, unknown>,
+        txNow
+      );
+      tx.set(
+        db().collection("drivers").doc(driverId),
+        {
+          ...gracePatch,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
     // Authoritative active session state update for driver in the database
     tx.set(
       db().collection("driver_status").doc(driverId),
@@ -3218,6 +3308,16 @@ export const declineTrip = guardedOnCall(async (request) => {
       return;
     }
 
+    // Never penalize a locked/unverified driver's acceptance rate or record
+    // rejections when they cannot accept due to incomplete profile verification.
+    const drvDocInTx = await tx.get(db().collection("drivers").doc(driverId));
+    const isAcceptBlocked = drvDocInTx.exists
+      ? !evaluateDriverOrderAcceptanceEligibility(
+          (drvDocInTx.data() ?? {}) as Record<string, unknown>,
+          nowMs()
+        ).allowed
+      : false;
+
     shouldRedispatch = true;
     tx.update(tripRef, {
       status: "SEARCHING_DRIVER",
@@ -3225,16 +3325,20 @@ export const declineTrip = guardedOnCall(async (request) => {
       pingDriverIds: [],
       pingExpiresAt: null,
       tierExpiresAt: null,
-      cancellationSource,
-      declineCount: admin.firestore.FieldValue.increment(1),
       attemptedDriverIds: admin.firestore.FieldValue.arrayUnion(driverId),
-      rejections: admin.firestore.FieldValue.arrayUnion(rejectionEntry),
+      ...(isAcceptBlocked
+        ? {}
+        : {
+            cancellationSource,
+            declineCount: admin.firestore.FieldValue.increment(1),
+            rejections: admin.firestore.FieldValue.arrayUnion(rejectionEntry),
+          }),
       statusHistory: admin.firestore.FieldValue.arrayUnion({
         from: fromStatus,
         to: "SEARCHING_DRIVER",
         actor: driverId,
         role: "driver",
-        reason: action,
+        reason: isAcceptBlocked ? "accept_blocked_no_penalty" : action,
         timestamp: nowMs(),
       }),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -3300,7 +3404,35 @@ export const updateDriverLocation = onCall({ enforceAppCheck: false }, async (re
   if (!LIVE_STATUSES.includes(data.status)) {
     throw new HttpsError("failed-precondition", "Trip is no longer live.");
   }
-  const locationPayload: Record<string, unknown> = { lat, lng, updatedAt: nowMs() };
+
+  // GPS Spoofing / Impossible-Jump & Stale-Timestamp Sanity Guard
+  const currentTimeMs = nowMs();
+  const rawFixTs = Number((request.data as Record<string, unknown>)?.timestamp ?? 0);
+  if (Number.isFinite(rawFixTs) && rawFixTs > 0 && currentTimeMs - rawFixTs > 120_000) {
+    // Ignore stale GPS fixes older than 2 minutes without crashing the client
+    return { ok: true, ignored: "stale_timestamp" };
+  }
+  const prevLoc =
+    data.driverLocation && typeof data.driverLocation === "object"
+      ? (data.driverLocation as Record<string, unknown>)
+      : null;
+  if (prevLoc && typeof prevLoc.lat === "number" && typeof prevLoc.lng === "number") {
+    const prevUpdatedMs = Number(prevLoc.updatedAt ?? 0);
+    const dtSec = prevUpdatedMs > 0 ? Math.max(1, (currentTimeMs - prevUpdatedMs) / 1000) : 0;
+    if (dtSec > 0 && dtSec < 300) {
+      const jumpKm = haversineKm(prevLoc.lat, prevLoc.lng, lat, lng);
+      const speedKmh = (jumpKm / dtSec) * 3600;
+      // Reject physically impossible teleports (> 5 km jump at > 260 km/h implied speed)
+      if (jumpKm > 5.0 && speedKmh > 260) {
+        console.warn(
+          `[updateDriverLocation] Impossible GPS jump rejected for driver=${request.auth.uid} trip=${tripId}: ${jumpKm.toFixed(2)}km in ${dtSec.toFixed(1)}s (${speedKmh.toFixed(0)} km/h)`
+        );
+        return { ok: true, ignored: "impossible_jump" };
+      }
+    }
+  }
+
+  const locationPayload: Record<string, unknown> = { lat, lng, updatedAt: currentTimeMs };
   if (typeof heading === "number" && heading >= 0) locationPayload.heading = heading;
 
   // Primary write: trip document (customer's live-trip screen reads this via snapshots()).
@@ -4332,19 +4464,26 @@ export const submitBid = guardedOnCall(async (request) => {
       "You must be online to submit bids."
     );
   }
-  const driverStatus = String(
-    driverData.verificationStatus ?? driverData.status ?? ""
-  ).toLowerCase();
-  const isVerified =
-    driverStatus === "verified" ||
-    driverStatus === "approved" ||
-    driverStatus === "active_verified" ||
-    driverData.isVerified === true ||
-    driverData.isProfileVerified === true;
-  if (!isVerified) {
+  const bidEligibility = evaluateDriverOrderAcceptanceEligibility(
+    driverData as Record<string, unknown>,
+    nowMs()
+  );
+  if (!bidEligibility.allowed) {
     throw new HttpsError(
-      "permission-denied",
-      "Only active verified drivers can submit bids."
+      "failed-precondition",
+      bidEligibility.reason ||
+        "Complete your profile verification to continue accepting orders.",
+      {
+        code: bidEligibility.errorCode || PROFILE_INCOMPLETE_ACCEPT_BLOCKED,
+        verificationStatus: String(driverData.verificationStatus ?? ""),
+        reviewGraceGranted: driverData.reviewGraceGranted === true,
+        initialGraceExpiresAtMs: parseServerTimestampMs(
+          driverData.initialGraceExpiresAt
+        ),
+        reviewGraceExpiresAtMs: parseServerTimestampMs(
+          driverData.reviewGraceExpiresAt
+        ),
+      }
     );
   }
 
@@ -4354,19 +4493,21 @@ export const submitBid = guardedOnCall(async (request) => {
     .collection("vehicles")
     .limit(20)
     .get();
-  const bidCompliance = evaluateDriverDocumentCompliance(
-    driverData as Record<string, unknown>,
-    fleetSnapForBid.docs.map((vDoc) => ({
-      id: vDoc.id,
-      data: (vDoc.data() ?? {}) as Record<string, unknown>,
-    }))
-  );
-  if (bidCompliance.isOrderPaused) {
-    throw new HttpsError(
-      "failed-precondition",
-      bidCompliance.pausedReason ||
-        "New orders are paused because a required document expired. Upload a replacement to resume."
+  if (bidEligibility.isVerified) {
+    const bidCompliance = evaluateDriverDocumentCompliance(
+      driverData as Record<string, unknown>,
+      fleetSnapForBid.docs.map((vDoc) => ({
+        id: vDoc.id,
+        data: (vDoc.data() ?? {}) as Record<string, unknown>,
+      }))
     );
+    if (bidCompliance.isOrderPaused) {
+      throw new HttpsError(
+        "failed-precondition",
+        bidCompliance.pausedReason ||
+          "New orders are paused because a required document expired. Upload a replacement to resume."
+      );
+    }
   }
 
   const tripRef = db().collection("trips").doc(String(tripId));
@@ -4410,32 +4551,29 @@ export const submitBid = guardedOnCall(async (request) => {
     activeDoc = fleetSnap.docs.find((vDoc) => vDoc.data()?.isActiveSelected === true);
   }
 
-  if (!activeDoc) {
+  if (!activeDoc && !bidEligibility.isInGrace) {
     throw new HttpsError(
       "failed-precondition",
       "No active vehicle selected for this session. Go offline and select a verified vehicle."
     );
   }
 
-  const activeVData = activeDoc.data() ?? {};
+  const activeVData = activeDoc?.data() ?? {};
   const vStatus = String(activeVData.verificationStatus ?? activeVData.status ?? "").toUpperCase();
   const isVehicleApproved = vStatus === "APPROVED" || vStatus === "VERIFIED" || activeVData.isVerified === true;
-  if (!isVehicleApproved) {
+  if (!isVehicleApproved && !bidEligibility.isInGrace) {
     throw new HttpsError(
       "failed-precondition",
       "Your active vehicle is pending admin approval and cannot submit bids."
     );
   }
 
-  // Low balance guard: Drivers with balance below minWalletBalanceToOnline (< 1.00) cannot submit bids.
+  // Low balance guard: Drivers with seseCredits below minWalletBalanceToOnline (< 1.00) cannot submit bids.
   const walletDoc = await db().collection("wallets").doc(driverId).get();
   const wData = walletDoc.exists ? (walletDoc.data() ?? {}) : {};
-  const mainBal =
-    typeof wData.mainWalletBalance === "number"
-      ? wData.mainWalletBalance
-      : ((typeof wData.balance === "number" ? wData.balance : 0) / 100);
+  const driverCredits = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
   const minBalance = await getMinWalletBalanceToOnline();
-  if (mainBal < minBalance) {
+  if (driverCredits < minBalance) {
     throw new HttpsError(
       "failed-precondition",
       "Your balance is low. Please top up to accept trips."
@@ -4468,8 +4606,18 @@ export const submitBid = guardedOnCall(async (request) => {
     );
   }
 
-  // 2. Validate offered fare against baseline, rounded to nearest 100
-  const baseline = Number(tripData.baselineFare ?? tripData.fareAmount ?? 0);
+  // 2. Validate offered fare against the driver's exact vehicle tier baseline, rounded to nearest 100
+  const vehBaseFares =
+    tripData.vehicleBaseFares && typeof tripData.vehicleBaseFares === "object"
+      ? (tripData.vehicleBaseFares as Record<string, unknown>)
+      : {};
+  const tierSpecificBaseline = Number(
+    vehBaseFares[effectiveDriverCat] ?? 0
+  );
+  const baseline =
+    tierSpecificBaseline > 0
+      ? tierSpecificBaseline
+      : Number(tripData.baselineFare ?? tripData.fareAmount ?? 0);
   const roundedOfferedFare = roundToNearest100(offeredFare, baseline);
   if (baseline > 0 && roundedOfferedFare < baseline) {
     throw new HttpsError(
@@ -4838,6 +4986,17 @@ export const acceptBid = guardedOnCall(async (request) => {
     const driverStatusSnap = await tx.get(db().collection("driver_status").doc(driverId));
     const dsData = driverStatusSnap.exists ? (driverStatusSnap.data() ?? {}) : {};
     const d = driverSnap.exists ? driverSnap.data()! : {};
+    const bidAcceptNow = new Date();
+    const bidDriverEligibility = evaluateDriverOrderAcceptanceEligibility(
+      d as Record<string, unknown>,
+      bidAcceptNow.getTime()
+    );
+    if (!bidDriverEligibility.allowed) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This driver is no longer eligible to accept orders. Please choose another offer."
+      );
+    }
     if (d.isOnline === false || dsData.isOnline === false) {
       throw new HttpsError(
         "failed-precondition",
@@ -4987,6 +5146,21 @@ export const acceptBid = guardedOnCall(async (request) => {
       }),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
+
+    if (bidDriverEligibility.shouldStartInitialGraceClock) {
+      const gracePatch = buildFirstOrderGracePatch(
+        d as Record<string, unknown>,
+        bidAcceptNow
+      );
+      tx.set(
+        db().collection("drivers").doc(driverId),
+        {
+          ...gracePatch,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
 
     const driverStatusRef = db().collection("driver_status").doc(driverId);
     tx.set(
@@ -5787,8 +5961,9 @@ export const confirmCashCancellation = guardedOnCall(async (request) => {
           tx.set(
             custWalletRef,
             {
-              mainWalletBalance: admin.firestore.FieldValue.increment(-fee),
-              balance: admin.firestore.FieldValue.increment(-feeKobo),
+              userId: customerId,
+              seseCredits: admin.firestore.FieldValue.increment(-fee),
+              currency: "NGN",
               updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             },
             { merge: true }
@@ -5822,8 +5997,9 @@ export const confirmCashCancellation = guardedOnCall(async (request) => {
           tx.set(
             driverWalletRef,
             {
-              mainWalletBalance: admin.firestore.FieldValue.increment(fee),
-              balance: admin.firestore.FieldValue.increment(feeKobo),
+              userId: driverId,
+              seseCredits: admin.firestore.FieldValue.increment(fee),
+              currency: "NGN",
               updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             },
             { merge: true }

@@ -1772,9 +1772,9 @@ export const submitDriverOnboarding = guardedOnCall<SubmitDriverOnboardingData>(
           verificationStatus: "pending_review",
           isPendingReview: true,
           isProfileVerified: false,
-          isVehicleVerified: false,
-          canGoOnline: false,
-          isActive: false,
+          ...(old.roadsideOnboardingCompleted === true
+            ? { canGoOnline: true }
+            : { isVehicleVerified: false, canGoOnline: false, isActive: false }),
           rejectionReason: "",
           submittedAt: nowServerTs,
           onboardingStep2CompletedAt: nowIso,

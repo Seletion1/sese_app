@@ -548,6 +548,9 @@ class FirebaseAuthRepository implements AuthRepository {
       debugPrint('FirebaseAuthRepository.signInWithGoogle: Launching mobile GoogleSignIn');
       GoogleSignInAccount? googleUser;
       try {
+        await _googleSignIn.signOut();
+      } catch (_) {}
+      try {
         googleUser = await _googleSignIn.signIn();
       } on PlatformException catch (e) {
         debugPrint('FirebaseAuthRepository._authenticateWithGoogle PlatformException: $e');
