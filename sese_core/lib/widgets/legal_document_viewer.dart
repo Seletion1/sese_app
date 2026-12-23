@@ -49,6 +49,10 @@ class LegalDocumentViewer extends StatelessWidget {
   static Future<void> showPrivacy(BuildContext context, {String? customUrl}) =>
       show(context, LegalDocType.privacy, customUrl: customUrl);
 
+  /// Helper shortcut for Rules & Regulations (Safety & Community Guidelines).
+  static Future<void> showRules(BuildContext context, {String? customUrl}) =>
+      show(context, LegalDocType.rules, customUrl: customUrl);
+
   /// Helper shortcut for Account Deletion policy & request instructions.
   static Future<void> showAccountDeletion(
     BuildContext context, {
@@ -113,7 +117,9 @@ class LegalDocumentViewer extends StatelessWidget {
                           ? Icons.description_outlined
                           : (type == LegalDocType.privacy
                               ? Icons.privacy_tip_outlined
-                              : Icons.person_remove_outlined),
+                              : (type == LegalDocType.rules
+                                  ? Icons.gavel_outlined
+                                  : Icons.person_remove_outlined)),
                       color: theme.primaryColor,
                     ),
                     const SizedBox(width: 12),

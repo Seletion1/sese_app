@@ -126,10 +126,8 @@ void main() {
     await tester.tap(find.byKey(const Key('create_account_submit_button')));
     await tester.pumpAndSettle();
 
-    // Step 1 is the signup form itself; vehicle details moved to
-    // Manage Fleet / Step 2 onboarding.
-    expect(find.text('Step 2: Personal Information'), findsOneWidget);
-    expect(find.text('Vehicle Type'), findsNothing);
+    // Routes directly to the Fast Roadside Quick Driver Setup flow.
+    expect(find.text('Quick Driver Setup'), findsOneWidget);
     expect(find.text('License No.'), findsNothing);
   });
 }

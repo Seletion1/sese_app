@@ -1671,26 +1671,35 @@ class _LiveTripBodyState extends State<_LiveTripBody> {
       child: Stack(
         children: [
           if (trip.status == TripStatus.inProgress)
-            RideCheckTripWatcher(
-              tripId: trip.tripId,
-              isInProgress: true,
-              userUid: FirebaseAuth.instance.currentUser?.uid ?? trip.customerId,
-              userName: trip.customerName.isNotEmpty
-                  ? trip.customerName
-                  : (FirebaseAuth.instance.currentUser?.displayName ??
-                      'SeSe Customer'),
-              userPhone: trip.customerPhone.isNotEmpty
-                  ? trip.customerPhone
-                  : (FirebaseAuth.instance.currentUser?.phoneNumber ?? ''),
-              role: 'customer',
-              pickup: RideCheckPoint(trip.pickupLat, trip.pickupLng),
-              dropoff: RideCheckPoint(trip.dropoffLat, trip.dropoffLng),
-              routePolyline: _routePoints
-                  .map((p) => RideCheckPoint(p.latitude, p.longitude))
-                  .toList(),
-              activeTripDriverUid: trip.driver?.driverId,
-              activeTripDriverName: trip.driver?.fullName,
-              activeTripVehiclePlate: trip.driver?.plateNumber,
+            Builder(
+              builder: (_) {
+                User? authUser;
+                try {
+                  authUser = FirebaseAuth.instance.currentUser;
+                } catch (_) {
+                  authUser = null;
+                }
+                return RideCheckTripWatcher(
+                  tripId: trip.tripId,
+                  isInProgress: true,
+                  userUid: authUser?.uid ?? trip.customerId,
+                  userName: trip.customerName.isNotEmpty
+                      ? trip.customerName
+                      : (authUser?.displayName ?? 'SeSe Customer'),
+                  userPhone: trip.customerPhone.isNotEmpty
+                      ? trip.customerPhone
+                      : (authUser?.phoneNumber ?? ''),
+                  role: 'customer',
+                  pickup: RideCheckPoint(trip.pickupLat, trip.pickupLng),
+                  dropoff: RideCheckPoint(trip.dropoffLat, trip.dropoffLng),
+                  routePolyline: _routePoints
+                      .map((p) => RideCheckPoint(p.latitude, p.longitude))
+                      .toList(),
+                  activeTripDriverUid: trip.driver?.driverId,
+                  activeTripDriverName: trip.driver?.fullName,
+                  activeTripVehiclePlate: trip.driver?.plateNumber,
+                );
+              },
             ),
           // 1. Flexible Live Map View — withdraws upward dynamically as the
           // bottom sheet drags up so Point A → Point B never hides underneath.

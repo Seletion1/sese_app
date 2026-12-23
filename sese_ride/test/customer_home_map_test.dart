@@ -112,7 +112,7 @@ void main() {
       // Drop-off hint text
       expect(find.text('Where to?'), findsOneWidget);
       // Re-detect location button
-      expect(find.byIcon(Icons.my_location), findsOneWidget);
+      expect(find.byIcon(Icons.my_location), findsAtLeastNWidgets(1));
 
       final pickupField = find.widgetWithText(TextField, 'Pickup Location');
       expect(pickupField, findsOneWidget);

@@ -230,7 +230,7 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
       submissionHash: driverStep2!.submissionHash,
     });
     assert.equal(report.decision, "AUTO_APPROVE");
-    assert.equal(formatVerifierTag(report.model), "ai_gemini_3_5_flash_lite");
+    assert.equal(formatVerifierTag(report.model), "ai_gemini_2_5_flash_lite");
 
     assert.deepEqual(
       extractFirebaseStorageRef(

@@ -5,7 +5,7 @@ import 'package:sese_hub/features/verification/presentation/driver_profile_appro
 
 void main() {
   testWidgets(
-      'DriverProfileApprovalsTab renders Ready for Review and Incomplete Sign-Ups filters and switches cleanly',
+      'DriverProfileApprovalsTab renders Human Review Desk filters and switches cleanly',
       (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
@@ -16,17 +16,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('filter_ready_for_review')), findsOneWidget);
-    expect(find.byKey(const Key('filter_incomplete_signups')), findsOneWidget);
-    expect(
-      find.text('No pending driver profiles ready for review.'),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('filter_human_review_desk')), findsOneWidget);
+    expect(find.byKey(const Key('filter_under_review_grace')), findsOneWidget);
+    expect(find.byKey(const Key('filter_unverified_grace')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('filter_incomplete_signups')));
+    await tester.tap(find.byKey(const Key('filter_under_review_grace')));
     await tester.pumpAndSettle();
-
-    expect(find.text('No incomplete driver sign-ups.'), findsOneWidget);
   });
 
   test('DriverVerification separates pending_onboarding from submitted KYC', () {

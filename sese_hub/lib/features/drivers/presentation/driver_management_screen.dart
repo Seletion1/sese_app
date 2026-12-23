@@ -17,6 +17,7 @@ import '../../auth/hub_session_guard.dart';
 import '../../../widgets/ai_review_report_card.dart';
 import '../../../widgets/flag_revoke_verification_dialog.dart';
 import '../../../widgets/hub_sequential_id_text.dart';
+import 'widgets/driver_readiness_admin_card.dart';
 
 /// Driver Management Console & Real-Time Tracking for Sese Hub.
 ///
@@ -584,6 +585,11 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                 ],
               ),
               const SizedBox(height: 10),
+              DriverReadinessAdminCard(
+                driverId: driverId,
+                driverName: fullName,
+                driverData: data,
+              ),
               AiReviewReportCard(data: data, expandable: true),
               SizedBox(
                 width: double.infinity,
@@ -1110,6 +1116,8 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                               color: Theme.of(context).colorScheme.onSurfaceVariant,
                             ),
                           ),
+                        const SizedBox(height: 4),
+                        DriverReadinessStatusChip(driverData: data),
                       ],
                     ),
                   ),

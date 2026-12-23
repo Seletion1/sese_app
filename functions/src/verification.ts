@@ -622,6 +622,9 @@ export const reviewDriverVerification = guardedOnCall<ReviewDriverData>(
               profileStatus: "approved",
               isPendingReview: false,
               isProfileVerified: true,
+              ...(driverData.readinessCompleted === undefined
+                ? { readinessCompleted: false }
+                : {}),
               canGoOnline: isVehicleVerified || driverData.roadsideOnboardingCompleted === true,
               isActive: true,
               complianceBlocked: false,

@@ -175,10 +175,20 @@ class SettingsScreen extends StatelessWidget {
                   tileKey: const Key('settings_terms_tile'),
                   leading: const Icon(Icons.description_outlined,
                       color: AppColors.seseGold),
-                  title: 'Terms of Use',
+                  title: 'Terms & Conditions',
                   infoDescription:
-                      'Read the platform terms, user conditions, and operational policies for SESE.',
+                      'Read the platform terms, user conditions, and operational policies for SeseRide.',
                   onTap: () => LegalDocumentViewer.showTerms(context),
+                ),
+                const Divider(height: 1),
+                SettingsTile(
+                  tileKey: const Key('settings_rules_tile'),
+                  leading: const Icon(Icons.gavel_outlined,
+                      color: AppColors.seseGold),
+                  title: 'Rules & Regulations',
+                  infoDescription:
+                      'Safety & Community Guidelines, prohibited items, ₦50,000 parcel value limit, and conduct rules.',
+                  onTap: () => LegalDocumentViewer.showRules(context),
                 ),
                 const Divider(height: 1),
                 SettingsTile(
@@ -187,7 +197,7 @@ class SettingsScreen extends StatelessWidget {
                       color: AppColors.seseGold),
                   title: 'Privacy Policy',
                   infoDescription:
-                      'Review how SESE handles, encrypts, and protects your personal and location data.',
+                      'Review how SeseRide handles, encrypts, and protects your personal and location data.',
                   onTap: () => LegalDocumentViewer.showPrivacy(context),
                 ),
                 const Divider(height: 1),

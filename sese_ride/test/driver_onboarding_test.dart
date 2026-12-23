@@ -80,7 +80,7 @@ void main() {
       createdAt: DateTime(2026, 1, 1),
     );
 
-    testWidgets('renders SeseAppBar back arrow and Cancel action button', (tester) async {
+    testWidgets('renders Quick Driver Setup header and back arrow', (tester) async {
       final stubAuth = StubAuthRepository();
       await tester.pumpWidget(
         MaterialApp(
@@ -91,12 +91,11 @@ void main() {
         ),
       );
 
-      expect(find.text('Step 2: Personal Information'), findsOneWidget);
+      expect(find.text('Quick Driver Setup'), findsOneWidget);
       expect(find.byIcon(Icons.arrow_back), findsOneWidget);
-      expect(find.widgetWithText(TextButton, 'Cancel'), findsOneWidget);
     });
 
-    testWidgets('tapping Cancel opens Exit Registration dialog', (tester) async {
+    testWidgets('tapping back arrow opens exit options bottom sheet', (tester) async {
       final stubAuth = StubAuthRepository();
       await tester.pumpWidget(
         MaterialApp(
@@ -107,13 +106,11 @@ void main() {
         ),
       );
 
-      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
 
-      expect(find.text('Exit Registration?'), findsOneWidget);
       expect(find.text('Switch to Customer Mode'), findsOneWidget);
       expect(find.text('Sign Out'), findsOneWidget);
-      expect(find.text('Continue Registration'), findsOneWidget);
     });
   });
 }

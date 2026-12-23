@@ -1,6 +1,20 @@
 {
   "indexes": [
     {
+      "collectionGroup": "trainingRides",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "driverUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "sos_alerts",
       "queryScope": "COLLECTION",
       "fields": [

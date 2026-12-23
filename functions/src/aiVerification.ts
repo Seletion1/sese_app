@@ -1626,6 +1626,11 @@ export async function applyAutoApproval(params: {
         aiCheckedAt: now,
         updatedAt: now,
       };
+      // Newly approved drivers must pass the 1-order Driver Readiness Check before live orders.
+      // Existing drivers with an already-set readinessCompleted value are never reset.
+      if (afterData.readinessCompleted === undefined) {
+        payload.readinessCompleted = false;
+      }
       if (pendingPhoto) {
         payload.photoUrl = pendingPhoto;
         payload.selfieUrl = pendingPhoto;

@@ -1,24 +1,29 @@
-/// Types of legal documents in the SESE Ecosystem.
+/// Types of public legal documents in SeseRide.
 enum LegalDocType {
   terms,
   privacy,
+  rules,
   accountDeletion,
 }
 
-/// Global legal copy for SESE Technology LTD.
+/// Public legal documents for SeseRide (SESE Technology LTD).
 ///
-/// All three official URLs are authoritative across in-app viewers,
-/// web hosting (Firebase), and Google Play store listings:
-///   - Terms of Service:  https://sesetech.com/terms
-///   - Privacy Policy:    https://sesetech.com/PrivacyPolicy
-///   - Account Deletion:  https://sesetech.com/delete
+/// Official public URLs:
+///   - Terms & Conditions:   https://sesetech.com/terms
+///   - Privacy Policy:       https://sesetech.com/PrivacyPolicy
+///   - Account Deletion:     https://sesetech.com/delete
 abstract final class LegalDocumentContent {
+  static const String effectiveDate = 'December 23, 2026';
+  static const String documentVersion = '2026.12';
+
   static String titleFor(LegalDocType type) {
     switch (type) {
       case LegalDocType.terms:
-        return 'Terms of Use';
+        return 'Terms & Conditions';
       case LegalDocType.privacy:
         return 'Privacy Policy';
+      case LegalDocType.rules:
+        return 'Rules & Regulations';
       case LegalDocType.accountDeletion:
         return 'Account & Data Deletion';
     }
@@ -30,202 +35,209 @@ abstract final class LegalDocumentContent {
         return termsOfServiceText;
       case LegalDocType.privacy:
         return privacyPolicyText;
+      case LegalDocType.rules:
+        return rulesAndRegulationsText;
       case LegalDocType.accountDeletion:
         return accountDeletionText;
     }
   }
 
   // ─────────────────────────────────────────────────────────────
-  // TERMS OF SERVICE
+  // TERMS & CONDITIONS
   // ─────────────────────────────────────────────────────────────
   static const String termsOfServiceText = '''
-SESE TECHNOLOGY LTD — GLOBAL TERMS OF SERVICE
-Last Updated: November 20, 2026
+SESERIDE (SESE TECHNOLOGY LTD) — TERMS & CONDITIONS
+Effective Date: December 23, 2026 | Version: 2026.12
 Official Web Portal: https://sesetech.com/terms
 
 1. ACCEPTANCE & GOVERNING AGREEMENT
-By creating an account, accessing, or using SESE Technology LTD ("SESE", "Company", "We", "Us") platforms — including SESE Ride (Rider and Driver modes) and the SESE Operations portal — you ("User", "Rider", "Driver", "Partner") agree to be bound by these Terms of Service, our Privacy Policy (https://sesetech.com/PrivacyPolicy), and our Account Deletion Policy (https://sesetech.com/delete). If you do not agree, you must immediately cease accessing or using our services.
+By creating an account, accessing, or using SeseRide ("SeseRide", "SESE Technology LTD", "We", "Us"), you ("User", "Customer", "Sender", "Recipient", "Driver", "Rider") agree to be bound by these Terms & Conditions, our Rules & Regulations (Safety & Community Guidelines), our Privacy Policy (https://sesetech.com/PrivacyPolicy), and our Account & Data Deletion Policy (https://sesetech.com/delete). If you do not agree, you must stop using SeseRide immediately.
 
-2. ACCOUNT REGISTRATION, IDENTITY VERIFICATION & ONE-ACCOUNT POLICY
-• Account Creation Methods: Users may create an account using phone number verification, email and password, or federated OAuth (Google Sign-In). All account credentials are bound to a verified identity.
-• Strict One-Person-One-Account Enforcement: Every user or driver is permitted exactly one account tied to a verified phone number, government ID, and unique device. SESE normalizes and hashes identity credentials (NIN, BVN, Driver's License) via SHA-256 to ensure duplicate prevention without storing raw PII.
-• Driver KYC Requirements: Drivers must maintain a valid driver's license, vehicle registration, roadworthiness certificate, active motor insurance, and complete live facial verification before dispatch eligibility is granted.
-• Anti-Spoofing & Platform Security: GPS spoofing, mock location software, virtual emulators, rooted devices, or modified app binaries are strictly prohibited and result in permanent device bans and fund forfeiture.
+2. ELIGIBILITY, ACCOUNT REGISTRATION & ONE-ACCOUNT POLICY
+• Eligibility: You must be at least 18 years old and legally capable of entering into a binding agreement to register as a driver/rider or use SeseRide independently. Where family or guardian features are offered, participation by minors is permitted only under verified parent/guardian authorization and supervision.
+• Accurate Information & KYC: You agree to provide truthful, accurate, and up-to-date identity and contact details. Drivers/riders must complete identity and vehicle document verification and keep all required documents valid at all times.
+• One Account Per Person: Each person is permitted one SeseRide account linked to their verified identity and phone number. Creating duplicate accounts to evade suspensions, restrictions, or policies is prohibited.
+• Credential & Device Security: You are solely responsible for maintaining the confidentiality of your account credentials and device access. Manipulating location signals, tampering with the app, or using unauthorized software is prohibited and may result in permanent account deactivation.
 
-3. RIDE-HAILING & SYNCHRONIZED FARE BIDDING
-• Intermediary Technology Status: SESE connects passengers with verified independent third-party driver partners. SESE does not own vehicles or operate direct transport services.
-• Synchronized Bidding: On enabled routes, drivers can accept published base fares or submit a counter-bid. Riders receive real-time bids with live countdowns and may accept, decline, or counter-offer. Once accepted, the agreed fare is binding and cannot be modified mid-trip.
+3. ROLE OF THE SESERIDE PLATFORM
+SeseRide is a technology platform that connects customers seeking rides or parcel deliveries with independent drivers and dispatch riders. SeseRide does not own vehicles and is not a direct transport or postal carrier. Customers are responsible for accurate booking details, lawful items, and payment; drivers/riders are independent service providers responsible for safe, lawful, and courteous fulfillment.
 
-4. ON-DEMAND LOGISTICS & COURIER DELIVERY
-• Prohibited Goods: Senders must ensure packages contain no illegal drugs, unregistered firearms, weapons, toxic materials, hazardous goods, stolen items, or counterfeit property. Drivers retain the right to inspect exterior packaging and decline transit.
-• Delivery PIN Verification: Couriers require a secure 4-digit PIN delivered to the recipient, which must be validated before delivery completion. Delivery is not finalized without successful PIN confirmation.
+4. ORDERS, PACKAGING, DELIVERY VERIFICATION & CLAIMS WINDOW
+• Sender Responsibilities: Senders must accurately describe parcel contents, provide correct pickup and drop-off addresses and recipient contact details, and securely package all items to withstand normal transit.
+• Delivery Verification: Deliveries may require proof-of-delivery verification, including a photograph, recipient confirmation, or a secure delivery PIN/code. A delivery is only completed once verification steps are fulfilled.
+• Waiting Time, Failed Delivery & Cancellations: Waiting fees, cancellation rules, and applicable charges are displayed transparently in the app before confirmation. Once a trip or delivery is in progress, in-app cancellation is restricted; if a recipient is unreachable after reasonable attempts, SeseRide Support may authorize return-to-sender at applicable fares. SeseRide reserves the right to cancel or reassign orders for safety, operational, or policy reasons.
+• Claims Reporting Window: Any report of a lost, missing, or damaged item must be submitted through in-app Support Chat within forty-eight (48) hours of completed delivery or scheduled delivery time, together with supporting evidence (such as booking details, photos, and proof of value).
 
-5. PRICING & DIRECT ORDER PAYMENTS
-• Server-Authoritative Pricing: Fares, commission rates, waiting fees, and settlements are calculated strictly by SESE's authoritative backend servers. No client-side fare computation is permitted or honored.
-• Direct Trip Payments: Customer trips are paid directly per booking via Cash or online Card (Paystack checkout). When paid online, trip payments are authorized directly through licensed gateways until trip completion. SESE does not operate a stored-value customer wallet, customer deposits, or withdrawal system.
-• Online Payment Processing: When paying online, payment is authorized directly through Paystack's PCI-DSS compliant checkout. SESE never stores raw card PAN or CVV details. If an online payment declines, the customer must select Cash or retry before trip execution.
+5. PROHIBITED ITEMS, PARCEL VALUE LIMIT & FUTURE INSURANCE
+• Prohibited Items: All users must strictly follow SeseRide's Rules & Regulations regarding prohibited and restricted items (including weapons, hard drugs, hazardous materials, stolen or counterfeit goods, and cash bundles).
+• Maximum Permitted Parcel Value & Standard Coverage Limit: Without a separate optional insurance product, the maximum permitted parcel value and SeseRide's standard platform coverage limit is ₦50,000 (Nigerian Naira), or the equivalent amount in the user's local currency (calculated using SeseRide's applicable in-app exchange rate at the time of booking) for supported countries outside Nigeria. Users must not send items valued above this limit using standard delivery.
+• Future Optional Insurance: If SeseRide introduces optional parcel insurance or extended transit coverage in the future, such coverage will be governed by separate terms and fees presented before purchase.
 
-6. CANCELLATION RULES, WAITING FEES & IN-PROGRESS LOCK
-• Cancellation Before Trip Start: Riders may cancel without fee before a driver arrives at the pickup point.
-• Waiting Fees: If a driver partner arrives at the pickup location and waits beyond the Grace Period (default: 10 minutes), an automated waiting fee (default: ₦20 per minute) accrues dynamically as configured by platform administrators.
-• Strict In-Progress Cancellation Lock: Once a ride is started (status: IN_PROGRESS or pending_customer_approval), in-app cancellation by either rider or driver is strictly locked. The trip must proceed to its destination.
-• Support Intervention: In verifiable emergencies, a SESE Hub Support administrator can cancel the trip.
-• Hub Admin Cancellation: Hub administrators retain the authority to cancel any trip regardless of status and manually settle driver waiting compensation.
+6. PRICING, WALLET, PAYMENTS, DISPUTES & REFUNDS
+• Transparent Pricing: All estimated fares, bidding offers, service fees, waiting fees, and applicable taxes or statutory charges are displayed clearly in the app before you confirm a booking. Once a fare or bid is accepted, it is binding for the agreed route.
+• Payments & Driver Credits: Customers pay for rides and deliveries via the payment methods shown in the app (such as cash or licensed third-party online card/bank checkout). SeseRide does not store raw full payment card numbers. Drivers maintain platform service credits where required to settle applicable platform fees; service credits are non-withdrawable and have no cash value.
+• Zero Off-App Bypass: Users and drivers must not solicit or arrange off-app payments or off-app deliveries to bypass the platform. Off-app arrangements void SeseRide safety tracking and support protection.
+• Payment Disputes — No Confrontation: If a payment fails, is disputed, or a customer refuses to pay, drivers/riders must NEVER argue, fight, threaten, physically confront, or unlawfully detain anyone or their property. Leave safely and report the matter immediately through in-app Support Chat so SeseRide can review and resolve it.
+• Refunds & Adjustments: Eligible refunds or fare adjustments are reviewed by SeseRide Support based on trip records and issued back through the original payment method or applicable account credit.
 
-7. CASH REMITTANCE & DRIVER SESE CREDITS
-• Non-Withdrawable Dispatch Credits: SESE provides Driver Sese Credits strictly as non-withdrawable platform service credits used to settle trip commissions. Sese Credits carry zero cash value, cannot be withdrawn, transferred, or cashed out.
-• Commission Remittance: Drivers collecting cash fares retain the full customer fare and remit platform commission via their Sese Credits balance. Drivers purchase Sese Credits via Paystack checkout. Dispatches are temporarily paused if credits fall below the minimum threshold until topped up.
+7. DRIVER & RIDER VERIFICATION, READINESS & INDEPENDENT STATUS
+Drivers/riders must maintain valid government identification, driver's license (where applicable), vehicle registration, insurance, roadworthiness documentation, active safety permissions, and satisfy SeseRide's platform quality and readiness standards to receive orders. Drivers/riders operate as independent contractors—not employees or agents of SESE Technology LTD—and are solely responsible for their vehicle upkeep, fuel, insurance, licenses, and taxes.
 
-8. DRIVER DISPATCH & COMMISSIONS
-Driver partner orders carry standard base commission rates as configured by platform administrators and settled via non-withdrawable Sese Credits.
+8. SAFETY FEATURES, SOS & GUARDIAN / EMERGENCY CONTACTS
+SeseRide provides assistive safety tools including an in-app SOS button, live trip sharing, and optional emergency/guardian contact alerts. IMPORTANT DISCLAIMER: These features are assistive tools only and depend on mobile network availability, GPS accuracy, and device battery. They do NOT replace official emergency services. In any immediate life-safety emergency, always contact local police, ambulance, or fire services directly (e.g., 112 or 199 in Nigeria, or your local emergency number).
 
-9. IN-APP AUDIO CALLING & CHAT STANDARDS
-• Calling: Powered by WebRTC peer-to-peer encrypted audio with automatic Agora RTC failover when WebRTC signaling fails. Calls operate without exposing private cellular phone numbers. All provider switchovers occur silently with no technical details exposed to users.
-• Trip Chat: Restricted strictly to text messages and image attachments. Audio/voice notes are not permitted in trip chat.
-• Support Chat: Allows text, image attachments, and voice notes (maximum 5MB per audio file). Supported audio formats: AAC, MP3, OGG, Opus, WAV, M4A.
-• Prohibited Conduct: Abusive language, harassment, discriminatory remarks, solicitation of off-platform transactions, or any threats result in immediate account suspension and referral to law enforcement where warranted.
+9. IN-APP COMMUNICATIONS & COMMUNITY STANDARDS
+SeseRide offers in-app voice calling (protecting your personal phone number), trip chat, and in-app Support Chat. All users must treat each other with dignity and respect in full compliance with our Rules & Regulations. Harassment, threats, discrimination, or misuse of personal contact information will result in immediate enforcement action.
 
-10. SAFETY, TELEMETRY & SOS EMERGENCY TOOLS
-SESE continuously monitors route anomalies, geofence violations, and speed irregularities. An in-app SOS Panic Button is available during active trips for both riders and drivers. Activation alerts SESE Hub safety coordinators with live GPS location. SESE is a technology intermediary platform; during immediate life-safety emergencies, users must contact local law enforcement (112/199) and emergency services directly.
+10. INTELLECTUAL PROPERTY
+All rights, title, and interest in the SeseRide name, logo, app design, trademarks, text, graphics, and software belong exclusively to SESE Technology LTD. Subject to your compliance with these Terms, we grant you a limited, non-exclusive, non-transferable, revocable license to use the SeseRide app for its intended lawful purpose.
 
-11. DRIVER PRESENCE, BACKGROUND OPERATION & OVERLAY PERMISSIONS
-• Android: The Driver Quick-Return Bubble (floating overlay badge) is displayed only when a driver is actively online or has an active trip and the app is in the background. This requires SYSTEM_ALERT_WINDOW permission, which is requested exclusively after an explicit prominent disclosure and consent flow. Drivers may toggle this feature at any time in Driver Settings.
-• iOS: Background presence is maintained via Apple Push Notification Service (APNs) Time-Sensitive notifications and Live Activities. No overlay permissions are requested on iOS, ensuring full Apple App Store Guideline 2.5.1 compliance.
+11. LIMITATION OF LIABILITY, DISCLAIMERS & FORCE MAJEURE
+• As-Is Service: To the fullest extent permitted by applicable law, SeseRide is provided on an "as is" and "as available" basis without warranties of uninterrupted or error-free operation.
+• Liability Cap: SeseRide's total liability for any lost or damaged parcel during standard delivery is strictly capped at the verified value of the item up to a maximum of ₦50,000 (Nigerian Naira) or the equivalent amount in the user's local currency (calculated using SeseRide's applicable in-app exchange rate at the time of booking). SeseRide accepts zero liability for prohibited, unlawful, undeclared, or improperly packaged items, or for indirect, incidental, or consequential damages.
+• Force Majeure: SeseRide is not liable for delays, interruptions, or failures caused by events beyond our reasonable control, including natural disasters, severe weather, telecommunications or internet outages, power failures, fuel shortages, government restrictions, strikes, or civil unrest.
 
-12. INDEPENDENT CONTRACTOR STATUS & TAXES
-Driver partners are independent contractors, not employees, agents, or representatives of SESE Technology LTD. Drivers are solely responsible for local, state, and federal tax filings, vehicle maintenance, fuel costs, and applicable licensing fees. SESE makes no guarantees of minimum income or guaranteed dispatch volume.
+12. ACCOUNT SUSPENSION, TERMINATION & DELETION
+You may delete your account at any time via Settings → Legal & Compliance → Account & Data Deletion or at https://sesetech.com/delete, provided no active trip or unresolved obligation is pending. SeseRide reserves the right to warn, suspend, or permanently terminate any account immediately for safety violations, fraud, prohibited items, harassment, or legal compliance requirements.
 
-13. LIMITATION OF LIABILITY
-SESE's liability for damaged or lost courier goods during transit is capped at the declared transit value or a maximum statutory default cap of ₦50,000 NGN, unless additional transit coverage was purchased at checkout. SESE is not liable for consequential, indirect, or punitive damages arising from service unavailability, route deviation, or driver conduct beyond its reasonable control.
+13. GOVERNING LAW, MULTI-COUNTRY COMPLIANCE & DISPUTE RESOLUTION
+These Terms are primarily governed by the laws of the Federal Republic of Nigeria, consistent with applicable consumer-protection principles. For users accessing SeseRide in supported countries outside Nigeria, your use is also subject to applicable local laws and mandatory consumer protections in your jurisdiction. Before initiating formal legal proceedings, you agree to contact SeseRide Support (in-app Support Chat or legal@sesetech.com) to seek a fair internal resolution within thirty (30) days.
 
-14. ACCOUNT DELETION & REGULATORY ARCHIVAL
-Users may delete their account at any time:
-• In-App: Settings → Legal & Compliance → Delete Account. Re-authentication required.
-• Web Portal: https://sesetech.com/delete
-Prerequisites: No active trips or deliveries in progress. After deletion, data is held in a 30-day regulatory soft-archive for audit compliance before permanent PII erasure.
-
-15. DISPUTE RESOLUTION & GOVERNING LAW
-These Terms are governed by the laws of the Federal Republic of Nigeria. Unresolved disputes shall first be escalated to SESE's internal resolution desk (legal@sesetech.com). Disputes not resolved within 30 days shall be submitted to binding arbitration under the Arbitration and Mediation Act, 2023.
-
-16. CONTACT & INQUIRIES
-Legal: legal@sesetech.com | Support: support@sesetech.com
-Privacy Officer: privacy@sesetech.com
-Official Terms: https://sesetech.com/terms
-Privacy Policy: https://sesetech.com/PrivacyPolicy
-Account Deletion: https://sesetech.com/delete
+14. UPDATES TO TERMS & CONTACT INFORMATION
+We may update these Terms periodically to reflect legal, safety, or operational changes. When material changes occur, we will update the Effective Date and version number and notify you in the app. Continued use after notice constitutes acceptance.
+• Support: support@sesetech.com (or in-app Support Chat)
+• Legal Inquiries: legal@sesetech.com
+• Privacy Officer: privacy@sesetech.com
+• Official Web Links: https://sesetech.com/terms | https://sesetech.com/PrivacyPolicy | https://sesetech.com/delete
 ''';
 
   // ─────────────────────────────────────────────────────────────
-  // PRIVACY POLICY
+  // RULES & REGULATIONS (SAFETY & COMMUNITY GUIDELINES)
+  // ─────────────────────────────────────────────────────────────
+  static const String rulesAndRegulationsText = '''
+SESERIDE (SESE TECHNOLOGY LTD) — RULES & REGULATIONS
+(SAFETY & COMMUNITY GUIDELINES)
+Effective Date: December 23, 2026 | Version: 2026.12
+
+SeseRide is built on mutual respect, safety, and trust across Nigeria and every community we serve. Every customer, sender, recipient, driver, and rider must follow these Rules & Regulations at all times. Violations carry strict consequences up to permanent deactivation and legal referral.
+
+1. PROHIBITED & RESTRICTED ITEMS (ZERO TOLERANCE)
+Customers and senders may NOT request delivery of—and drivers/riders may NOT knowingly carry—any of the following:
+• Weapons & Harmful Equipment: Firearms, ammunition, explosives, knives, cutlasses, machetes, daggers, tasers, pepper spray canisters, or any sharp or blunt object intended as a weapon.
+• Hard Drugs & Illicit Substances: Narcotics, cannabis/marijuana (where unlawful), cocaine, heroin, methamphetamine, unprescribed controlled pharmaceuticals, or drug paraphernalia.
+• Hazardous & Dangerous Materials: Flammable liquids or gases, petrol/fuel, fireworks, corrosive chemicals, toxic or biohazardous waste, pressurized gas cylinders, or radioactive materials.
+• Illegal, Stolen & Counterfeit Goods: Stolen property, counterfeit currency, forged identity or legal documents, fake or unregistered drugs/cosmetics, pirated goods, or contraband.
+• Restricted Biological & Regulated Items: Human remains, illegal wildlife or endangered species, live animals (unless expressly permitted in a dedicated service), and unregulated alcohol or tobacco deliveries to minors.
+• Unsecured High-Value Items: Cash bundles, gold or precious metals, jewelry of high value, negotiable bearer instruments, or fragile/perishable goods that are not properly packaged and declared.
+
+• MAXIMUM PARCEL VALUE & STANDARD COVERAGE LIMIT:
+  Without a separate optional insurance product, the maximum permitted parcel value and standard platform coverage limit is ₦50,000 (Nigerian Naira), or the equivalent amount in the user's local currency (calculated using SeseRide's applicable in-app exchange rate at the time of booking) for supported countries outside Nigeria. Do not send items valued above this limit using standard delivery.
+
+• RIGHT TO REFUSE & ESCALATION:
+  Drivers and riders have the full right to safely refuse any parcel they reasonably believe is prohibited, unlawful, tampered with, leaking, or unsafe—without any penalty to their account. SeseRide reserves the right to suspend accounts immediately and cooperate with law enforcement (including Nigerian authorities) whenever unlawful items are suspected.
+
+2. DRIVER & RIDER CODE OF CONDUCT (HOW CUSTOMERS MUST BE TREATED)
+Every SeseRide driver and rider MUST uphold professional, safe, and respectful behavior. Drivers/riders must NOT:
+• Abuse or Harass: Engage in verbal abuse, insults, threats, harassment, intimidation, unwanted personal contact, stalking, or sexual misconduct toward any customer, passenger, or recipient.
+• Fight or Confront Over Payment (STRICT RULE): If a customer fails, refuses, or disputes a payment—or if any disagreement or incident occurs—you must NEVER argue, fight, threaten, physically confront, or unlawfully detain the customer or their property. Leave the situation safely and immediately report the incident through SeseRide's in-app Support Chat so SeseRide can review and resolve it.
+• Discriminate: Discriminate against any person based on tribe/ethnicity, religion, gender, nationality, disability, age, or any other protected characteristic.
+• Tamper With or Withhold Packages: Open, inspect without lawful safety cause, tamper with, damage, steal, or unlawfully withhold a customer's package or belongings.
+• Demand Extra Fees ("Off-App Extortion"): Demand unauthorized cash, extra fees, or compulsory tips outside the official fare displayed in the SeseRide app.
+• Solicit Off-App Business: Solicit or arrange private off-app trips or deliveries with SeseRide customers to bypass the platform (doing so voids safety tracking and support).
+• Drive Unsafely or Illegally: Operate a motorcycle, tricycle, or vehicle while intoxicated, impaired, or fatigued, or violate traffic and road safety laws (including helmet use, speed limits, traffic signals, and valid licensing/documents).
+• Misuse Customer Information: Store, photograph for personal use, call/message outside active trip necessity, or share any customer's or recipient's phone number, home address, or personal details.
+• Falsify Records: Falsify trip start/completion, GPS location status, or proof-of-delivery photos.
+
+3. CUSTOMER CODE OF CONDUCT (HOW DRIVERS & RIDERS MUST BE TREATED)
+Every SeseRide customer, sender, and recipient MUST treat drivers and riders with dignity and fairness. Customers must NOT:
+• Abuse or Threaten: Verbally abuse, insult, threaten, harass, physically assault, unlawfully detain, intimidate, or discriminate against any driver or rider.
+• Coerce or Deceive on Prohibited Items: Attempt to coerce, bribe, or deceive a driver/rider into carrying prohibited or unlawful items, or misrepresent package contents or weight.
+• Commit Payment or Report Fraud: Refuse to pay legitimate in-app fares, initiate fraudulent chargebacks, or submit false safety, damage, or theft reports.
+• Create Unsafe Pickups/Drop-Offs: Request pickups or drop-offs in knowingly dangerous, restricted, or unlawful locations without safe access.
+• Pressure Unsafe Driving or Bypass Safety Steps: Pressure a driver/rider to speed, break traffic laws, ride dangerously, or skip required verification/safety steps (such as delivery PIN handoff or proof-of-delivery photos).
+• Misuse Driver Information: Use a driver's phone number, vehicle details, or personal information for harassment, intimidation, or any non-trip purpose.
+
+4. ENFORCEMENT, REPORTING & FAIR APPEALS
+• Tiered Consequences: Depending on severity and history, violations may result in a formal warning, temporary account suspension, permanent account deactivation, or referral to law enforcement where required by law. Zero-tolerance offenses (violence, sexual misconduct, weapons, hard drugs, theft, or fraud) result in immediate permanent deactivation.
+• How to Report an Incident: Report any safety concern, payment dispute, harassment, prohibited item, or lost/damaged parcel immediately via SeseRide's in-app Support Chat or by emailing support@sesetech.com.
+• Fair Appeal & Review Process: If your account is suspended or deactivated and you believe an error occurred, you may request a fair review through in-app Support Chat or by emailing support@sesetech.com with your registered phone number and any relevant evidence.
+''';
+
+  // ─────────────────────────────────────────────────────────────
+  // PRIVACY POLICY (NDPA 2023 + GOOGLE PLAY + APPLE APP STORE READY)
   // ─────────────────────────────────────────────────────────────
   static const String privacyPolicyText = '''
-SESE TECHNOLOGY LTD — PRIVACY POLICY & DATA SAFETY ADDENDUM
-Last Updated: November 20, 2026
+SESERIDE (SESE TECHNOLOGY LTD) — PRIVACY POLICY
+Effective Date: December 23, 2026 | Version: 2026.12
 Official Web Portal: https://sesetech.com/PrivacyPolicy
 
-1. COMPLIANCE & FRAMEWORKS
-SESE Technology LTD complies with applicable global data privacy frameworks including:
-• Nigeria Data Protection Act, 2023 (NDPA) — enforced by the Nigeria Data Protection Commission (NDPC).
-• Google Play Developer Data Safety Standards (Android).
-• Apple App Store Privacy Nutrition Labels (iOS).
+1. OUR COMMITMENT & COMPLIANCE
+SESE Technology LTD ("SeseRide", "We", "Us") respects your privacy and is committed to protecting your personal data in compliance with the Nigeria Data Protection Act, 2023 (NDPA), overseen by the Nigeria Data Protection Commission (NDPC), as well as Google Play and Apple App Store privacy standards.
 
-2. RUNTIME PERMISSION DISCLOSURES
-• Location (ACCESS_FINE_LOCATION & ACCESS_BACKGROUND_LOCATION):
-  - Driver App: Continuous GPS tracking runs in foreground and background while the driver is online. Used for dispatch matching, live route telemetry, accurate ETA computation, and emergency SOS tracking.
-  - Rider App: Precise location gathered in foreground only to set pickup/drop-off pins and display nearby vehicles. Location is not tracked after trip completion.
-• Contacts (READ_CONTACTS): Accessed exclusively on explicit user tap for "Book for Someone Else" or recipient selection fields. SESE NEVER uploads, harvests, or stores full address books. Only the selected contact's name and phone number are used.
-• Camera & Photos (CAMERA, READ_MEDIA_IMAGES): Required for driver KYC document uploads (license, vehicle papers, liveness selfie), damage claim photographs, proof-of-delivery images, and trip/support chat image attachments.
-• Microphone (RECORD_AUDIO): Used strictly for encrypted in-app WebRTC/Agora VoIP audio calling between riders and drivers, and voice note attachments in Support Chat only.
-• System Alert Window (SYSTEM_ALERT_WINDOW) — Android Only: Enables the Driver Quick-Return Bubble floating overlay badge when a driver is online and the app is backgrounded. Requested exclusively after displaying a full prominent disclosure dialog, as required by Google Play policy. Toggleable by the driver at any time.
-• Push Notifications (POST_NOTIFICATIONS): Used for new order dispatch alerts, trip status updates, payment confirmations, and in-app message notifications.
-• Full-Screen Intent (USE_FULL_SCREEN_INTENT): Displays full-screen incoming order alerts on locked screens for online drivers, ensuring no dispatch is missed.
+2. DATA WE COLLECT
+We collect only the personal data necessary to provide safe, reliable ride-hailing and courier delivery services:
+• Account & Profile Information: Full name, phone number, email address, profile photo, and account identifier.
+• Identity & KYC Verification Data: Government-issued identification details, driver's license, vehicle registration/insurance/roadworthiness documents, date of birth, and live selfie verification—collected strictly for safety, identity verification, and regulatory compliance.
+• Location Data (Foreground & Background):
+  - Foreground Location (All Users): Collected while you use the app to display maps, set accurate pickup and drop-off points, calculate fares and ETAs, and track active trips.
+  - Background Location (Active Drivers & Riders): Collected while a driver/rider is online or on an active trip—even when the app is minimized or the screen is locked—to match nearby orders, provide continuous live trip tracking to customers, update ETAs, and support SOS safety monitoring. Customers are not tracked in the background after trip completion.
+• Camera & Photos: Accessed only when you choose to take or upload a profile photo, identity/vehicle verification documents, proof-of-delivery photos, or support attachments.
+• Contacts (Optional, On Explicit Action Only): Accessed solely when you explicitly tap to select a recipient or emergency contact. SeseRide never uploads, harvests, or stores your full address book.
+• Microphone & Audio (Optional): Used strictly when you place an encrypted in-app voice call, send a voice note in Support Chat, or activate optional emergency SOS audio safety recording during an active emergency.
+• Emergency & Guardian Contact Information: Names, phone numbers, and relationship details of emergency or linked family/guardian contacts that you voluntarily add, used solely to deliver safety alerts and trip-sharing updates.
+• Transaction & Wallet History: Booking amounts, payment status, receipts, currency conversion display, driver service credit history, and dispute records. Card and bank payments are processed securely by licensed third-party payment processors; SeseRide does NOT store raw full payment card numbers or CVV codes.
+• Device, Usage & Diagnostics Data: Push notification token (to deliver order, trip, and safety alerts), app interactions, search history, crash logs, device model, operating system version, and fraud-prevention signals.
+• Floating Overlay Permission (Android Drivers Only): Optional quick-return bubble shown only when a driver is online and switches to another app; requested only after explicit prominent disclosure and toggleable anytime in Settings.
 
-3. GOOGLE PLAY DATA SAFETY DECLARATION & DATA TYPES COLLECTED
-In strict alignment with our Google Play Console Data Safety disclosures, SESE Technology LTD collects the following categories of data. All data is collected directly for legitimate business purposes; No user data is shared with third parties for commercial or advertising purposes:
+3. HOW WE USE YOUR DATA
+We use personal data strictly to:
+• Match customers with nearby drivers/riders and fulfill ride and delivery orders.
+• Calculate and display transparent fares, routes, and live ETAs.
+• Verify user and driver identities to keep the community safe and prevent fraud or duplicate accounts.
+• Power SOS alerts, emergency/guardian notifications, and live safety monitoring.
+• Process payments, issue receipts, resolve disputes, and provide Support Chat assistance.
+• Improve app reliability, diagnose crashes, and meet legal and regulatory obligations.
 
-(1) Personal Info:
-  • Name: Collected for App functionality, Analytics, Developer communications, Fraud prevention/security/compliance, Personalization, and Account management.
-  • Email Address: Collected for App functionality, Analytics, Developer communications, Fraud prevention, Personalization, and Account management.
-  • User IDs: Firebase Authentication UID assigned to each account for App functionality, Security, and Account management.
-  • Address: Physical pickup, destination, and saved addresses for App functionality, Analytics, Fraud prevention, and Personalization.
-  • Phone Number: Verified E.164 phone number collected for Account authentication, 2FA, Fraud prevention, and Driver-Rider contact.
-  • Other Info: Cryptographic SHA-256 hashes of government IDs (NIN, BVN, Driver's License) for Driver KYC duplicate prevention, age/date of birth validation, and vehicle registration numbers.
+4. DATA SHARING — WE DO NOT SELL PERSONAL DATA
+SeseRide does NOT sell, rent, or trade your personal data to third parties or advertisers. We share data only when strictly necessary:
+• Between Customer & Driver During an Active Trip: Relevant trip details (such as first name, pickup/drop-off location, vehicle/plate info, live route, and masked in-app calling/chat) are shared only to complete the active order.
+• Service & Infrastructure Providers: Licensed payment processors, mapping/location providers, and secure cloud/communication providers acting under strict confidentiality and data-processing obligations.
+• Emergency & Guardian Contacts: Shared only when you trigger an SOS alert or enable trip sharing with your chosen contacts.
+• Legal & Law Enforcement Compliance: Disclosed when required by applicable law, valid court order, or to protect life, safety, or investigate suspected illegal items or fraud.
 
-(2) Financial Info:
-  • User Payment Info: Paystack tokenized card reference keys for direct trip payments and driver Sese Credits purchases for App functionality, Fraud prevention, and Account management. SESE never stores raw card PAN or CVV.
-  • Purchase History: Direct ride fares, courier deliveries, Sese Credits purchases, and transaction receipts for App functionality, Accounting, Analytics, and Legal compliance.
+5. DATA RETENTION & ACCOUNT DELETION
+You can delete your SeseRide account and personal data at any time:
+• In-App (Instant Request): Open Settings → Legal & Compliance → Account & Data Deletion, then tap Delete Account and re-authenticate.
+• Web Portal: Visit https://sesetech.com/delete.
+• Email Request (If You Cannot Access the App): Email support@sesetech.com from your registered email address with your registered phone number.
 
-(3) Location:
-  • Approximate Location: Coarse geographic fix used for regional service availability, city-level analytics, and initial map center.
-  • Precise Location: Real-time high-accuracy GPS coordinates collected during active sessions (and in background for online drivers) for live dispatch matching, turn-by-turn routing, ETA calculation, and SOS emergency safety monitoring.
+What Is Deleted vs. Temporarily Retained:
+• Permanently Deleted: Your profile details (name, email, phone number, photo, saved addresses), login credentials, push tokens, chat/media attachments, and device identifiers are permanently erased upon completion of the deletion process.
+• Temporarily Retained for Legal Compliance: Minimal financial transaction records, receipts, and safety/dispute records are retained in an access-restricted archive strictly for the period required by Nigerian financial, tax, anti-money laundering, or law-enforcement obligations (including an initial 30-day regulatory archive window), after which personal identifiers are permanently purged or anonymized.
 
-(4) Messages:
-  • Other In-App Messages: Rider-driver in-trip chat messages and customer support conversations collected for App functionality, Customer support, Safety, and Dispute resolution.
+6. YOUR DATA PROTECTION RIGHTS (NDPA 2023)
+Under the Nigeria Data Protection Act, 2023 (and comparable local privacy laws where applicable), you have the right to:
+• Access a copy of the personal data we hold about you.
+• Correct or update inaccurate or incomplete personal information.
+• Request deletion (erasure) of your account and personal data.
+• Withdraw consent for optional permissions (such as location, camera, microphone, or notifications) at any time via device or app settings.
+• Restrict or object to certain processing of your personal data.
+• Request data portability in a structured, commonly used format.
+• Lodge a complaint with the Nigeria Data Protection Commission (NDPC) or your local data protection authority.
+To exercise any of these rights, contact our Data Protection Officer at privacy@sesetech.com.
 
-(5) Photos and Videos:
-  • Photos: Driver license images, vehicle inspection photos, proof-of-delivery parcel photos, user avatar profile photos, and support claim documentation. Data collection is required for App functionality, KYC verification, Fraud prevention, and Account management.
+7. CHILDREN'S PRIVACY
+SeseRide is not intended for children under the age of 18, and we do not knowingly collect personal data from minors without verified parent/guardian authorization where family safety controls apply. If you believe a child has provided personal data without authorization, contact privacy@sesetech.com immediately so we can remove it.
 
-(6) Audio Files:
-  • Voice or Sound Recordings: VoIP voice audio during active in-app calls between rider and driver (WebRTC/Agora RTC) and recorded voice notes submitted in Support Chat for App functionality, Communications, and Quality assurance.
+8. SECURITY MEASURES
+We protect your personal data using industry-standard administrative, technical, and physical safeguards—including encryption in transit, strict role-based access controls, and secure cloud storage. While no digital system can guarantee absolute security, we continuously monitor and improve our protections.
 
-(7) Contacts:
-  • Contacts: Accessed strictly via the native system contact picker on explicit user action ("Book for Someone Else" / "Package Recipient"). Only the chosen contact's name and telephone number are utilized. No bulk contact harvesting or address book storage occurs.
-
-(8) Files and Docs:
-  • Files and Docs: Driver vehicle registration papers, roadworthiness certificates, commercial insurance documents, and exported transaction receipts for App functionality, Driver verification, and Regulatory compliance.
-
-(9) App Activity:
-  • App Interactions: Order dispatch requests, fare bidding interactions, trip acceptance, ratings, and reviews collected for App functionality, Analytics, and Fraud prevention.
-  • In-App Search History: Address search queries and recently visited locations collected for App functionality, Personalization, and Auto-complete convenience.
-
-(10) Web Browsing:
-  • Web Browsing History: In-app WebView browsing events strictly associated with Paystack 3D-Secure card verification, bank authorization flows, and official legal portals (sesetech.com).
-
-(11) App Info and Performance:
-  • Crash Logs: Automated crash reports, exceptions, and memory diagnostics collected for reliability and software stabilization.
-  • Diagnostics: Network latency, audio call signaling quality, and service response timing collected for app performance optimization.
-  • Other App Performance Data: App launch duration, frame rendering performance, and device battery/memory telemetry.
-
-(12) Device or Other IDs:
-  • Device or Other IDs: App installation identifier, push notification delivery identifier, device manufacturer, model, and OS version collected for App functionality, Push notifications, Device binding, Fraud prevention, and Account management.
-
-4. DATA ENCRYPTION & SECURITY PRACTICES
-• Encrypted in Transit: All network communications between the mobile application and SESE backend servers are strictly encrypted using Transport Layer Security (TLS 1.3).
-• Account Creation Methods: SESE supports account creation via username (email/phone) and password, as well as federated sign-in (Google Sign-In).
-• Independent Third-Party Sharing: SESE declares "No data shared with third parties" on Google Play. Data is processed solely by certified cloud infrastructure processors (Google Cloud Platform and Paystack) under strict data processing agreements.
-• Identifier Masking: Government identification numbers (NIN, BVN, Driver's License) are converted to SHA-256 cryptographic hashes before database persistence. Raw identity numbers are never stored on SESE servers.
-• Fare Tamper Protection: Fares and financial calculations use rotating 256-bit HMAC signatures to guarantee server authority.
-
-5. THIRD-PARTY INFRASTRUCTURE PROCESSORS
-• Payments: Paystack (PCI-DSS Level 1 Certified).
-• Maps & Geocoding: Google Maps Platform and OpenStreetMap tiles.
-• Audio Calling: Peer-to-peer real-time audio and relay fallback.
-• Backend & Cloud Compute: Managed Google Cloud infrastructure for database storage, serverless execution, push delivery, and crash diagnostics.
-• Transactional Communications: Resend transactional mail service (for administrative emails and OTP delivery).
-
-6. DATA RETENTION & ACCOUNT DELETION
-Users have the absolute right to delete their SESE account and associated personal data at any time:
-• In-App: Settings → Legal & Compliance → Delete Account
-• Official Web Deletion Portal: https://sesetech.com/delete
-• Regulatory Soft-Archive Retention: In accordance with Nigerian financial anti-money laundering and tax regulations, financial ledger records, transaction receipts, and driver commission settlement history are maintained in an access-restricted soft-archive for thirty (30) days prior to permanent, irreversible PII erasure.
-
-7. YOUR RIGHTS UNDER NDPA & GDPR
-Under the Nigeria Data Protection Act (NDPA) 2023, users enjoy the right to:
-• Access: Request a copy of personal information maintained by SESE.
-• Rectification: Correct inaccurate or incomplete profile data.
-• Erasure: Request permanent deletion of your account and personal records.
-• Restriction: Restrict processing of personal data under disputed circumstances.
-• Portability: Receive personal data in a structured, machine-readable format.
-To exercise your rights, email our Data Protection Officer at: privacy@sesetech.com
-
-8. CHILDREN'S PRIVACY
-SESE services are strictly restricted to individuals aged 18 years and older. We do not knowingly collect, solicit, or process personal data from minors.
-
-9. PRIVACY OFFICER & OFFICIAL LINKS
+9. UPDATES & CONTACT INFORMATION
+We may update this Privacy Policy from time to time and will post the updated Effective Date and version in the app and on our website.
 • Data Protection Officer: privacy@sesetech.com
 • Customer Support: support@sesetech.com
-• Official Terms of Service: https://sesetech.com/terms
 • Official Privacy Policy: https://sesetech.com/PrivacyPolicy
+• Official Terms & Conditions: https://sesetech.com/terms
 • Official Account Deletion Portal: https://sesetech.com/delete
 ''';
 
@@ -233,62 +245,34 @@ SESE services are strictly restricted to individuals aged 18 years and older. We
   // ACCOUNT & DATA DELETION POLICY
   // ─────────────────────────────────────────────────────────────
   static const String accountDeletionText = '''
-SESE TECHNOLOGY LTD — ACCOUNT & DATA DELETION POLICY
-Last Updated: November 20, 2026
+SESERIDE (SESE TECHNOLOGY LTD) — ACCOUNT & DATA DELETION POLICY
+Effective Date: December 23, 2026 | Version: 2026.12
 Official Deletion Portal: https://sesetech.com/delete
 
 1. RIGHT TO DELETION
-You have the right to request deletion of your SESE account, profile, and all associated personal data at any time, in compliance with the Nigeria Data Protection Act, 2023 (NDPA) and Google Play Developer Policy.
+You have the right to delete your SeseRide account, profile, and associated personal data at any time in accordance with the Nigeria Data Protection Act, 2023 (NDPA), Google Play policy, and Apple App Store guidelines.
 
 2. HOW TO REQUEST DELETION
+• Option A — In-App: Go to Settings → Legal & Compliance → Account & Data Deletion, scroll to the bottom, and tap Delete Account. You will be asked to re-authenticate to confirm your identity.
+• Option B — Online Web Portal: Visit https://sesetech.com/delete and submit your registered phone number or email address. Our team will verify your request and process it within 24–48 business hours.
+• Option C — Email Support: Email support@sesetech.com from your registered email address with the subject "Account Deletion Request" and your registered phone number.
 
-OPTION A — In-App (Instant Workflow):
-Navigate to: Settings → Legal & Compliance → Account & Data Deletion, then scroll to the bottom and select Delete Account.
-You will be required to re-authenticate (email/password or Google Sign-In) and confirm your intent. The in-app workflow verifies all financial prerequisites in real time before initiating deletion.
+3. WHAT IS DELETED VS. RETAINED
+• Permanently Erased: Full name, email address, phone number, saved addresses, profile photo, login credentials, push notification tokens, chat logs, voice notes, and delivery photos.
+• Temporary Regulatory Retention: To comply with Nigerian financial, tax, anti-money laundering, and safety laws, minimal transaction receipts, settlement summaries, and safety/dispute records are kept in an access-restricted archive for an initial thirty (30) days (or longer only where required by law), after which personal identifiers are permanently purged or irrevocably anonymized.
 
-OPTION B — Online Web Portal:
-Visit https://sesetech.com/delete and submit your registered phone number or email address. Our compliance desk will verify your identity and process the request within 24–48 business hours.
+4. PREREQUISITES FOR DELETION
+To protect all parties, your account can be deleted once:
+• No active trip or courier delivery is currently in progress.
+• No outstanding platform debt balance remains (₦0.00).
+• No active safety investigation or unresolved payment dispute is pending.
 
-OPTION C — Email Request:
-Send a request from your registered email to: support@sesetech.com
-Subject: Account Deletion Request — [Your Registered Phone Number]
+5. AFTER DELETION
+Your login access is revoked immediately. Deleted accounts cannot be reactivated; if you choose to return later, you will need to create a new account and complete verification again.
 
-3. DATA ERASURE & REGULATORY RETENTION
-• Immediate Erasure (upon deletion execution):
-  - Personal info: Full name, email address, physical addresses, saved locations, profile avatar photo, and push notification tokens.
-  - Authentication credentials: Email/password records or federated Google Sign-In linkage in Firebase Authentication.
-  - Identity records: SHA-256 hashed phone, NIN, BVN, and Driver's License uniqueness records.
-  - Media & Communications: Rider-driver in-app chat logs, support chats, voice recordings, and delivery proof photos.
-  - Device telemetry: FCM tokens, device identifiers, and recent search history.
-
-• 30-Day Regulatory Retention (Soft-Archive):
-  - In compliance with statutory anti-money laundering (AML), tax, and financial accounting laws in the Federal Republic of Nigeria, completed transaction ledgers, fare invoices, and driver commission settlement summaries are held in an encrypted, access-restricted soft-archive for thirty (30) days.
-  - Following the 30-day archival period, all retained financial records are permanently purged or irrevocably anonymized such that personal re-identification is mathematically impossible.
-
-• Driver-Specific Retention:
-  - Vehicle registration certificates, insurance documents, and roadworthiness records associated with completed trips are archived for the statutory minimum period.
-
-4. MANDATORY PREREQUISITES FOR DELETION
-Your account cannot be deleted until ALL of the following conditions are met:
-• No active trips or courier deliveries currently in progress.
-• Zero outstanding platform debt balance (₦0.00).
-• No unresolved disputes or fraud investigations flagged by SESE Compliance.
-
-5. WHAT HAPPENS AFTER DELETION
-• Your account is immediately deactivated; login access is permanently revoked.
-• Your phone number and email become eligible for re-registration after the 30-day archival window.
-• Any residual anonymized analytics data (trip counts, aggregate route metrics) may be retained indefinitely in de-identified form for platform improvement.
-• You will receive a final confirmation email confirming that your account has been scheduled for deletion.
-
-6. REACTIVATION POLICY
-Deleted accounts cannot be reactivated. If you wish to use SESE services after deletion, you must register a new account subject to full KYC re-verification.
-
-7. CONTACT & COMPLIANCE
-For deletion requests, inquiries, or to exercise NDPA data rights:
+6. CONTACT
 • Customer Support: support@sesetech.com
 • Data Protection Officer: privacy@sesetech.com
-• Official Web Deletion Portal: https://sesetech.com/delete
-• Official Privacy Policy: https://sesetech.com/PrivacyPolicy
-• Official Terms of Service: https://sesetech.com/terms
+• Official Deletion Portal: https://sesetech.com/delete
 ''';
 }

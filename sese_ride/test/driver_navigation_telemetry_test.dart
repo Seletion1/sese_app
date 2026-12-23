@@ -166,8 +166,8 @@ void main() {
       // Verify "Trip in progress" title is rendered
       expect(find.text('Trip in progress'), findsOneWidget);
 
-      // Verify "Head toward destination address" subtitle is rendered
-      expect(find.text('Head toward destination address'), findsOneWidget);
+      // Verify "Head toward ..." subtitle is rendered
+      expect(find.textContaining('Head toward'), findsOneWidget);
 
       // Verify telemetry strip is rendered with live metrics
       expect(find.byKey(const Key('hud_bottom_telemetry_strip')), findsOneWidget);

@@ -2,10 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sese_core/sese_core.dart';
 
-/// Comprehensive legal compliance tests verifying all 3 official SESE URLs:
-///   - Terms of Service:  https://sesetech.com/terms
-///   - Privacy Policy:    https://sesetech.com/PrivacyPolicy
-///   - Account Deletion:  https://sesetech.com/delete
+/// Comprehensive legal compliance tests verifying all official SeseRide legal
+/// documents, URLs, guardrails (no internal/secret leakage), and viewer UI.
 void main() {
   group('LegalTermsConfig & URLs', () {
     test('default config points to all 3 official sesetech.com URLs', () {
@@ -42,145 +40,122 @@ void main() {
     });
   });
 
-  group('LegalDocumentContent — Terms of Service', () {
-    test('contains all 3 official URLs embedded in terms text', () {
+  group('LegalDocumentContent — Guardrails (Zero Internal Leakage)', () {
+    test('no legal document leaks internal systems, secrets, or admin portals', () {
+      final allDocs = [
+        LegalDocumentContent.termsOfServiceText,
+        LegalDocumentContent.rulesAndRegulationsText,
+        LegalDocumentContent.privacyPolicyText,
+        LegalDocumentContent.accountDeletionText,
+      ].join('\n');
+
+      for (final forbidden in [
+        'sese_hub',
+        'SESE Hub',
+        'Hub Admin',
+        'SHA-256',
+        'HMAC',
+        'WebRTC',
+        'Agora',
+        'Firebase',
+        'FCM',
+        'Resend',
+        'IN_PROGRESS',
+        'pending_customer_approval',
+        'SYSTEM_ALERT_WINDOW',
+        'ACCESS_FINE_LOCATION',
+        'ACCESS_BACKGROUND_LOCATION',
+      ]) {
+        expect(
+          allDocs,
+          isNot(contains(forbidden)),
+          reason: 'Public legal text must not leak internal term: $forbidden',
+        );
+      }
+    });
+  });
+
+  group('LegalDocumentContent — Terms & Conditions', () {
+    test('contains all 3 official URLs and December 2026 effective date', () {
       final terms = LegalDocumentContent.termsOfServiceText;
-      // Official URLs
+      expect(terms, contains('December 23, 2026'));
       expect(terms, contains('https://sesetech.com/terms'));
       expect(terms, contains('https://sesetech.com/PrivacyPolicy'));
       expect(terms, contains('https://sesetech.com/delete'));
     });
 
-    test('contains all required platform business rules', () {
+    test('contains required business, liability, and safety clauses', () {
       final terms = LegalDocumentContent.termsOfServiceText;
       expect(terms, contains('SESE TECHNOLOGY LTD'));
-      expect(terms, contains('DIRECT ORDER PAYMENTS'));
-      expect(terms, contains('SESE CREDITS'));
-      expect(terms, contains('CANCELLATION'));
-      expect(terms, contains('WAITING FEE'));
-      expect(terms, contains('BIDDING'));
-      expect(terms, contains('KYC'));
-      expect(terms, contains('SHA-256'));
-      expect(terms, contains('IN_PROGRESS'));
-      expect(terms, contains('WebRTC'));
-      expect(terms, contains('Agora'));
-      expect(terms, contains('SOS'));
-      expect(terms, contains('SYSTEM_ALERT_WINDOW'));
-      expect(terms, contains('30-day regulatory soft-archive'));
+      expect(terms, contains('₦50,000'));
+      expect(terms, contains('local currency'));
+      expect(terms, contains('forty-eight (48) hours'));
+      expect(terms, contains('Support Chat'));
+      expect(terms, contains('NEVER argue, fight'));
+      expect(terms, contains('do NOT replace official emergency services'));
+      expect(terms, contains('Federal Republic of Nigeria'));
     });
 
     test('title is correct', () {
-      expect(LegalDocumentContent.titleFor(LegalDocType.terms), 'Terms of Use');
+      expect(
+        LegalDocumentContent.titleFor(LegalDocType.terms),
+        'Terms & Conditions',
+      );
+    });
+  });
+
+  group('LegalDocumentContent — Rules & Regulations', () {
+    test('covers prohibited items, ₦50,000 cap, conduct rules, and appeals', () {
+      final rules = LegalDocumentContent.rulesAndRegulationsText;
+      expect(rules, contains('PROHIBITED & RESTRICTED ITEMS'));
+      expect(rules, contains('Weapons & Harmful Equipment'));
+      expect(rules, contains('Hard Drugs & Illicit Substances'));
+      expect(rules, contains('Hazardous & Dangerous Materials'));
+      expect(rules, contains('₦50,000'));
+      expect(rules, contains('local currency'));
+      expect(rules, contains('Fight or Confront Over Payment'));
+      expect(rules, contains('Support Chat'));
+      expect(rules, contains('CUSTOMER CODE OF CONDUCT'));
+      expect(rules, contains('Fair Appeal & Review Process'));
+    });
+
+    test('title is correct', () {
+      expect(
+        LegalDocumentContent.titleFor(LegalDocType.rules),
+        'Rules & Regulations',
+      );
     });
   });
 
   group('LegalDocumentContent — Privacy Policy', () {
-    test('contains all 3 official URLs in privacy policy', () {
+    test('contains all 3 official URLs and NDPA 2023 + store disclosures', () {
       final privacy = LegalDocumentContent.privacyPolicyText;
+      expect(privacy, contains('December 23, 2026'));
       expect(privacy, contains('https://sesetech.com/PrivacyPolicy'));
       expect(privacy, contains('https://sesetech.com/delete'));
       expect(privacy, contains('https://sesetech.com/terms'));
-    });
-
-    test('discloses all Android runtime permissions', () {
-      final privacy = LegalDocumentContent.privacyPolicyText;
-      expect(privacy, contains('ACCESS_FINE_LOCATION'));
-      expect(privacy, contains('ACCESS_BACKGROUND_LOCATION'));
-      expect(privacy, contains('READ_CONTACTS'));
-      expect(privacy, contains('RECORD_AUDIO'));
-      expect(privacy, contains('SYSTEM_ALERT_WINDOW'));
-      expect(privacy, contains('POST_NOTIFICATIONS'));
-      expect(privacy, contains('USE_FULL_SCREEN_INTENT'));
-      expect(privacy, contains('CAMERA'));
-    });
-
-    test('covers NDPA, encryption, and third-party processors', () {
-      final privacy = LegalDocumentContent.privacyPolicyText;
-      expect(privacy, contains('Nigeria Data Protection Act'));
-      expect(privacy, contains('TLS 1.3'));
-      expect(privacy, contains('SHA-256'));
-      expect(privacy, contains('Paystack'));
-      expect(privacy, contains('Google Maps Platform'));
-      expect(privacy, contains('Agora RTC'));
-      expect(privacy, contains('Firebase'));
-    });
-
-    test('declares all 11 Google Play Data Safety categories and sub-types', () {
-      final privacy = LegalDocumentContent.privacyPolicyText;
-      // 1. Personal Info
-      expect(privacy, contains('Personal Info:'));
-      expect(privacy, contains('Name:'));
-      expect(privacy, contains('Email Address:'));
-      expect(privacy, contains('User IDs:'));
-      expect(privacy, contains('Address:'));
-      expect(privacy, contains('Phone Number:'));
-      expect(privacy, contains('Other Info:'));
-
-      // 2. Financial Info
-      expect(privacy, contains('Financial Info:'));
-      expect(privacy, contains('User Payment Info:'));
-      expect(privacy, contains('Purchase History:'));
-
-      // 3. Location
-      expect(privacy, contains('Approximate Location:'));
-      expect(privacy, contains('Precise Location:'));
-
-      // 4. Messages
-      expect(privacy, contains('Other In-App Messages:'));
-
-      // 5. Photos and Videos
-      expect(privacy, contains('Photos and Videos:'));
-
-      // 6. Audio Files
-      expect(privacy, contains('Audio Files:'));
-      expect(privacy, contains('Voice or Sound Recordings:'));
-
-      // 7. Contacts
-      expect(privacy, contains('Contacts:'));
-
-      // 8. Files and Docs
-      expect(privacy, contains('Files and Docs:'));
-
-      // 9. App Activity
-      expect(privacy, contains('App Activity:'));
-      expect(privacy, contains('App Interactions:'));
-      expect(privacy, contains('In-App Search History:'));
-
-      // 10. Web Browsing
-      expect(privacy, contains('Web Browsing:'));
-
-      // 11. App Info and Performance
-      expect(privacy, contains('Crash Logs:'));
-      expect(privacy, contains('Diagnostics:'));
-      expect(privacy, contains('Other App Performance Data:'));
-
-      // 12. Device or Other IDs
-      expect(privacy, contains('Device or Other IDs:'));
-
-      // Data safety practices
-      expect(privacy, contains('No user data is shared with third parties'));
-      expect(privacy, contains('Encrypted in Transit'));
-      expect(privacy, contains('Google Sign-In'));
+      expect(privacy, contains('Nigeria Data Protection Act, 2023'));
+      expect(privacy, contains('Nigeria Data Protection Commission (NDPC)'));
+      expect(privacy, contains('Background Location'));
+      expect(privacy, contains('does NOT sell'));
+      expect(privacy, contains('does NOT store raw full payment card numbers'));
+      expect(privacy, contains('privacy@sesetech.com'));
     });
 
     test('title is correct', () {
-      expect(LegalDocumentContent.titleFor(LegalDocType.privacy), 'Privacy Policy');
+      expect(
+        LegalDocumentContent.titleFor(LegalDocType.privacy),
+        'Privacy Policy',
+      );
     });
   });
 
   group('LegalDocumentContent — Account Deletion Policy', () {
-    test('contains all 3 official URLs in deletion policy', () {
-      final deletion = LegalDocumentContent.accountDeletionText;
-      expect(deletion, contains('https://sesetech.com/delete'));
-      expect(deletion, contains('https://sesetech.com/PrivacyPolicy'));
-      expect(deletion, contains('https://sesetech.com/terms'));
-    });
-
     test('covers NDPA rights, prerequisites, and 30-day retention', () {
       final deletion = LegalDocumentContent.accountDeletionText;
       expect(deletion, contains('ACCOUNT & DATA DELETION POLICY'));
-      expect(deletion, contains('Nigeria Data Protection Act'));
-      expect(deletion, contains('30-Day Regulatory Retention'));
+      expect(deletion, contains('Nigeria Data Protection Act, 2023'));
+      expect(deletion, contains('thirty (30) days'));
       expect(deletion, contains('₦0.00'));
       expect(deletion, contains('support@sesetech.com'));
       expect(deletion, contains('privacy@sesetech.com'));
@@ -195,7 +170,7 @@ void main() {
   });
 
   group('LegalDocumentViewer Widget', () {
-    testWidgets('renders Terms of Use title cleanly', (tester) async {
+    testWidgets('renders Terms & Conditions title cleanly', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(body: LegalDocumentViewer(type: LegalDocType.terms)),
@@ -203,12 +178,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Terms of Use'), findsOneWidget);
+      expect(find.text('Terms & Conditions'), findsOneWidget);
       expect(
         find.text('Official SESE Technology LTD Compliance Document'),
         findsOneWidget,
       );
       expect(find.byType(SelectableText), findsOneWidget);
+    });
+
+    testWidgets('renders Rules & Regulations title and icon cleanly', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: LegalDocumentViewer(type: LegalDocType.rules)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rules & Regulations'), findsOneWidget);
+      expect(find.byIcon(Icons.gavel_outlined), findsOneWidget);
     });
 
     testWidgets('renders Privacy Policy title and icon cleanly', (tester) async {
@@ -226,16 +213,14 @@ void main() {
     testWidgets('renders Account Deletion title and icon cleanly', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
-          home: Scaffold(body: LegalDocumentViewer(type: LegalDocType.accountDeletion)),
+          home: Scaffold(
+            body: LegalDocumentViewer(type: LegalDocType.accountDeletion),
+          ),
         ),
       );
       await tester.pumpAndSettle();
 
       expect(find.text('Account & Data Deletion'), findsOneWidget);
-      expect(
-        find.text('Official SESE Technology LTD Compliance Document'),
-        findsOneWidget,
-      );
       expect(find.byIcon(Icons.person_remove_outlined), findsOneWidget);
     });
   });

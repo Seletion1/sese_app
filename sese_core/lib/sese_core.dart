@@ -35,6 +35,8 @@ export 'widgets/ride_check_prompt_sheet.dart';
 export 'services/turn_by_turn_navigation_engine.dart';
 export 'models/pricing_config.dart';
 export 'models/driver_verification.dart';
+export 'models/driver_readiness.dart';
+export 'services/driver_readiness_service.dart';
 export 'models/field_review_status.dart';
 export 'models/trip_estimate.dart';
 export 'models/user_model.dart';

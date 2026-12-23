@@ -27,6 +27,10 @@ import {
   parseServerTimestampMs,
   PROFILE_INCOMPLETE_ACCEPT_BLOCKED,
 } from "./driverOnboardingGrace";
+import {
+  getDriverReadinessConfig,
+  isDriverBlockedByReadiness,
+} from "./driverReadiness";
 
 /**
  * Live dispatch state machine (server-authoritative).
@@ -1853,6 +1857,7 @@ async function findNearestDrivers(
     .limit(tuning.candidateLimit)
     .get();
 
+  const readinessConfig = await getDriverReadinessConfig();
   const ranked: NearbyDriver[] = [];
   for (const doc of snap.docs) {
     if (attempted.includes(doc.id)) continue;
@@ -1861,6 +1866,13 @@ async function findNearestDrivers(
     if (customerId && doc.id === customerId) continue;
 
     const data = doc.data();
+
+    // Driver Readiness Check gate: skip newly approved drivers until they pass
+    // the 1-order practice ride (unblocked immediately if admin disables feature
+    // or for legacy drivers without readinessCompleted === false).
+    if (isDriverBlockedByReadiness(data as Record<string, unknown>, readinessConfig)) {
+      continue;
+    }
 
     // Document expiry dispatch pause: check driver profile + vehicles (with Hub admin override)
     if (data.compliancePaused === true) {
@@ -2879,6 +2891,14 @@ export const acceptTrip = guardedOnCall(async (request) => {
       );
     }
     const claimer = driverDocSnap.data()!;
+    const readinessConfig = await getDriverReadinessConfig();
+    if (isDriverBlockedByReadiness(claimer as Record<string, unknown>, readinessConfig)) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Complete your 1-order Readiness Check practice ride before accepting live customer orders.",
+        { code: "DRIVER_READINESS_REQUIRED" }
+      );
+    }
     const txNow = new Date();
     const txEligibility = evaluateDriverOrderAcceptanceEligibility(
       claimer as Record<string, unknown>,

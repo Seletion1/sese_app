@@ -42,6 +42,7 @@ import 'earnings_screen.dart';
 import '../services/earnings_service.dart';
 import 'widgets/verification_banner.dart';
 import 'widgets/roadside_grace_helpers.dart';
+import 'widgets/driver_readiness_flow.dart';
 
 class _ProfileVerificationCheck {
   final bool isVerified;
@@ -2673,6 +2674,35 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 12),
                               child: _buildOnlineHeader(),
+                            ),
+                            DriverReadinessBannerAndFlow(
+                              driverId: widget.driverId.isNotEmpty &&
+                                      widget.driverId != 'current_driver'
+                                  ? widget.driverId
+                                  : (widget.user?.uid ??
+                                      fb.FirebaseAuth.instance.currentUser?.uid ??
+                                      widget.driverId),
+                              isOnline: _isOnline,
+                              isHomeTabActive: widget.isHomeTabActive,
+                              hasActiveTrip: active != null,
+                              currentPosition: _lastGpsPosition ?? _driverPosition,
+                              onOpenWallet: () async {
+                                final effectiveUser = widget.user ??
+                                    AppUser(
+                                      uid: widget.driverId,
+                                      fullName: 'Driver',
+                                      email: '',
+                                      phoneNumber: '',
+                                      role: UserRole.driver,
+                                      createdAt: DateTime.now(),
+                                    );
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        EarningsScreen(user: effectiveUser),
+                                  ),
+                                );
+                              },
                             ),
                             const SizedBox(height: 6),
                             // Live document compliance HUD: circular 3-day countdown + banners

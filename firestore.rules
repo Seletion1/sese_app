@@ -895,7 +895,12 @@ service cloud.firestore {
               'activeSessionId', 'activeVehicleId', 'activeVehicleCategory',
               'documentGraceExpiresAt', 'documentGraceUsed', 'pendingDocumentRenewals',
               'isAdmin', 'isHubStaff', 'linkedUid',
-              'paystackAuthorizationCode', 'paystackAuthCode'
+              'paystackAuthorizationCode', 'paystackAuthCode',
+              // Driver Readiness Check (server-managed via Cloud Functions Admin SDK)
+              'readinessCompleted', 'readinessCompletedAt', 'readinessCompletedBy',
+              'readinessAttempts', 'readinessRejections', 'readinessActiveRideId',
+              'readinessRetryAvailableAt', 'readinessPreflight',
+              'readinessConsecutiveMisses', 'readinessPaused'
             ]);
       }
 
@@ -943,7 +948,11 @@ service cloud.firestore {
           'activeSessionId', 'activeVehicleId', 'activeVehicleCategory',
           'documentGraceExpiresAt', 'documentGraceUsed', 'pendingDocumentRenewals',
           'isAdmin', 'isHubStaff', 'linkedUid',
-          'paystackAuthorizationCode', 'paystackAuthCode'
+          'paystackAuthorizationCode', 'paystackAuthCode',
+          'readinessCompleted', 'readinessCompletedAt', 'readinessCompletedBy',
+          'readinessAttempts', 'readinessRejections', 'readinessActiveRideId',
+          'readinessRetryAvailableAt', 'readinessPreflight',
+          'readinessConsecutiveMisses', 'readinessPaused'
         ]));
       // Owner may update their profile, but cannot self-approve verification, alter safety/ratings, or write underage driver records
       allow update: if request.resource.data.get('isMinor', false) != true &&
@@ -3511,6 +3520,79 @@ service cloud.firestore {
         isValidSosAlert(request.resource.data);
 
       allow delete: if isSuperAdmin();
+    }
+
+    // ===== DRIVER READINESS CHECK (Config & Server-Managed Training Rides) =====
+    // Assumed Data Models:
+    //
+    // Collection: appConfig / Document: driverReadiness
+    //   - enabled: bool (required)
+    //   - acceptTimeoutSeconds: int (required, 10..120)
+    //   - retryCooldownSeconds: int (required, 10..3600)
+    //   - requireWalletCheck: bool (required)
+    //   - sampleCustomerNames: list<string> (required, 1..20 items)
+    //   - samplePickupLabel: string (required, 1..120 chars)
+    //   - sampleDropoffLabel: string (required, 1..120 chars)
+    //   - maxConsecutiveAutoRetries: int (optional, 1..10)
+    //   - updatedAt: timestamp | null (optional)
+    //   - updatedBy: string | null (optional, <= 128 chars)
+    //
+    // Collection: trainingRides / Document: {rideId}
+    //   - Server-managed exclusively via Cloud Functions Admin SDK.
+    //   - driverUid: string (owner of the practice ride)
+    //   - status: string ('pending' | 'accepted' | 'arrived' | 'picked_up' | 'delivered' | 'rejected' | 'expired')
+    function isValidDriverReadinessConfig(data) {
+      return data.keys().hasOnly([
+          'enabled', 'acceptTimeoutSeconds', 'retryCooldownSeconds',
+          'requireWalletCheck', 'sampleCustomerNames',
+          'samplePickupLabel', 'sampleDropoffLabel',
+          'maxConsecutiveAutoRetries',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasAll([
+          'enabled', 'acceptTimeoutSeconds', 'retryCooldownSeconds',
+          'requireWalletCheck', 'sampleCustomerNames',
+          'samplePickupLabel', 'sampleDropoffLabel'
+        ]) &&
+        data.enabled is bool &&
+        data.acceptTimeoutSeconds is int &&
+        data.acceptTimeoutSeconds >= 10 &&
+        data.acceptTimeoutSeconds <= 120 &&
+        data.retryCooldownSeconds is int &&
+        data.retryCooldownSeconds >= 10 &&
+        data.retryCooldownSeconds <= 3600 &&
+        data.requireWalletCheck is bool &&
+        data.sampleCustomerNames is list &&
+        data.sampleCustomerNames.size() >= 1 &&
+        data.sampleCustomerNames.size() <= 20 &&
+        data.sampleCustomerNames[0] is string &&
+        data.sampleCustomerNames[0].size() >= 1 &&
+        data.sampleCustomerNames[0].size() <= 60 &&
+        data.samplePickupLabel is string &&
+        data.samplePickupLabel.size() >= 1 &&
+        data.samplePickupLabel.size() <= 120 &&
+        data.sampleDropoffLabel is string &&
+        data.sampleDropoffLabel.size() >= 1 &&
+        data.sampleDropoffLabel.size() <= 120 &&
+        (!('maxConsecutiveAutoRetries' in data) ||
+          (data.maxConsecutiveAutoRetries is int &&
+           data.maxConsecutiveAutoRetries >= 1 &&
+           data.maxConsecutiveAutoRetries <= 10)) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+        (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    match /appConfig/driverReadiness {
+      allow read: if isAuthenticated();
+      allow create, update: if (isHubStaff() || isAdminAuthClaim() || isSuperAdmin()) &&
+        isValidDriverReadinessConfig(request.resource.data);
+      allow delete: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+    }
+
+    match /trainingRides/{rideId} {
+      allow read: if (isAuthenticated() && isNotSuspended() && resource.data.driverUid == request.auth.uid) ||
+        isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // ===== DENY ALL UNMATCHED =====

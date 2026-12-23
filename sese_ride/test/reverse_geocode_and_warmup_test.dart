@@ -221,7 +221,7 @@ void main() {
       await tester.pump();
 
       // Tap GPS recenter button to start a second newer lookup before the first resolves.
-      await tester.tap(find.byIcon(Icons.my_location));
+      await tester.tap(find.byIcon(Icons.my_location).first);
       await tester.pump();
       await tester.pump();
 
