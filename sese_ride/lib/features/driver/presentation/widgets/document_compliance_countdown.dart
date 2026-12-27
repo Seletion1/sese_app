@@ -46,7 +46,7 @@ class _DocumentComplianceLiveBuilderState
     _syncedOnce = true;
     try {
       await FirebaseFunctions.instance
-          .httpsCallable('syncDriverDocumentCompliance')
+          .httpsCallable('syncDriverDocumentCompliance', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call()
           .timeout(const Duration(seconds: 10));
     } catch (_) {}
@@ -412,7 +412,7 @@ class _DocumentComplianceSheetState extends State<_DocumentComplianceSheet> {
       final url = await ref.getDownloadURL();
 
       await FirebaseFunctions.instance
-          .httpsCallable('submitDocumentRenewal')
+          .httpsCallable('submitDocumentRenewal', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call({
         'source': item.source,
         'docKey': item.key,

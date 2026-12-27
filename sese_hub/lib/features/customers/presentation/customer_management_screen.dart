@@ -765,7 +765,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                   if (isHubSessionExpiredError(snapshot.error)) {
                     return const HubSessionExpiredView(contextLabel: 'customers');
                   }
-                  return Center(child: Text('Failed to load customers: ${snapshot.error}'));
+                  return Center(child: Text('Failed to load customers: ${FriendlyErrorMapper.format(snapshot.error)}'));
                 }
 
                 final docs = snapshot.data?.docs ?? [];

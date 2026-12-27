@@ -129,7 +129,7 @@ class SosService {
     bool resend = false,
   }) async {
     final callable =
-        FirebaseFunctions.instance.httpsCallable('upsertEmergencyContact');
+        FirebaseFunctions.instance.httpsCallable('upsertEmergencyContact', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
     final resp = await callable.call<dynamic>({
       if (id != null && id.isNotEmpty) 'id': id,
       'fullName': fullName.trim(),
@@ -148,7 +148,7 @@ class SosService {
   /// Cloud Function and cleans up any pending request.
   Future<void> deleteEmergencyContact({required String contactId}) async {
     final callable =
-        FirebaseFunctions.instance.httpsCallable('deleteEmergencyContact');
+        FirebaseFunctions.instance.httpsCallable('deleteEmergencyContact', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
     await callable.call<dynamic>({'contactId': contactId});
   }
 
@@ -159,7 +159,7 @@ class SosService {
     required bool accept,
   }) async {
     final callable = FirebaseFunctions.instance
-        .httpsCallable('respondEmergencyContactRequest');
+        .httpsCallable('respondEmergencyContactRequest', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
     final resp = await callable.call<dynamic>({
       'requestId': requestId,
       'action': accept ? 'accept' : 'decline',

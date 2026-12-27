@@ -191,7 +191,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       final timezone = resolveDeviceIanaTimezone();
 
       final callable = FirebaseFunctions.instance
-          .httpsCallable('completeRoadsideDriverSignup');
+          .httpsCallable('completeRoadsideDriverSignup', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       await callable.call<Map<String, dynamic>>({
         'driverId': widget.user.uid,
         'firstName': _firstNameCtrl.text.trim(),
@@ -241,7 +241,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     } on FirebaseFunctionsException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message ?? 'Could not complete sign-up. Please try again.';
+        _error = FriendlyErrorMapper.format(
+          e,
+          fallback: 'Could not complete sign-up. Please try again.',
+        );
       });
     } catch (e) {
       if (!mounted) return;

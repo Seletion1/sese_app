@@ -254,7 +254,7 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error verifying: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -319,7 +319,7 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error rejecting: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -340,7 +340,7 @@ class _CustomerApprovalsTabState extends State<CustomerApprovalsTab> {
                 contextLabel: 'customer verifications');
           }
           return Center(
-            child: Text('Failed to load: ${snapshot.error}'),
+            child: Text('Failed to load: ${FriendlyErrorMapper.format(snapshot.error)}'),
           );
         }
         final docs = snapshot.data ?? [];

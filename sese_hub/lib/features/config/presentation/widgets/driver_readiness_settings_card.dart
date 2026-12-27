@@ -102,7 +102,7 @@ class _DriverReadinessSettingsCardState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save Driver Readiness settings: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Theme.of(context).colorScheme.error,
         ),
       );

@@ -3597,6 +3597,28 @@ class _PoolArrivalChime extends StatefulWidget {
 
 class _PoolArrivalChimeState extends State<_PoolArrivalChime> {
   String _lastIdsSignature = '';
+  Stream<List<ActiveTrip>>? _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enabled) {
+      _stream = widget.streakService.marketplaceStream(driverId: widget.driverId);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _PoolArrivalChime oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _stream = null;
+      _lastIdsSignature = '';
+    } else if (_stream == null ||
+        oldWidget.driverId != widget.driverId ||
+        oldWidget.streakService != widget.streakService) {
+      _stream = widget.streakService.marketplaceStream(driverId: widget.driverId);
+    }
+  }
 
   bool _matchesActiveVehicle(ActiveTrip trip) {
     final activeCat = widget.activeVehicleCategory?.trim().toLowerCase() ?? '';
@@ -3607,8 +3629,11 @@ class _PoolArrivalChimeState extends State<_PoolArrivalChime> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled || _stream == null) {
+      return const SizedBox.shrink();
+    }
     return StreamBuilder<List<ActiveTrip>>(
-      stream: widget.streakService.marketplaceStream(driverId: widget.driverId),
+      stream: _stream,
       builder: (context, snap) {
         final trips = (snap.data ?? const <ActiveTrip>[])
             .where((t) =>

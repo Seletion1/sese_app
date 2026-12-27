@@ -69,7 +69,7 @@ class CustomerTripsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      '${snapshot.error}',
+                      FriendlyErrorMapper.format(snapshot.error),
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall,
                     ),

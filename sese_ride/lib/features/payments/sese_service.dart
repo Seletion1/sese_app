@@ -332,14 +332,14 @@ class _FunctionsPaymentsBackend implements PaymentsBackend {
   @override
   Future<Map<String, dynamic>> callInitializePayment(
       Map<String, dynamic> data) async {
-    final result = await _fn.httpsCallable('initializePayment').call(data);
+    final result = await _fn.httpsCallable('initializePayment', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(data);
     return Map<String, dynamic>.from(result.data as Map);
   }
 
   @override
   Future<Map<String, dynamic>> callVerifyPayment(String reference) async {
     final result = await _fn
-        .httpsCallable('verifyPayment')
+        .httpsCallable('verifyPayment', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
         .call({'reference': reference});
     return Map<String, dynamic>.from(result.data as Map);
   }

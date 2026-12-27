@@ -1,6 +1,8 @@
 export 'utils/safe_json.dart';
 export 'utils/safe_collection.dart';
 export 'utils/document_expiry_helper.dart';
+export 'utils/friendly_error_mapper.dart';
+export 'utils/ttl_cache.dart';
 export 'widgets/safe_stream_builder.dart';
 export 'financial/financial_config.dart';
 export 'financial/financial_config_service.dart';
@@ -97,6 +99,7 @@ export 'maps/map_config_controller.dart';
 export 'maps/map_interaction_controller.dart';
 export 'maps/recent_locations_repository.dart';
 export 'legal/legal_document_content.dart';
+export 'legal/remote_legal_service.dart';
 export 'services/legal_consent_service.dart';
 export 'widgets/legal_document_viewer.dart';
 export 'widgets/legal_auth_disclaimer.dart';

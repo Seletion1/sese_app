@@ -154,7 +154,7 @@ class CloudFunctionsDriverStatusBackend implements DriverStatusBackend {
         if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
         if (fcmToken != null && fcmToken.isNotEmpty) 'fcmToken': fcmToken,
       };
-      final result = await fn.httpsCallable('goOnline').call(payload);
+      final result = await fn.httpsCallable('goOnline', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(payload);
       return Map<String, dynamic>.from(result.data as Map);
     } on FirebaseFunctionsException catch (e) {
       final code = e.code.toLowerCase();
@@ -175,7 +175,7 @@ class CloudFunctionsDriverStatusBackend implements DriverStatusBackend {
                 if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
                 if (fcmToken != null && fcmToken.isNotEmpty) 'fcmToken': fcmToken,
               };
-              final retryResult = await fn.httpsCallable('goOnline').call(retryPayload);
+              final retryResult = await fn.httpsCallable('goOnline', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(retryPayload);
               return Map<String, dynamic>.from(retryResult.data as Map);
             }
           }
@@ -211,7 +211,7 @@ class CloudFunctionsDriverStatusBackend implements DriverStatusBackend {
       if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
     };
     try {
-      final result = await fn.httpsCallable('goOffline').call(payload);
+      final result = await fn.httpsCallable('goOffline', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(payload);
       return Map<String, dynamic>.from(result.data as Map);
     } on FirebaseFunctionsException catch (e) {
       final code = e.code.toLowerCase();
@@ -224,7 +224,7 @@ class CloudFunctionsDriverStatusBackend implements DriverStatusBackend {
             await user.reload();
             final refreshedToken = await user.getIdToken(true);
             if (refreshedToken != null && refreshedToken.isNotEmpty) {
-              final retryResult = await fn.httpsCallable('goOffline').call(payload);
+              final retryResult = await fn.httpsCallable('goOffline', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(payload);
               return Map<String, dynamic>.from(retryResult.data as Map);
             }
           }

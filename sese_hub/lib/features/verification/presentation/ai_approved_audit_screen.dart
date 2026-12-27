@@ -126,7 +126,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                'Could not load AI records: ${snapshot.error}',
+                'Could not load AI records: ${FriendlyErrorMapper.format(snapshot.error)}',
                 textAlign: TextAlign.center,
               ),
             ),
@@ -385,7 +385,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                'Could not load AI vehicle records: ${snapshot.error}',
+                'Could not load AI vehicle records: ${FriendlyErrorMapper.format(snapshot.error)}',
                 textAlign: TextAlign.center,
               ),
             ),
@@ -686,7 +686,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to confirm approval: $e'),
+            content: Text(FriendlyErrorMapper.format(e)),
             backgroundColor: Colors.red.shade700,
           ),
         );
@@ -1165,7 +1165,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to approve $displayName: $e')),
+          SnackBar(content: Text(FriendlyErrorMapper.format(e))),
         );
       }
     }
@@ -1227,7 +1227,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to reject $displayName: $e')),
+          SnackBar(content: Text(FriendlyErrorMapper.format(e))),
         );
       }
     }
@@ -1269,7 +1269,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to approve vehicle: $e')),
+          SnackBar(content: Text(FriendlyErrorMapper.format(e))),
         );
       }
     }
@@ -1310,7 +1310,7 @@ class _AiApprovedAuditScreenState extends State<AiApprovedAuditScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to reject vehicle: $e')),
+          SnackBar(content: Text(FriendlyErrorMapper.format(e))),
         );
       }
     }

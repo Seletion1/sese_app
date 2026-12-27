@@ -53,7 +53,7 @@ class TripRatingService {
     // 1. Primary path: Server-authoritative atomic rating submission via Cloud Functions.
     try {
       final callable =
-          FirebaseFunctions.instance.httpsCallable('submitTripRating');
+          FirebaseFunctions.instance.httpsCallable('submitTripRating', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       await callable.call<Map<String, dynamic>>({
         'tripId': tripId,
         'raterId': raterId,

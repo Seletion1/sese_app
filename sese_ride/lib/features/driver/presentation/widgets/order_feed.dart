@@ -45,11 +45,30 @@ class OrderFeedState extends State<OrderFeed> {
   int _unseenNew = 0;
   int _lastTripCount = 0;
 
+  Stream<List<ActiveTrip>>? _marketplaceStream;
+
   @override
   void initState() {
     super.initState();
     scrollController = ScrollController();
     scrollController.addListener(_onScroll);
+    if (widget.isOnline) {
+      _marketplaceStream =
+          widget.streakService.marketplaceStream(driverId: widget.driverId);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant OrderFeed oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.isOnline) {
+      _marketplaceStream = null;
+    } else if (_marketplaceStream == null ||
+        oldWidget.driverId != widget.driverId ||
+        oldWidget.streakService != widget.streakService) {
+      _marketplaceStream =
+          widget.streakService.marketplaceStream(driverId: widget.driverId);
+    }
   }
 
   void _onScroll() {
@@ -201,7 +220,7 @@ class OrderFeedState extends State<OrderFeed> {
           stream: widget.streakService.pingStream(widget.driverId),
           builder: (context, pingSnap) {
             return StreamBuilder<List<ActiveTrip>>(
-              stream: widget.streakService.marketplaceStream(driverId: widget.driverId),
+              stream: _marketplaceStream,
               builder: (context, marketSnap) {
                 final offers = _mergedOffers(
                   pingSnap.data,
@@ -332,13 +351,27 @@ class _PoolBadgeState extends State<PoolBadge>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulse;
 
+  late Stream<List<ActiveTrip>> _badgeStream;
+
   @override
   void initState() {
     super.initState();
+    _badgeStream =
+        widget.streakService.marketplaceStream(driverId: widget.driverId);
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant PoolBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.driverId != widget.driverId ||
+        oldWidget.streakService != widget.streakService) {
+      _badgeStream =
+          widget.streakService.marketplaceStream(driverId: widget.driverId);
+    }
   }
 
   @override
@@ -350,7 +383,7 @@ class _PoolBadgeState extends State<PoolBadge>
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<ActiveTrip>>(
-      stream: widget.streakService.marketplaceStream(driverId: widget.driverId),
+      stream: _badgeStream,
       builder: (context, snap) {
         final trips = snap.data ?? const <ActiveTrip>[];
         final count = trips

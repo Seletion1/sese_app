@@ -121,7 +121,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        'Failed to load staff: ${snapshot.error}',
+                        'Failed to load staff: ${FriendlyErrorMapper.format(snapshot.error)}',
                         textAlign: TextAlign.center,
                       ),
                     ),

@@ -82,7 +82,7 @@ class _AiVerificationConfigScreenState
     });
     try {
       final callable = FirebaseFunctions.instance
-          .httpsCallable('getAiControlCenterConfig');
+          .httpsCallable('getAiControlCenterConfig', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call();
       final data = Map<String, dynamic>.from(res.data as Map);
       final settings = data['settings'] is Map
@@ -155,7 +155,7 @@ class _AiVerificationConfigScreenState
       final newKycKey = _kycKeyLock.pendingNewKey?.trim();
 
       final callable =
-          FirebaseFunctions.instance.httpsCallable('saveAiControlCenterConfig');
+          FirebaseFunctions.instance.httpsCallable('saveAiControlCenterConfig', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({
         'useSharedApiKey': _useSharedApiKey,
         'supportAiEnabled': _supportAiEnabled,
@@ -223,7 +223,7 @@ class _AiVerificationConfigScreenState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to save AI settings: $e'),
+            content: Text(FriendlyErrorMapper.format(e)),
             backgroundColor: Colors.red.shade700,
           ),
         );

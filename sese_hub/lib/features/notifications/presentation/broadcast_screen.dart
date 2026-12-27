@@ -74,7 +74,7 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
     });
     try {
       final callable =
-          FirebaseFunctions.instance.httpsCallable('sendTargetedBroadcast');
+          FirebaseFunctions.instance.httpsCallable('sendTargetedBroadcast', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({
         'title': title,
         'body': body,

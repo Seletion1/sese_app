@@ -358,7 +358,7 @@ class WebRtcCallServiceImpl implements ICallService {
     }
 
     try {
-      final callable = _safeFunctions!.httpsCallable('getIceServers');
+      final callable = _safeFunctions!.httpsCallable('getIceServers', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable
           .call<Map<String, dynamic>>()
           .timeout(const Duration(seconds: 6));

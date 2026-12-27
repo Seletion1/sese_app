@@ -799,7 +799,7 @@ class FirebaseAuthRepository implements AuthRepository {
         (phoneNumber.trim().isNotEmpty || trimmedEmail.isNotEmpty)) {
       try {
         await FirebaseFunctions.instance
-            .httpsCallable('registerUser')
+            .httpsCallable('registerUser', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
             .call<Map<String, dynamic>>({
           'fullName': fullName.trim(),
           'phoneNumber': phoneNumber.trim(),
@@ -1607,7 +1607,7 @@ class FirebaseAuthRepository implements AuthRepository {
               (firebaseUser.phoneNumber ?? '').trim().isNotEmpty)) {
         try {
           final callable =
-              FirebaseFunctions.instance.httpsCallable('resolveUnifiedAccount');
+              FirebaseFunctions.instance.httpsCallable('resolveUnifiedAccount', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
           final res = await callable.call<Map<String, dynamic>>({
             'email': firebaseUser.email ?? '',
             'phoneNumber': firebaseUser.phoneNumber ?? '',

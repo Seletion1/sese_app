@@ -26,7 +26,7 @@ class _CloudFunctionsFareBackend implements FareBackend {
   Future<Map<String, dynamic>> callCalculateFare(
       Map<String, dynamic> payload) async {
     final fn = FirebaseFunctions.instance;
-    final result = await fn.httpsCallable('calculateFare').call(payload);
+    final result = await fn.httpsCallable('calculateFare', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(payload);
     return Map<String, dynamic>.from(result.data as Map);
   }
 }

@@ -594,7 +594,7 @@ class HubAccessService {
       try {
         if (Firebase.apps.isNotEmpty && FirebaseAuth.instance.currentUser != null) {
           FirebaseFunctions.instance
-              .httpsCallable('bootstrapHubOwner')
+              .httpsCallable('bootstrapHubOwner', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
               .call<Map<String, dynamic>>({})
               .then((_) async {
             final u = FirebaseAuth.instance.currentUser;

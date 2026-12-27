@@ -297,7 +297,7 @@ class _AdminUserOnboardingScreenState extends State<AdminUserOnboardingScreen> {
                   .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
-                  return Text('Error loading pending users: ${snapshot.error}');
+                  return Text('Error loading pending users: ${FriendlyErrorMapper.format(snapshot.error)}');
                 }
                 if (!snapshot.hasData) {
                   return const SeseListSkeleton(itemCount: 3);

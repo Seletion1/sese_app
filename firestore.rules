@@ -1992,7 +1992,7 @@ service cloud.firestore {
              request.resource.data.durationSeconds is float)) &&
           (!('text' in request.resource.data) ||
             (request.resource.data.text is string &&
-             request.resource.data.text.size() <= 5000)) && (
+             request.resource.data.text.size() <= 2000)) && (
           (isChatParticipant(chatId) &&
            request.resource.data.senderType == 'user' &&
            request.resource.data.senderId == request.auth.uid &&
@@ -2602,6 +2602,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Defense-in-depth: strictly server-only application configuration secrets.
+    match /app_config_secrets/{docId} {
+      allow read, write: if false;
+    }
+
     // ===== WEEKLY STATEMENT LOGS (Email & PDF Statements Idempotency) =====
     // Written exclusively by Cloud Functions Admin SDK for idempotency tracking.
     // Readable only by verified Super Admins and Admin-claim holders for auditing.
@@ -2626,7 +2631,8 @@ service cloud.firestore {
       return isAuthenticated() &&
         exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
         (get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('isVerified', false) == true ||
-         get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('isProfileVerified', false) == true);
+         get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('isProfileVerified', false) == true ||
+         get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('verificationStatus', '') in ['approved', 'verified']);
     }
     match /delivery_jobs/{jobId} {
       allow read: if isAuthenticated() && (
@@ -2948,7 +2954,7 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isNotSuspended() &&
         isOwner(applicationId) &&
         request.resource.data.status == 'pending';
-      allow update: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin() ||
+      allow update: if isSuperAdmin() || isPrimaryHubOwner() ||
         (isAuthenticated() && isNotSuspended() && isOwner(applicationId) &&
          resource.data.status == 'rejected' &&
          request.resource.data.status == 'pending' &&
@@ -3471,7 +3477,9 @@ service cloud.firestore {
       // `notifiedContactUids array-contains uid`, and
       // `notifiedContactPhones array-contains phone`) without evaluating
       // unrelated branches or failing on unprovable helper indirection.
-      allow read: if isAuthenticated() && isNotSuspended() &&
+      // Safety-critical: owners can always read, create, and update their own
+      // SOS alerts even if suspended/restricted.
+      allow read: if isAuthenticated() &&
         resource.data.triggeredByUid == request.auth.uid;
 
       allow read: if isAuthenticated() && isNotSuspended() &&
@@ -3489,7 +3497,7 @@ service cloud.firestore {
 
       allow read: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
 
-      allow create: if isAuthenticated() && isNotSuspended() &&
+      allow create: if isAuthenticated() &&
         isValidSosAlert(request.resource.data) &&
         request.resource.data.triggeredByUid == request.auth.uid &&
         request.resource.data.status == 'active' &&
@@ -3500,7 +3508,7 @@ service cloud.firestore {
       // above) so an alert owner streaming GPS or self-resolving does not evaluate
       // `isHubStaff()` / `isAdminAuthClaim()` / `isSuperAdmin()` first and hit
       // Firestore's 1,000-expression evaluation cap.
-      allow update: if isAuthenticated() && isNotSuspended() &&
+      allow update: if isAuthenticated() &&
         resource.data.triggeredByUid == request.auth.uid &&
         request.resource.data.triggeredByUid == resource.data.triggeredByUid &&
         request.resource.data.status in ['active', 'resolved'] &&

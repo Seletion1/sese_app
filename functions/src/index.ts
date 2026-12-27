@@ -24,7 +24,16 @@ if (!process.env.K_SERVICE && !process.env.FUNCTION_NAME) {
 // isolated worker) never observes an uninitialized default app.
 admin.initializeApp();
 
+import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError } from "firebase-functions/v2/https";
+
+setGlobalOptions({
+  region: "us-central1",
+  memory: "256MiB",
+  timeoutSeconds: 30,
+  minInstances: 0,
+  maxInstances: 40,
+});
 import { guardedOnCall } from "./accountGuard";
 import { fetchRoute } from "./routing";
 import { computeFares } from "./pricing";

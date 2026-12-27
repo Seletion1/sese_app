@@ -459,7 +459,7 @@ class _NotificationDetailSheetState extends State<_NotificationDetailSheet> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Unable to update request: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );

@@ -2233,7 +2233,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
                 await repo.switchTripToCash(tripId);
               } else {
                 await FirebaseFunctions.instance
-                    .httpsCallable('switchTripToCash')
+                    .httpsCallable('switchTripToCash', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
                     .call({'tripId': tripId});
               }
               if (mounted) {
@@ -3579,7 +3579,7 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
       if (!mounted) return;
       setState(() => _sendingAddressRequest = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not send address request: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     }
   }

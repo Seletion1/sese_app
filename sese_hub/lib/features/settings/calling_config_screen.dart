@@ -209,7 +209,7 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save TURN settings: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -266,7 +266,7 @@ class _CallingConfigScreenState extends State<CallingConfigScreen> {
       String backendNote = '';
       try {
         final res = await FirebaseFunctions.instance
-            .httpsCallable('getIceServers')
+            .httpsCallable('getIceServers', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
             .call<Map<String, dynamic>>()
             .timeout(const Duration(seconds: 6));
         backendHasTurn = res.data['hasTurn'] == true;

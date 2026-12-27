@@ -127,7 +127,7 @@ class FirestoreTripRepository implements TripRepository {
   Future<String> createTrip(TripDraft draft) async {
     return _callWithAuthRetry(() async {
       final result =
-          await _fn.httpsCallable('createTrip').call(draft.toMap());
+          await _fn.httpsCallable('createTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(draft.toMap());
       final data = Map<String, dynamic>.from(result.data as Map);
       final tripId = (data['tripId'] ?? '').toString();
       if (tripId.isEmpty) {
@@ -472,7 +472,7 @@ class FirestoreTripRepository implements TripRepository {
     CancellationQueueService.instance.markCancelledLocally(tripId);
 
     try {
-      await _callWithAuthRetry(() => _fn.httpsCallable('cancelTrip').call({
+      await _callWithAuthRetry(() => _fn.httpsCallable('cancelTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
         'tripId': tripId,
         if (reason != null && reason.isNotEmpty) 'reason': reason,
         if (useCashSettlement) 'useCashSettlement': true,
@@ -501,7 +501,7 @@ class FirestoreTripRepository implements TripRepository {
 
   /// Switches a pending online payment booking to cash and triggers driver broadcast.
   Future<void> switchTripToCash(String tripId) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('switchTripToCash').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('switchTripToCash', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
           'tripId': tripId,
         }));
   }
@@ -512,7 +512,7 @@ class FirestoreTripRepository implements TripRepository {
     bool cashCollected = true,
   }) async {
     await _callWithAuthRetry(
-      () => _fn.httpsCallable('confirmCashCancellation').call({
+      () => _fn.httpsCallable('confirmCashCancellation', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
         'tripId': tripId,
         'cashCollected': cashCollected,
       }),
@@ -567,12 +567,12 @@ class FirestoreTripRepository implements TripRepository {
       'offeredFare': offeredFare,
     };
     if (etaMinutes != null) payload['etaMinutes'] = etaMinutes;
-    await _callWithAuthRetry(() => _fn.httpsCallable('submitBid').call(payload));
+    await _callWithAuthRetry(() => _fn.httpsCallable('submitBid', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(payload));
   }
 
   @override
   Future<void> rejectBid(String tripId, String driverId) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('rejectBid').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('rejectBid', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       'driverId': driverId,
     }));
@@ -580,7 +580,7 @@ class FirestoreTripRepository implements TripRepository {
 
   @override
   Future<void> acceptBid(String tripId, String driverId) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('acceptBid').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('acceptBid', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       'driverId': driverId,
     }));
@@ -588,7 +588,7 @@ class FirestoreTripRepository implements TripRepository {
 
   @override
   Future<void> increaseTripFare(String tripId, double newFare) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('increaseTripFare').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('increaseTripFare', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       'newFare': newFare,
     }));
@@ -602,7 +602,7 @@ class FirestoreTripRepository implements TripRepository {
     String? vehicleType,
     Map<String, double>? vehicleBaseFares,
   }) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('increaseTripFare').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('increaseTripFare', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       'newFare': newFare,
       if (vehicleType != null && vehicleType.trim().isNotEmpty)
@@ -614,7 +614,7 @@ class FirestoreTripRepository implements TripRepository {
 
   @override
   Future<void> reassignTrip(String tripId, {double? newFare}) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('reassignTrip').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('reassignTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       if (newFare != null && newFare > 0) 'newFare': newFare,
     }));
@@ -622,7 +622,7 @@ class FirestoreTripRepository implements TripRepository {
 
   @override
   Future<void> keepSearchingTrip(String tripId) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('keepSearchingTrip').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('keepSearchingTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
     }));
   }
@@ -633,7 +633,7 @@ class FirestoreTripRepository implements TripRepository {
     required bool approved,
     bool timeout = false,
   }) async {
-    await _callWithAuthRetry(() => _fn.httpsCallable('respondDropoffApproval').call({
+    await _callWithAuthRetry(() => _fn.httpsCallable('respondDropoffApproval', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
       'tripId': tripId,
       'approved': approved,
       'timeout': timeout,

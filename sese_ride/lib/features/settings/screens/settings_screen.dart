@@ -136,8 +136,8 @@ class SettingsScreen extends StatelessWidget {
                 color: Colors.red.shade700,
               ),
               title: 'Emergency & Safety Contacts',
-              infoDescription:
-                  'Manage up to 5 SOS emergency contacts, Family Profile links, and SOS shield settings.',
+              tooltipId: 'settings_emergency_safety_contacts',
+              userId: user.uid,
               trailing: const Icon(
                 Icons.chevron_right,
                 color: AppColors.seseGold,
@@ -520,9 +520,8 @@ class _ThemeTile extends StatelessWidget {
             tileKey: const Key('settings_theme_tile'),
             leading: const Icon(Icons.brightness_6_outlined,
                 color: AppColors.seseGold),
-            title: 'Theme / Appearance',
-            infoDescription:
-                'Toggle between light mode, dark mode, or system theme appearance across the app.',
+            title: 'Theme',
+            tooltipId: 'settings_theme',
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [

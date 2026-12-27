@@ -1312,6 +1312,58 @@ export const paystackWebhook = onRequest(async (req, res) => {
       if (reference && amountKobo > 0) {
         await settleIntent(reference, amountKobo);
       }
+    } else if (
+      (event.event === "refund.processed" ||
+        event.event === "charge.dispute.create" ||
+        event.event === "charge.dispute.resolve") &&
+      event.data
+    ) {
+      const reference = String(
+        event.data["transaction_reference"] ??
+          (event.data["transaction"] as Record<string, unknown> | undefined)?.["reference"] ??
+          event.data["reference"] ??
+          ""
+      ).trim();
+      const amountKobo = Number(event.data["amount"] ?? 0);
+      const isRefund = event.event === "refund.processed";
+      const nextStatus = isRefund ? "REFUNDED" : "DISPUTED";
+
+      if (reference) {
+        const intentRef = db().collection("payment_intents").doc(reference);
+        const now = admin.firestore.FieldValue.serverTimestamp();
+        await db().runTransaction(async (tx) => {
+          const snap = await tx.get(intentRef);
+          const curStatus = String(snap.data()?.status ?? "");
+          if (curStatus === nextStatus) return; // Idempotent
+          tx.set(
+            intentRef,
+            {
+              status: nextStatus,
+              [`${nextStatus.toLowerCase()}At`]: now,
+              [`${nextStatus.toLowerCase()}AmountKobo`]: amountKobo,
+              lastWebhookEvent: event.event,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          tx.set(db().collection("financial_audit_logs").doc(), {
+            action: isRefund ? "PAYSTACK_REFUND_PROCESSED" : "PAYSTACK_CHARGE_DISPUTE",
+            event: event.event,
+            reference,
+            amountKobo,
+            createdAt: now,
+          });
+          tx.set(db().collection("admin_alerts").doc(), {
+            type: isRefund ? "payment_refund" : "payment_dispute",
+            severity: "high",
+            title: isRefund ? "Paystack Refund Processed" : "Paystack Dispute Opened",
+            body: `Reference ${reference} marked ${nextStatus} (${Math.round(amountKobo / 100)} NGN).`,
+            reference,
+            read: false,
+            createdAt: now,
+          });
+        });
+      }
     }
     res.status(200).send("ok");
   } catch (e) {

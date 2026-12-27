@@ -82,7 +82,30 @@ export const deleteAccount = guardedOnCall(async (request) => {
     );
   }
 
-  // 5. Execution Pipeline: Soft-delete with 30-day archival
+  // 4b. Guardrail: Check pending payouts / withdrawal requests
+  const [pendingPayouts, pendingWithdrawals] = await Promise.all([
+    db()
+      .collection("payout_requests")
+      .where("userId", "==", uid)
+      .where("status", "in", ["pending", "processing"])
+      .limit(1)
+      .get(),
+    db()
+      .collection("withdrawal_requests")
+      .where("userId", "==", uid)
+      .where("status", "in", ["pending", "processing"])
+      .limit(1)
+      .get(),
+  ]);
+
+  if (!pendingPayouts.empty || !pendingWithdrawals.empty) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Account deletion blocked: You have a pending payout or withdrawal request. Please wait for it to settle first."
+    );
+  }
+
+  // 5. Execution Pipeline: Soft-delete with 30-day archival + clear push tokens & offline state
   const now = new Date();
   const purgeDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
   const deletionData = {
@@ -92,14 +115,33 @@ export const deleteAccount = guardedOnCall(async (request) => {
     scheduledPurgeAt: purgeDate.toISOString(),
     isActive: false,
     canGoOnline: false,
+    fcmToken: admin.firestore.FieldValue.delete(),
+    fcmTokens: admin.firestore.FieldValue.delete(),
   };
 
   const batch = db().batch();
   const userRef = db().collection("users").doc(uid);
   const driverRef = db().collection("drivers").doc(uid);
+  const driverStatusRef = db().collection("driver_status").doc(uid);
+  const auditRef = db().collection("audit_logs").doc();
 
   batch.set(userRef, deletionData, { merge: true });
   batch.set(driverRef, deletionData, { merge: true });
+  batch.set(
+    driverStatusRef,
+    {
+      isOnline: false,
+      status: "offline",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+  batch.set(auditRef, {
+    action: "ACCOUNT_DELETION_REQUESTED",
+    uid,
+    scheduledPurgeAt: purgeDate.toISOString(),
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
 
   await batch.commit();
 

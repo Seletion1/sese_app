@@ -1065,7 +1065,7 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
 
     try {
       final callable =
-          FirebaseFunctions.instance.httpsCallable('requestReferralWithdrawal');
+          FirebaseFunctions.instance.httpsCallable('requestReferralWithdrawal', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       await callable.call<Map<String, dynamic>>({
         'amount': amount,
         'bankCode': _selectedBankCode,
@@ -1089,7 +1089,10 @@ class _WebCashOutDialogState extends State<_WebCashOutDialog> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e is FirebaseFunctionsException ? e.message : 'Cash-out request failed. Please try again.';
+        _error = FriendlyErrorMapper.format(
+          e,
+          fallback: 'Cash-out request failed. Please try again.',
+        );
         _submitting = false;
       });
     }

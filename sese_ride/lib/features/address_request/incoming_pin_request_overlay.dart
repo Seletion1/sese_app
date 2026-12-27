@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../../widgets/map_provider.dart';
 import '../customer/services/location_service.dart';
 import 'pin_request_service.dart';
+import 'package:sese_core/sese_core.dart';
 
 /// In-app incoming Peer-to-Peer Address Request overlay for registered SeSe Ride
 /// recipients. Reuses SeSe theme tokens and `SeSeMapView` with zero hardcoded colors.
@@ -111,7 +112,7 @@ class _IncomingPinRequestSheetState extends State<IncomingPinRequestSheet> {
       if (!mounted) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not confirm location: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     }
   }

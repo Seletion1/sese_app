@@ -114,7 +114,7 @@ class _EmailDocumentsConfigScreenState
       final docFuture =
           FirebaseFirestore.instance.doc('system_config/email_documents').get();
       final statusFuture = FirebaseFunctions.instance
-          .httpsCallable('getResendSecretStatus')
+          .httpsCallable('getResendSecretStatus', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call<Map<String, dynamic>>({})
           .then<HttpsCallableResult<Map<String, dynamic>>?>((r) => r)
           .catchError((_) => null);
@@ -189,7 +189,7 @@ class _EmailDocumentsConfigScreenState
     setState(() => _savingKey = true);
     try {
       await FirebaseFunctions.instance
-          .httpsCallable('saveResendSecretConfig')
+          .httpsCallable('saveResendSecretConfig', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call<Map<String, dynamic>>({'apiKey': key});
       if (!mounted) return;
       _resendKeyLock.markSaved(key);
@@ -204,7 +204,7 @@ class _EmailDocumentsConfigScreenState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save Resend key: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -254,7 +254,7 @@ class _EmailDocumentsConfigScreenState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save templates: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -297,7 +297,7 @@ class _EmailDocumentsConfigScreenState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Test send failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );

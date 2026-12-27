@@ -118,7 +118,7 @@ class ApiKeysService {
       final normalized =
           provider.trim().toLowerCase() == 'mapbox' ? 'mapbox' : 'google';
       await FirebaseFunctions.instance
-          .httpsCallable('recordMapUsage')
+          .httpsCallable('recordMapUsage', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call({'provider': normalized, 'delta': delta});
     } catch (e) {
       if (kDebugMode) {

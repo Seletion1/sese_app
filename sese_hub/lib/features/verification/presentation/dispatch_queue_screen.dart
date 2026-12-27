@@ -65,7 +65,7 @@ class DispatchQueueTab extends StatelessWidget {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text('Failed to load dispatch queue: ${snapshot.error}',
+              child: Text('Failed to load dispatch queue: ${FriendlyErrorMapper.format(snapshot.error)}',
                   textAlign: TextAlign.center),
             ),
           );
@@ -337,7 +337,7 @@ class _PendingBids extends StatelessWidget {
           );
         }
         if (snapshot.hasError) {
-          return Text('Could not load bids: ${snapshot.error}',
+          return Text('Could not load bids: ${FriendlyErrorMapper.format(snapshot.error)}',
               style: const TextStyle(fontSize: 12, color: Colors.red));
         }
         final bids = snapshot.data?.docs ?? [];

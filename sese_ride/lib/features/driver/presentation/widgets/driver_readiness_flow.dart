@@ -376,7 +376,7 @@ class _DriverReadinessBannerAndFlowState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not start practice ride: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           action: SnackBarAction(
             label: 'Retry',
             onPressed: () => _triggerStartPracticeRide(manualStart: manualStart),
@@ -883,7 +883,7 @@ class _ReadinessPreflightSheetState extends State<_ReadinessPreflightSheet>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = FriendlyErrorMapper.format(e);
         _starting = false;
       });
     }
@@ -1270,7 +1270,7 @@ class _PracticeRideModalState extends State<_PracticeRideModal> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = FriendlyErrorMapper.format(e);
         _busy = false;
       });
     }

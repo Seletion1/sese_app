@@ -87,7 +87,7 @@ class _AutoOnlineScheduleCardState extends State<AutoOnlineScheduleCard> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(e.message),
+            content: Text(FriendlyErrorMapper.format(e)),
             backgroundColor: Theme.of(context).colorScheme.error,
           ),
         );
@@ -158,21 +158,23 @@ class _AutoOnlineScheduleCardState extends State<AutoOnlineScheduleCard> {
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'Auto Online Schedule',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
+                      Flexible(
+                        child: Text(
+                          'Auto Online Schedule',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Server sets your status automatically using WAT (Nigeria) time.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
+                      const SizedBox(width: 2),
+                      SettingsInfoButton(
+                        tooltipId: 'auto_online_schedule',
+                        title: 'Auto Online Schedule',
+                        userId: widget.driverId,
                       ),
                     ],
                   ),
@@ -229,36 +231,6 @@ class _AutoOnlineScheduleCardState extends State<AutoOnlineScheduleCard> {
                 ),
               ),
             ),
-
-            // ── Informational footer ───────────────────────────────────────
-            if (isEnabled) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline,
-                        size: 14, color: scheme.onSurfaceVariant),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'If you manually go Offline after the auto-online time, '
-                        'the system will not force you back Online that day.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontSize: 11,
-                            ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ],
         ),
       ),

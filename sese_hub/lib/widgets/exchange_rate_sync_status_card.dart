@@ -33,7 +33,7 @@ class _ExchangeRateSyncStatusCardState
     setState(() => _syncing = true);
     try {
       final callable =
-          FirebaseFunctions.instance.httpsCallable('syncExchangeRatesNow');
+          FirebaseFunctions.instance.httpsCallable('syncExchangeRatesNow', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({'recalibratePricing': true});
       final data = Map<String, dynamic>.from(res.data as Map);
       final count = data['currencyCount'] ?? 0;

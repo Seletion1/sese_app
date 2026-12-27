@@ -131,7 +131,7 @@ Future<void> driverNotificationActionBackgroundHandler(
       );
     }
     await FirebaseFunctions.instance
-        .httpsCallable('declineTrip')
+        .httpsCallable('declineTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
         .call(<String, dynamic>{
       'tripId': tripId,
       'action': 'rejected',

@@ -222,7 +222,7 @@ Future<void> _bootstrapAppServices(
 
     CancellationQueueService.instance.cancellationExecutor = (req) async {
       try {
-        await FirebaseFunctions.instance.httpsCallable('cancelTrip').call({
+        await FirebaseFunctions.instance.httpsCallable('cancelTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
           'tripId': req.tripId,
           if (req.reason != null && req.reason!.isNotEmpty) 'reason': req.reason,
           if (req.useCashSettlement) 'useCashSettlement': true,
@@ -264,7 +264,7 @@ Future<void> _handlePushTap(Map<String, String> data) async {
     if (tripId.isNotEmpty) {
       unawaited(
         FirebaseFunctions.instance
-            .httpsCallable('acceptTrip')
+            .httpsCallable('acceptTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
             .call(<String, dynamic>{'tripId': tripId}).then<void>((_) {},
                 onError: (Object e) {
           debugPrint('sese_ride: acceptTrip from banner failed: $e');
@@ -293,7 +293,7 @@ Future<void> _handlePushTap(Map<String, String> data) async {
     if (tripId.isNotEmpty) {
       unawaited(
         FirebaseFunctions.instance
-            .httpsCallable('declineTrip')
+            .httpsCallable('declineTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
             .call(<String, dynamic>{
           'tripId': tripId,
           'action': 'rejected',

@@ -223,7 +223,7 @@ class PinRequestService {
     String targetName = '',
   }) async {
     final callable =
-        FirebaseFunctions.instance.httpsCallable('createPendingPinRequest');
+        FirebaseFunctions.instance.httpsCallable('createPendingPinRequest', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
     final res = await callable.call<Map<String, dynamic>>({
       'serviceType': serviceType,
       'selectedVehicleTypes': selectedVehicleTypes,
@@ -374,7 +374,7 @@ class PinRequestService {
   /// extending `expiresAt` and re-ringing registered SeSe Ride recipients.
   Future<void> retryPinRequest(String requestId) async {
     final callable =
-        FirebaseFunctions.instance.httpsCallable('retryPendingPinRequest');
+        FirebaseFunctions.instance.httpsCallable('retryPendingPinRequest', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
     await callable.call<Map<String, dynamic>>({'requestId': requestId});
   }
 }

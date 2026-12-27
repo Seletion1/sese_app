@@ -67,6 +67,54 @@ async function main() {
       enabled: true,
       maxViews: 2,
     },
+    sos_safety_shield: {
+      title: 'SOS Safety Shield',
+      description: 'SOS is always active during rides and deliveries. Press-and-hold (2.5s) or triple-tap the red shield in an emergency. For accounts under 18, SOS protection is permanently active across all screens and trips.',
+      enabled: true,
+      maxViews: 2,
+    },
+    sos_show_quick_button: {
+      title: 'Show Quick SOS Button',
+      description: 'Shows the floating SOS button across the app while idle. When off, it hides only while idle and always reappears during active rides or deliveries.',
+      enabled: true,
+      maxViews: 2,
+    },
+    sos_lock_position: {
+      title: 'Lock SOS Button Position',
+      description: 'Prevent accidental dragging once placed where you can reach it fast.',
+      enabled: true,
+      maxViews: 2,
+    },
+    sos_manage_family_profile: {
+      title: 'Manage Family Profile',
+      description: 'Confirmed linked parents & children automatically receive your SOS alerts.',
+      enabled: true,
+      maxViews: 2,
+    },
+    sos_my_emergency_contacts: {
+      title: 'My Emergency Contacts',
+      description: 'Add up to 5 trusted contacts who will receive your live GPS location immediately if you trigger SOS.',
+      enabled: true,
+      maxViews: 2,
+    },
+    auto_online_schedule: {
+      title: 'Auto Online Schedule',
+      description: 'Server sets your status automatically using WAT (Nigeria) time. If you manually go Offline after the auto-online time, the system will not force you back Online that day.',
+      enabled: true,
+      maxViews: 2,
+    },
+    settings_theme: {
+      title: 'Theme',
+      description: 'Toggle between light mode, dark mode, or system theme appearance across the app.',
+      enabled: true,
+      maxViews: 2,
+    },
+    settings_emergency_safety_contacts: {
+      title: 'Emergency & Safety Contacts',
+      description: 'Manage up to 5 SOS emergency contacts, Family Profile links, and SOS shield settings.',
+      enabled: true,
+      maxViews: 2,
+    },
   };
 
   console.log('Writing awareness tooltips to Firestore system_configs/awareness_tooltips...');

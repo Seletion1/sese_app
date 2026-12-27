@@ -116,7 +116,7 @@ class UniquenessService {
 
     try {
       final callable =
-          FirebaseFunctions.instance.httpsCallable('checkIdentifierAvailability');
+          FirebaseFunctions.instance.httpsCallable('checkIdentifierAvailability', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call<Map<String, dynamic>>({
         'type': type.wireName,
         'value': value.trim(),

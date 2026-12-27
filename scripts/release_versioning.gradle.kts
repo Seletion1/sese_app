@@ -58,8 +58,13 @@ if (isReleaseBuild && !skipBump) {
     val nextBuild =
         if (localFlutterBuild > highWater) localFlutterBuild else highWater + 1
     val buildDelta = (nextBuild - pubspecBuild).coerceAtLeast(1)
-    val nextPatch = patch + buildDelta
-    val nextVersionName = "$major.$minor.$nextPatch"
+    val bumpPart = if (project.hasProperty("bumpPart")) project.property("bumpPart").toString().lowercase() else "patch"
+    val nextVersionName = when (bumpPart) {
+        "major" -> "${major + 1}.0.0"
+        "minor" -> "$major.${minor + 1}.0"
+        "build", "build-only" -> "$major.$minor.$patch"
+        else -> "$major.$minor.${patch + buildDelta}"
+    }
     val nextVersionLine = "$prefix$quote$nextVersionName+$nextBuild$quote$suffix$cr"
 
     // 1. Update pubspec.yaml BEFORE building so repo stays aligned with the artifact.
@@ -94,6 +99,6 @@ if (isReleaseBuild && !skipBump) {
     project.extensions.extraProperties.set("seseVersionName", nextVersionName)
 
     logger.lifecycle(
-        "🔼 [$appKey] Pre-build version bump: $major.$minor.$patch+$pubspecBuild -> $nextVersionName+$nextBuild (building with versionCode=$nextBuild)"
+        "Bumped $appKey: $major.$minor.$patch+$pubspecBuild -> $nextVersionName+$nextBuild"
     )
 }

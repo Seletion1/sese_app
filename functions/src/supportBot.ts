@@ -476,9 +476,33 @@ export const onSupportMessageCreated = onDocumentCreated(
     }
 
     const msgType = String(msg["type"] ?? "text");
-    const userText = String(msg["text"] ?? "").trim();
+    const rawUserText = String(msg["text"] ?? "").trim();
+    const userText = rawUserText.length > 1200 ? rawUserText.slice(0, 1200) : rawUserText;
     const hasImage = typeof msg["imageUrl"] === "string" && msg["imageUrl"].length > 0;
     const hasAudio = msgType === "audio" || (typeof msg["audioUrl"] === "string" && msg["audioUrl"].length > 0);
+
+    // Per-user anti-abuse rate limit (max 10 user messages per 60 seconds)
+    const senderId = String(msg["senderId"] ?? chatData["userId"] ?? "").trim();
+    if (senderId) {
+      const windowStart = admin.firestore.Timestamp.fromMillis(Date.now() - 60 * 1000);
+      const recentUserMsgs = await db()
+        .collection("support_chats")
+        .doc(chatId)
+        .collection("messages")
+        .where("senderId", "==", senderId)
+        .where("createdAt", ">=", windowStart)
+        .limit(11)
+        .get()
+        .catch(() => null);
+      if (recentUserMsgs && recentUserMsgs.size > 10) {
+        await postAiMessage(
+          chatId,
+          "You are sending messages very quickly. Please wait a moment before sending another message so we can assist you properly.",
+          "rate_limited"
+        );
+        return;
+      }
+    }
 
     // Explicit "Talk to Human Support" button request escalates immediately regardless of AI toggle
     if (userText.toLowerCase() === HUMAN_REQUEST_PHRASE) {

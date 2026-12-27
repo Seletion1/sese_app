@@ -181,7 +181,7 @@ class HubOnboardingService {
   /// Look up whether an account exists by phone or email address.
   Future<OnboardingLookupResult> lookupAccount(String identifier) async {
     try {
-      final callable = _functions.httpsCallable('lookupAccountForOnboarding');
+      final callable = _functions.httpsCallable('lookupAccountForOnboarding', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({'identifier': identifier.trim()});
       final data = Map<String, dynamic>.from(res.data as Map);
       return OnboardingLookupResult.fromMap(data);
@@ -194,7 +194,7 @@ class HubOnboardingService {
   /// Dispatch 6-digit OTP code to specified identifier.
   Future<OnboardingOtpResponse> sendOtp(String identifier) async {
     try {
-      final callable = _functions.httpsCallable('sendOnboardingOtp');
+      final callable = _functions.httpsCallable('sendOnboardingOtp', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({'identifier': identifier.trim()});
       final data = Map<String, dynamic>.from(res.data as Map);
       return OnboardingOtpResponse.fromMap(data);
@@ -207,7 +207,7 @@ class HubOnboardingService {
   /// Verify input 6-digit OTP code.
   Future<bool> verifyOtp(String identifier, String otp) async {
     try {
-      final callable = _functions.httpsCallable('verifyOnboardingOtp');
+      final callable = _functions.httpsCallable('verifyOnboardingOtp', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call({
         'identifier': identifier.trim(),
         'otp': otp.trim(),
@@ -223,7 +223,7 @@ class HubOnboardingService {
   /// Provision complete user/driver profile with Self-Verification Lock.
   Future<Map<String, dynamic>> registerUser(AdminRegistrationPayload payload) async {
     try {
-      final callable = _functions.httpsCallable('adminRegisterUser');
+      final callable = _functions.httpsCallable('adminRegisterUser', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call(payload.toMap());
       return Map<String, dynamic>.from(res.data as Map);
     } catch (e) {

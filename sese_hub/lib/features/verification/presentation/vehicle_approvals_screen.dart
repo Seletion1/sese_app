@@ -106,7 +106,7 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error approving vehicle: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -150,7 +150,7 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
       if (!mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error rejecting vehicle: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -283,7 +283,7 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                 children: [
                   const Icon(Icons.error_outline, size: 48, color: Colors.red),
                   const SizedBox(height: 12),
-                  Text('Failed to load pending vehicles: ${snapshot.error}',
+                  Text('Failed to load pending vehicles: ${FriendlyErrorMapper.format(snapshot.error)}',
                       textAlign: TextAlign.center),
                 ],
               ),
@@ -682,7 +682,7 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text('Failed to load audit logs: ${snapshot.error}'),
+              child: Text('Failed to load audit logs: ${FriendlyErrorMapper.format(snapshot.error)}'),
             ),
           );
         }

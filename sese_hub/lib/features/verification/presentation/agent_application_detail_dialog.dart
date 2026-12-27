@@ -57,7 +57,7 @@ class _AgentApplicationDetailDialogState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Approval failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -129,7 +129,7 @@ class _AgentApplicationDetailDialogState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Rejection failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -159,7 +159,7 @@ class _AgentApplicationDetailDialogState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Whitelisting failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );

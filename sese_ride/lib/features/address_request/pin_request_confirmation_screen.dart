@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../trips/presentation/live_trip_screen.dart';
 import '../trips/services/trip_service.dart';
 import 'pin_request_service.dart';
+import 'package:sese_core/sese_core.dart';
 
 /// Post-submission confirmation screen for a Peer-to-Peer Request Address.
 /// Watches live request updates to transition straight into [LiveTripScreen]
@@ -103,7 +104,7 @@ class _PinRequestConfirmationScreenState
       if (!mounted) return;
       setState(() => _cancelling = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not cancel request: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     }
   }
@@ -122,7 +123,7 @@ class _PinRequestConfirmationScreenState
       if (!mounted) return;
       setState(() => _retrying = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not retry request: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     }
   }

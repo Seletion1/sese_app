@@ -148,7 +148,7 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
 
     try {
       // 1. Invoke server-authoritative Cloud Function (0% user trust: fail closed on active trips/escrow)
-      await FirebaseFunctions.instance.httpsCallable('deleteAccount').call();
+      await FirebaseFunctions.instance.httpsCallable('deleteAccount', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call();
 
       // 2. Detach bound user push writes and tear down session listeners before account deletion.
       UserSessionStateService.instance.beginSignOutTransition();

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../dashboard/presentation/hub_module_shell.dart';
 import '../../staff/services/hub_access_service.dart';
+import 'package:sese_core/sese_core.dart';
 
 /// Hub screen showing 1 and 2 star ratings auto-routed by [submitTripRating].
 /// Operators can acknowledge/resolve each review with an optional note.
@@ -91,7 +92,7 @@ class _LowRatingReviewsListState extends State<_LowRatingReviewsList> {
               }
               if (snap.hasError) {
                 return Center(
-                  child: Text('Error loading reviews: ${snap.error}',
+                  child: Text('Error loading reviews: ${FriendlyErrorMapper.format(snap.error)}',
                       style: TextStyle(color: colorScheme.error)),
                 );
               }
@@ -376,7 +377,7 @@ class _ReviewCard extends StatelessWidget {
                         setS(() => saving = false);
                         if (ctx.mounted) {
                           ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(content: Text('Error: $e')),
+                            SnackBar(content: Text(FriendlyErrorMapper.format(e))),
                           );
                         }
                       }

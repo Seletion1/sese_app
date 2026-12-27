@@ -223,7 +223,7 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return Center(
-                    child: Text('Error loading active/scheduled rides: ${snapshot.error}'),
+                    child: Text('Error loading active/scheduled rides: ${FriendlyErrorMapper.format(snapshot.error)}'),
                   );
                 }
                 if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
@@ -1161,14 +1161,14 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                     label: const Text('Force Complete Trip'),
                     onPressed: () async {
                       try {
-                        await FirebaseFunctions.instance.httpsCallable('hubForceCompleteTrip').call({'tripId': tripId});
+                        await FirebaseFunctions.instance.httpsCallable('hubForceCompleteTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({'tripId': tripId});
                         if (context.mounted) {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip force completed.')));
                         }
                       } catch (e) {
                         if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(FriendlyErrorMapper.format(e))));
                         }
                       }
                     },
@@ -1179,14 +1179,14 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                     label: const Text('Remove Trip'),
                     onPressed: () async {
                       try {
-                        await FirebaseFunctions.instance.httpsCallable('hubCancelRefundTrip').call({'tripId': tripId, 'reason': 'Removed by Support/Admin'});
+                        await FirebaseFunctions.instance.httpsCallable('hubCancelRefundTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({'tripId': tripId, 'reason': 'Removed by Support/Admin'});
                         if (context.mounted) {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip removed.')));
                         }
                       } catch (e) {
                         if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(FriendlyErrorMapper.format(e))));
                         }
                       }
                     },
@@ -1196,14 +1196,14 @@ class _RidesConsoleBodyState extends State<_RidesConsoleBody> {
                     label: const Text('Manual PIN Bypass'),
                     onPressed: () async {
                       try {
-                        await FirebaseFunctions.instance.httpsCallable('hubManualPinBypass').call({'tripId': tripId});
+                        await FirebaseFunctions.instance.httpsCallable('hubManualPinBypass', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({'tripId': tripId});
                         if (context.mounted) {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Delivery PIN bypassed by agent.')));
                         }
                       } catch (e) {
                         if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(FriendlyErrorMapper.format(e))));
                         }
                       }
                     },
@@ -1534,7 +1534,7 @@ class _ReassignDriversSheetState extends State<_ReassignDriversSheet> {
     if (_selectedIds.isEmpty || _submitting) return;
     setState(() => _submitting = true);
     try {
-      await FirebaseFunctions.instance.httpsCallable('hubReassignTrip').call({
+      await FirebaseFunctions.instance.httpsCallable('hubReassignTrip', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call({
         'tripId': widget.tripId,
         'driverIds': _selectedIds.toList(),
         'reason': 'Manual Hub multi-driver re-assignment',
@@ -1553,7 +1553,7 @@ class _ReassignDriversSheetState extends State<_ReassignDriversSheet> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to re-assign order: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -1622,7 +1622,7 @@ class _ReassignDriversSheetState extends State<_ReassignDriversSheet> {
                   return const SeseListSkeleton(itemCount: 5);
                 }
                 if (snap.hasError) {
-                  return Center(child: Text('Error loading drivers: ${snap.error}'));
+                  return Center(child: Text('Error loading drivers: ${FriendlyErrorMapper.format(snap.error)}'));
                 }
                 final allDocs = snap.data?.docs ?? [];
                 final entries = allDocs.where((doc) {

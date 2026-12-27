@@ -94,7 +94,7 @@ class ReferralService {
         try {
           final fn = _fn;
           if (fn != null) {
-            final callable = fn.httpsCallable('validateReferralCode');
+            final callable = fn.httpsCallable('validateReferralCode', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
             final resp = await callable.call<dynamic>({'code': code});
             final rawData = resp.data;
             if (rawData is Map) {
@@ -202,7 +202,7 @@ class ReferralService {
     try {
       final fn = _fn;
       if (fn == null) return false;
-      final callable = fn.httpsCallable('applyReferralCode');
+      final callable = fn.httpsCallable('applyReferralCode', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final resp = await callable.call<dynamic>({'code': normalized});
       final raw = resp.data;
       if (raw is Map && raw['success'] == true) {

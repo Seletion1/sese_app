@@ -197,7 +197,7 @@ class _DriverProfileApprovalsTabState
       if (widget.firestore == null) {
         try {
           await FirebaseFunctions.instance
-              .httpsCallable('reviewDriverVerification')
+              .httpsCallable('reviewDriverVerification', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
               .call<Map<String, dynamic>>({
             'driverId': driverId,
             'approved': true,
@@ -275,7 +275,7 @@ class _DriverProfileApprovalsTabState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error approving profile: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -311,7 +311,7 @@ class _DriverProfileApprovalsTabState
       if (widget.firestore == null) {
         try {
           await FirebaseFunctions.instance
-              .httpsCallable('reviewDriverVerification')
+              .httpsCallable('reviewDriverVerification', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
               .call<Map<String, dynamic>>({
             'driverId': driverId,
             'approved': false,
@@ -384,7 +384,7 @@ class _DriverProfileApprovalsTabState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error rejecting profile: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );
@@ -460,7 +460,7 @@ class _DriverProfileApprovalsTabState
                       contextLabel: 'driver profiles');
                 }
                 return Center(
-                  child: Text('Failed to load driver profiles: ${snapshot.error}'),
+                  child: Text('Failed to load driver profiles: ${FriendlyErrorMapper.format(snapshot.error)}'),
                 );
               }
               final docs = snapshot.data ?? [];
@@ -779,7 +779,7 @@ class _DriverProfileCardState extends State<_DriverProfileCard> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error submitting review: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red.shade800,
         ),
       );

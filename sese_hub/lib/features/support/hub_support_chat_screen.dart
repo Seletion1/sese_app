@@ -195,7 +195,7 @@ class _HubSupportChatScreenState extends State<HubSupportChatScreen>
       if (widget.firestore == null) {
         try {
           await FirebaseFunctions.instance
-              .httpsCallable('hubClaimSupportChat')
+              .httpsCallable('hubClaimSupportChat', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
               .call<Map<String, dynamic>>({
             'chatId': chatId,
             'agentName': adminName,
@@ -611,7 +611,7 @@ class _HubSupportChatScreenState extends State<HubSupportChatScreen>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${snapshot.error}',
+                    FriendlyErrorMapper.format(snapshot.error),
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.grey, fontSize: 12),
                   ),
@@ -1308,7 +1308,7 @@ class _HubSupportChatScreenState extends State<HubSupportChatScreen>
         if (snap.hasError) {
           return Center(
             child: Text(
-              'Could not load crash reports: ${snap.error}',
+              'Could not load crash reports: ${FriendlyErrorMapper.format(snap.error)}',
               style: const TextStyle(color: Colors.grey),
             ),
           );

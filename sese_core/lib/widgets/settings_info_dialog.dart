@@ -182,7 +182,7 @@ class SettingsInfoButton extends StatelessWidget {
   const SettingsInfoButton({
     super.key,
     required this.title,
-    required this.description,
+    this.description = '',
     this.icon = Icons.info_outline,
     this.size = 18,
     this.color,
@@ -278,10 +278,12 @@ class SettingsTile extends StatelessWidget {
       title,
       style: titleStyle,
       overflow: TextOverflow.ellipsis,
-      maxLines: 1,
+      maxLines: 2,
     );
 
-    if (infoDescription != null && infoDescription!.isNotEmpty) {
+    final hasInfo = (tooltipId != null && tooltipId!.isNotEmpty) ||
+        (infoDescription != null && infoDescription!.isNotEmpty);
+    if (hasInfo) {
       titleWidget = Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -291,13 +293,13 @@ class SettingsTile extends StatelessWidget {
               title,
               style: titleStyle,
               overflow: TextOverflow.ellipsis,
-              maxLines: 1,
+              maxLines: 2,
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
           SettingsInfoButton(
             title: infoTitle ?? title,
-            description: infoDescription!,
+            description: infoDescription ?? '',
             icon: infoIcon,
             tooltipId: tooltipId,
             userId: userId,
@@ -308,6 +310,8 @@ class SettingsTile extends StatelessWidget {
 
     return ListTile(
       key: tileKey,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      horizontalTitleGap: 10,
       leading: leading,
       title: titleWidget,
       trailing: trailing,

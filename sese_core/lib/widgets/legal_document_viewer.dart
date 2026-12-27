@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../legal/legal_document_content.dart';
+import '../legal/remote_legal_service.dart';
 import 'sese_web_view_widget.dart';
 
-/// Reusable Legal Content Viewing Widget / Screen / Modal for SESE Ecosystem.
-class LegalDocumentViewer extends StatelessWidget {
+/// Reusable Legal Content Viewing Widget / Screen / Modal for SeseRide.
+/// Uses stale-while-revalidate caching from `https://sesetech.com/legal/seseride/`
+/// with a 10s timeout, flat borderless sectioned layout, and offline fallback.
+class LegalDocumentViewer extends StatefulWidget {
   final LegalDocType type;
   final String? customUrl;
   final VoidCallback? onDeleteAccount;
@@ -15,7 +19,6 @@ class LegalDocumentViewer extends StatelessWidget {
     this.onDeleteAccount,
   });
 
-  /// Opens the Legal Document modal sheet or full screen viewer.
   static Future<void> show(
     BuildContext context,
     LegalDocType type, {
@@ -28,10 +31,10 @@ class LegalDocumentViewer extends StatelessWidget {
       useSafeArea: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (ctx) => FractionallySizedBox(
-        heightFactor: 0.9,
+        heightFactor: 0.92,
         child: LegalDocumentViewer(
           type: type,
           customUrl: customUrl,
@@ -41,19 +44,15 @@ class LegalDocumentViewer extends StatelessWidget {
     );
   }
 
-  /// Helper shortcut for Terms of Use.
   static Future<void> showTerms(BuildContext context, {String? customUrl}) =>
       show(context, LegalDocType.terms, customUrl: customUrl);
 
-  /// Helper shortcut for Privacy Policy.
   static Future<void> showPrivacy(BuildContext context, {String? customUrl}) =>
       show(context, LegalDocType.privacy, customUrl: customUrl);
 
-  /// Helper shortcut for Rules & Regulations (Safety & Community Guidelines).
   static Future<void> showRules(BuildContext context, {String? customUrl}) =>
       show(context, LegalDocType.rules, customUrl: customUrl);
 
-  /// Helper shortcut for Account Deletion policy & request instructions.
   static Future<void> showAccountDeletion(
     BuildContext context, {
     String? customUrl,
@@ -67,120 +66,252 @@ class LegalDocumentViewer extends StatelessWidget {
       );
 
   @override
-  Widget build(BuildContext context) {
-    final title = LegalDocumentContent.titleFor(type);
-    final text = LegalDocumentContent.contentFor(type);
-    final theme = Theme.of(context);
+  State<LegalDocumentViewer> createState() => _LegalDocumentViewerState();
+}
 
-    if (customUrl != null && customUrl!.isNotEmpty) {
+class _LegalDocumentViewerState extends State<LegalDocumentViewer> {
+  RemoteLegalDocument? _remoteDoc;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.customUrl == null || widget.customUrl!.isEmpty) {
+      _hydrateLegalDocument();
+    }
+  }
+
+  Future<void> _hydrateLegalDocument() async {
+    final cached = await RemoteLegalService.loadCached(widget.type);
+    if (mounted && cached != null) {
+      setState(() => _remoteDoc = cached);
+    }
+    final latest = await RemoteLegalService.fetchLatest(
+      widget.type,
+      currentVersion: cached?.version,
+    );
+    if (mounted && latest != null) {
+      setState(() => _remoteDoc = latest);
+    }
+  }
+
+  Future<void> _openOnWeb() async {
+    final url = _remoteDoc?.webUrl ?? RemoteLegalService.webUrlFor(widget.type);
+    final uri = Uri.tryParse(url);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallbackTitle = LegalDocumentContent.titleFor(widget.type);
+    final title = _remoteDoc?.title.isNotEmpty == true ? _remoteDoc!.title : fallbackTitle;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    if (widget.customUrl != null && widget.customUrl!.isNotEmpty) {
       return SeseWebViewWidget(
-        initialUrl: customUrl!,
-        appBarTitle: title,
+        initialUrl: widget.customUrl!,
+        appBarTitle: fallbackTitle,
         onGoBack: () => Navigator.of(context).maybePop(),
       );
     }
 
+    final versionLabel = _remoteDoc != null
+        ? 'v${_remoteDoc!.version} • Effective ${_remoteDoc!.effectiveDate}'
+        : 'v${LegalDocumentContent.documentVersion} • Effective ${LegalDocumentContent.effectiveDate}';
+
     return Scaffold(
+      backgroundColor: cs.surface,
       appBar: AppBar(
         title: Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+          fallbackTitle,
+          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
         ),
         centerTitle: true,
         leading: IconButton(
           key: const Key('legal_viewer_close_btn'),
-          icon: const Icon(Icons.close),
+          icon: const Icon(Icons.close_rounded),
           tooltip: 'Close',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
-        elevation: 0.5,
+        actions: [
+          TextButton.icon(
+            onPressed: _openOnWeb,
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+            label: const Text('Web'),
+          ),
+        ],
+        elevation: 0,
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.primaryColor.withAlpha(20),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: theme.primaryColor.withAlpha(60),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      type == LegalDocType.terms
-                          ? Icons.description_outlined
-                          : (type == LegalDocType.privacy
-                              ? Icons.privacy_tip_outlined
-                              : (type == LegalDocType.rules
-                                  ? Icons.gavel_outlined
-                                  : Icons.person_remove_outlined)),
-                      color: theme.primaryColor,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'Official SESE Technology LTD Compliance Document',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: theme.primaryColor,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        widget.type == LegalDocType.terms
+                            ? Icons.description_outlined
+                            : (widget.type == LegalDocType.privacy
+                                ? Icons.privacy_tip_outlined
+                                : (widget.type == LegalDocType.rules
+                                    ? Icons.gavel_outlined
+                                    : Icons.person_remove_outlined)),
+                        color: cs.primary,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Official SESE Technology LTD Compliance Document',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: cs.onSurface,
+                          ),
                         ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    versionLabel,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  if (_remoteDoc != null && _remoteDoc!.summary.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _remoteDoc!.summary,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
                   ],
-                ),
+                ],
               ),
-              const SizedBox(height: 16),
+            ),
+            const SizedBox(height: 16),
+            if (_remoteDoc != null && _remoteDoc!.sections.isNotEmpty) ...[
+              ..._remoteDoc!.sections.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final sec = entry.value;
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Theme(
+                    data: theme.copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      initiallyExpanded: idx == 0,
+                      tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                      childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                      title: Text(
+                        sec.heading,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      children: sec.paragraphs
+                          .map(
+                            (p) => Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: SelectableText(
+                                  p,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    height: 1.55,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                );
+              }),
+            ] else ...[
               SelectableText(
-                text,
+                LegalDocumentContent.contentFor(widget.type),
                 style: theme.textTheme.bodyMedium?.copyWith(
                   height: 1.6,
-                  fontSize: 14,
+                  color: cs.onSurface,
                 ),
               ),
-              if (onDeleteAccount != null) ...[
-                const SizedBox(height: 12),
-                Card(
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: Colors.red.shade300),
+            ],
+            if (widget.type == LegalDocType.accountDeletion &&
+                widget.onDeleteAccount != null) ...[
+              const SizedBox(height: 20),
+              InkWell(
+                key: const Key('legal_viewer_delete_account_btn'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  widget.onDeleteAccount?.call();
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cs.errorContainer.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                  color: Colors.red.shade50.withAlpha(120),
-                  child: ListTile(
-                    key: const Key('legal_delete_account_btn'),
-                    leading: Icon(Icons.delete_forever_outlined,
-                        color: Colors.red.shade700),
-                    title: Text(
-                      'Delete Account',
-                      style: TextStyle(
-                        color: Colors.red.shade700,
-                        fontWeight: FontWeight.bold,
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline_rounded, color: cs.error),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Delete Account',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: cs.error,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Re-authenticate and confirm permanent account erasure.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onErrorContainer,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    subtitle: const Text(
-                      'Re-authenticate and confirm permanent account erasure.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    trailing: Icon(Icons.chevron_right,
-                        color: Colors.red.shade700),
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      onDeleteAccount!();
-                    },
+                      Icon(Icons.chevron_right_rounded, color: cs.error),
+                    ],
                   ),
                 ),
-              ],
-              const SizedBox(height: 32),
+              ),
             ],
-          ),
+            const SizedBox(height: 14),
+            Center(
+              child: TextButton.icon(
+                onPressed: _openOnWeb,
+                icon: const Icon(Icons.public_rounded, size: 16),
+                label: Text('Open $title on sesetech.com'),
+              ),
+            ),
+          ],
         ),
       ),
     );

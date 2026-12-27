@@ -135,7 +135,7 @@ class _AgentApplicationsTabState extends State<AgentApplicationsTab> {
                   return Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text('Error loading applications: ${snap.error}'),
+                      child: Text('Error loading applications: ${FriendlyErrorMapper.format(snap.error)}'),
                     ),
                   );
                 }

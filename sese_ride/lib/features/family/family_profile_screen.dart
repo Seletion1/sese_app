@@ -110,8 +110,7 @@ class _FamilyProfileScreenState extends State<FamilyProfileScreen> {
         );
       }
     } catch (e) {
-      _snack(e.toString().replaceFirst('Invalid argument(s): ', ''),
-          isError: true);
+      _snack(FriendlyErrorMapper.format(e), isError: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

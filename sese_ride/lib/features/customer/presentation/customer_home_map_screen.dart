@@ -725,7 +725,7 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not cancel request: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     } finally {
       if (mounted) setState(() => _busyPinRequestIds.remove(req.requestId));
@@ -744,7 +744,7 @@ class _CustomerHomeMapScreenState extends State<CustomerHomeMapScreen>
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not retry request: $e')),
+        SnackBar(content: Text(FriendlyErrorMapper.format(e))),
       );
     } finally {
       if (mounted) setState(() => _busyPinRequestIds.remove(req.requestId));

@@ -41,7 +41,7 @@ class _SafetySosSettingsCardState extends State<SafetySosSettingsCard> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save safety settings: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Theme.of(context).colorScheme.error,
         ),
       );

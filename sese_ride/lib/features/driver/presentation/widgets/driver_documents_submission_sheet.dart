@@ -239,7 +239,7 @@ class _DriverDocumentsSubmissionSheetState
       };
 
       final callable = FirebaseFunctions.instance
-          .httpsCallable('submitDriverVerificationDocuments');
+          .httpsCallable('submitDriverVerificationDocuments', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final response = await callable.call<Map<String, dynamic>>({
         'driverId': widget.driverId,
         'firstName': _firstNameCtrl.text.trim(),
@@ -267,7 +267,10 @@ class _DriverDocumentsSubmissionSheetState
     } on FirebaseFunctionsException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message ?? 'Could not submit documents. Please try again.';
+        _error = FriendlyErrorMapper.format(
+          e,
+          fallback: 'Could not submit documents. Please try again.',
+        );
       });
     } catch (e) {
       if (!mounted) return;

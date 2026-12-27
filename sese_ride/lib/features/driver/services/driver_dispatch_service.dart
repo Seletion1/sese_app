@@ -383,8 +383,14 @@ class DriverDispatchService {
               );
             },
             onError: (Object err) {
-              debugPrint('marketplaceStream error (retry #$retries): $err');
               if (controller.isClosed) return;
+              if (err is FirebaseException && err.code == 'permission-denied') {
+                // Non-transient permission denial (e.g., unverified or offline
+                // driver): emit empty list cleanly and do not spin retry loops.
+                controller.add(const <ActiveTrip>[]);
+                return;
+              }
+              debugPrint('marketplaceStream error (retry #$retries): $err');
               final delaySec = (2 * (1 << retries.clamp(0, 4))).clamp(2, 30);
               retries++;
               retryTimer?.cancel();

@@ -262,7 +262,7 @@ class _SosShieldButtonState extends State<SosShieldButton>
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(_navContext)?.showSnackBar(
         SnackBar(
-          content: Text('SOS alert error: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -429,58 +429,63 @@ class _SosShieldButtonState extends State<SosShieldButton>
                 if (!visible) return const SizedBox.shrink();
 
                 final hintWidget = (_showHint && !isActive)
-                    ? Container(
-                        constraints: const BoxConstraints(maxWidth: 230),
-                        margin: widget.showHintOnRight
-                            ? const EdgeInsets.only(left: 8)
-                            : const EdgeInsets.only(right: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 9),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.88),
-                          borderRadius: BorderRadius.circular(12),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Colors.black26,
-                              blurRadius: 8,
-                              offset: Offset(0, 3),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text(
-                              'Hold SOS for 2.5s or tap 3 times quickly for Emergency',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                    ? Material(
+                        type: MaterialType.transparency,
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 230),
+                          margin: widget.showHintOnRight
+                              ? const EdgeInsets.only(left: 8)
+                              : const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.88),
+                            borderRadius: BorderRadius.circular(12),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black26,
+                                blurRadius: 8,
+                                offset: Offset(0, 3),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            GestureDetector(
-                              onTap: () {
-                                _dismissHint();
-                                Navigator.of(_navContext).push(
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        EmergencySafetyContactsScreen(
-                                            user: widget.user),
-                                  ),
-                                );
-                              },
-                              child: const Text(
-                                'Emergency Contacts & Safety →',
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'Hold SOS for 2.5s or tap 3 times quickly for Emergency',
                                 style: TextStyle(
-                                  color: AppColors.seseGold,
+                                  color: Colors.white,
                                   fontSize: 11.5,
-                                  fontWeight: FontWeight.bold,
+                                  fontWeight: FontWeight.w600,
+                                  decoration: TextDecoration.none,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 6),
+                              GestureDetector(
+                                onTap: () {
+                                  _dismissHint();
+                                  Navigator.of(_navContext).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          EmergencySafetyContactsScreen(
+                                              user: widget.user),
+                                    ),
+                                  );
+                                },
+                                child: const Text(
+                                  'Emergency Contacts & Safety →',
+                                  style: TextStyle(
+                                    color: AppColors.seseGold,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       )
                     : null;

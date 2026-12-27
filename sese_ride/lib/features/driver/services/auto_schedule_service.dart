@@ -156,7 +156,7 @@ class AutoScheduleService {
       );
     }
     try {
-      await fn.httpsCallable('saveAutoScheduleSettings').call(prefs.toMap());
+      await fn.httpsCallable('saveAutoScheduleSettings', options: HttpsCallableOptions(timeout: const Duration(seconds: 15))).call(prefs.toMap());
     } on FirebaseFunctionsException catch (e) {
       debugPrint('AutoScheduleService.savePrefs error: $e');
       final msg = (e.message ?? '').trim();

@@ -89,7 +89,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
         });
       }
       final status = await FirebaseFunctions.instance
-          .httpsCallable('getPaymentSecretStatus')
+          .httpsCallable('getPaymentSecretStatus', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call<Map<String, dynamic>>({});
       if (mounted) {
         final cfg = status.data['configured'] == true;
@@ -150,7 +150,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save settings: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -173,7 +173,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
     setState(() => _savingSecret = true);
     try {
       await FirebaseFunctions.instance
-          .httpsCallable('savePaymentSecretConfig')
+          .httpsCallable('savePaymentSecretConfig', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call<Map<String, dynamic>>({
         'paystackSecretKey': key,
         'provider': 'paystack',
@@ -191,7 +191,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save secret key: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -251,7 +251,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Approval error: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -294,7 +294,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
     setState(() => _busyRequestId = requestId);
     try {
       await FirebaseFunctions.instance
-          .httpsCallable('rejectReferralWithdrawal')
+          .httpsCallable('rejectReferralWithdrawal', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call<Map<String, dynamic>>({
         'requestId': requestId,
         'reason': reason,
@@ -310,7 +310,7 @@ class _ReferralPayoutsScreenState extends State<ReferralPayoutsScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Reject failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );

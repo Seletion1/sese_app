@@ -118,7 +118,7 @@ class _DriverReadinessAdminCardState extends State<DriverReadinessAdminCard> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Action failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Theme.of(context).colorScheme.error,
         ),
       );

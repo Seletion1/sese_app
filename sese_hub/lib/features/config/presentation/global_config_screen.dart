@@ -75,7 +75,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
 
     setState(() => _runningBackfill = true);
     try {
-      final callable = FirebaseFunctions.instance.httpsCallable('backfillSequentialIds');
+      final callable = FirebaseFunctions.instance.httpsCallable('backfillSequentialIds', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final result = await callable.call({'resetAll': resetAll});
       final data = Map<String, dynamic>.from(result.data as Map);
       final results = Map<String, dynamic>.from(data['results'] as Map? ?? {});
@@ -109,7 +109,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Backfill failed: $e'),
+          content: Text(FriendlyErrorMapper.format(e)),
           backgroundColor: Colors.red,
         ),
       );
@@ -407,7 +407,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     Map<String, dynamic>? backendGatewayStatus;
     try {
       final callable = FirebaseFunctions.instance
-          .httpsCallable('getPaymentGatewayConfigStatus');
+          .httpsCallable('getPaymentGatewayConfigStatus', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
       final res = await callable.call();
       if (res.data is Map) {
         backendGatewayStatus = Map<String, dynamic>.from(res.data as Map);
@@ -1105,7 +1105,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       if (pendingResendKey != null && pendingResendKey.isNotEmpty) {
         try {
           await FirebaseFunctions.instance
-              .httpsCallable('saveResendSecretConfig')
+              .httpsCallable('saveResendSecretConfig', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
               .call<Map<String, dynamic>>({'apiKey': pendingResendKey});
           _resendApiKeyLock.markSaved(pendingResendKey);
         } catch (e) {

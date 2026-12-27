@@ -109,7 +109,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
     try {
       // 1. Primary: Server callable with admin privilege and FCM dispatch
       try {
-        final callable = FirebaseFunctions.instance.httpsCallable('hubSetDriverOnlineStatus');
+        final callable = FirebaseFunctions.instance.httpsCallable('hubSetDriverOnlineStatus', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
         await callable.call<Map<String, dynamic>>({
           'driverId': driverId,
           'isOnline': targetState,
@@ -942,7 +942,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
                   if (isHubSessionExpiredError(snapshot.error)) {
                     return const HubSessionExpiredView(contextLabel: 'drivers');
                   }
-                  return Center(child: Text('Failed to load drivers: ${snapshot.error}'));
+                  return Center(child: Text('Failed to load drivers: ${FriendlyErrorMapper.format(snapshot.error)}'));
                 }
 
                 final docs = snapshot.data?.docs ?? [];
@@ -1588,7 +1588,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
 
     try {
       await FirebaseFunctions.instance
-          .httpsCallable('setDriverDocumentOverride')
+          .httpsCallable('setDriverDocumentOverride', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)))
           .call({
         'driverId': driverId,
         'enabled': !currentlyEnabled,
@@ -1609,7 +1609,7 @@ class _DriverManagementScreenState extends State<DriverManagementScreen>
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to update override: $e'),
+            content: Text(FriendlyErrorMapper.format(e)),
             backgroundColor: Colors.red.shade800,
           ),
         );

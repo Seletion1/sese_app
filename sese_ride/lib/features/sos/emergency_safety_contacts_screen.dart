@@ -46,18 +46,6 @@ class _EmergencySafetyContactsScreenState
   final _family = FamilyProfileService();
   final Set<String> _busyRequestIds = <String>{};
 
-  @override
-  void initState() {
-    super.initState();
-    SosButtonLayoutController.instance.pushSuppression();
-  }
-
-  @override
-  void dispose() {
-    SosButtonLayoutController.instance.popSuppression();
-    super.dispose();
-  }
-
   String get _userPhoneNorm =>
       AgeVerificationRules.normalizePhone(widget.user.phoneNumber);
 
@@ -428,10 +416,24 @@ class _EmergencySafetyContactsScreenState
                           Icon(Icons.shield, color: Colors.red.shade700),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(
-                              'SOS Safety Shield',
-                              style: theme.textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.bold),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    'SOS Safety Shield',
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.bold),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                SettingsInfoButton(
+                                  tooltipId: 'sos_safety_shield',
+                                  title: 'SOS Safety Shield',
+                                  userId: widget.user.uid,
+                                ),
+                              ],
                             ),
                           ),
                           SosShieldButton(
@@ -443,26 +445,28 @@ class _EmergencySafetyContactsScreenState
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        profile.isMinor
-                            ? 'SOS protection is permanently active across all screens and trips for accounts under 18 and cannot be hidden.'
-                            : 'SOS is always active during rides and deliveries. Tap or press-and-hold (2.5s) the red shield in an emergency.',
-                        style: theme.textTheme.bodySmall
-                            ?.copyWith(color: cs.onSurfaceVariant),
-                      ),
                       if (!profile.isMinor) ...[
                         const Divider(height: 20),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Show Quick SOS Button',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w600, fontSize: 14),
-                          ),
-                          subtitle: const Text(
-                            'Shows the floating SOS button across the app while idle. When off, it hides only while idle and always reappears during active rides or deliveries.',
-                            style: TextStyle(fontSize: 12),
+                          title: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Flexible(
+                                child: Text(
+                                  'Show Quick SOS Button',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w600, fontSize: 14),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              SettingsInfoButton(
+                                tooltipId: 'sos_show_quick_button',
+                                title: 'Show Quick SOS Button',
+                                userId: widget.user.uid,
+                              ),
+                            ],
                           ),
                           value: profile.showSosOnIdleHome,
                           activeThumbColor: AppColors.seseGold,
@@ -522,16 +526,26 @@ class _EmergencySafetyContactsScreenState
                               ),
                               SwitchListTile(
                                 contentPadding: EdgeInsets.zero,
-                                title: const Text(
-                                  'Lock SOS Button Position',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                                subtitle: const Text(
-                                  'Prevent accidental dragging once placed where you can reach it fast.',
-                                  style: TextStyle(fontSize: 12),
+                                title: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Flexible(
+                                      child: Text(
+                                        'Lock SOS Button Position',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    SettingsInfoButton(
+                                      tooltipId: 'sos_lock_position',
+                                      title: 'Lock SOS Button Position',
+                                      userId: widget.user.uid,
+                                    ),
+                                  ],
                                 ),
                                 value: layout.isPositionLocked,
                                 activeThumbColor: AppColors.seseGold,
@@ -572,15 +586,13 @@ class _EmergencySafetyContactsScreenState
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: ListTile(
+                child: SettingsTile(
                   leading: const Icon(Icons.family_restroom_outlined,
                       color: AppColors.seseGold),
-                  title: const Text('Manage Family Profile',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: const Text(
-                    'Confirmed linked parents & children automatically receive your SOS alerts.',
-                    style: TextStyle(fontSize: 12),
-                  ),
+                  title: 'Manage Family Profile',
+                  titleStyle: const TextStyle(fontWeight: FontWeight.bold),
+                  tooltipId: 'sos_manage_family_profile',
+                  userId: widget.user.uid,
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
@@ -684,10 +696,24 @@ class _EmergencySafetyContactsScreenState
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'My Emergency Contacts (${profile.savedContacts.length}/${SosService.maxSavedContacts})',
-                      style: theme.textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.bold),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'My Emergency Contacts (${profile.savedContacts.length}/${SosService.maxSavedContacts})',
+                            style: theme.textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        SettingsInfoButton(
+                          tooltipId: 'sos_my_emergency_contacts',
+                          title: 'My Emergency Contacts',
+                          userId: widget.user.uid,
+                        ),
+                      ],
                     ),
                   ),
                   FilledButton.icon(
@@ -708,13 +734,13 @@ class _EmergencySafetyContactsScreenState
               const SizedBox(height: 8),
               if (profile.savedContacts.isEmpty)
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    'Add up to ${SosService.maxSavedContacts} trusted contacts who will receive your live GPS location immediately if you trigger SOS.',
+                    'No emergency contacts added yet.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: cs.onSurfaceVariant),

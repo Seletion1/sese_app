@@ -20,21 +20,33 @@ import 'features/staff/services/hub_access_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform)
+      .timeout(const Duration(seconds: 6), onTimeout: () => Firebase.app());
 
   // App Check is enforced on Firestore: MUST be activated BEFORE
   // any Firestore settings or network calls so all requests carry attestation headers.
-  await AppCheckService.initialize(appId: 'sese_hub');
+  await AppCheckService.initialize(appId: 'sese_hub').timeout(
+    const Duration(seconds: 4),
+    onTimeout: () {
+      debugPrint('sese_hub: AppCheckService.initialize timed out; continuing launch.');
+    },
+  );
 
-  // Execute client-side zero-trust security & anti-tampering verification.
-  final securityResult =
-      await SecurityBootstrapService.instance.verifyAppIntegrity();
+  // Execute client-side zero-trust security & anti-tampering verification (bounded timeout).
+  SecurityCheckResult? securityResult;
+  try {
+    securityResult = await SecurityBootstrapService.instance
+        .verifyAppIntegrity()
+        .timeout(const Duration(seconds: 4));
+  } catch (e) {
+    debugPrint('sese_hub security check fallback: $e');
+  }
 
-  // Enable aggressive offline persistence for instant Hub loads with unlimited cache.
+  // Enable offline persistence with bounded 50 MB cache for fast Hub loads without disk bloat.
   try {
     FirebaseFirestore.instance.settings = const Settings(
       persistenceEnabled: true,
-      cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+      cacheSizeBytes: 50 * 1024 * 1024,
     );
   } catch (e) {
     debugPrint('Hub Firestore persistence error: $e');
@@ -51,8 +63,13 @@ void main() async {
   // Prime server-driven assets cache in persistent storage.
   unawaited(IconCacheService.instance.initialize());
 
-  // Prime cached country code for phone and regional config fields.
-  await CountryDetectionService.instance.detectCountryCode();
+  // Prime cached country code with bounded timeout so cold start never hangs.
+  unawaited(
+    CountryDetectionService.instance
+        .detectCountryCode()
+        .timeout(const Duration(seconds: 4))
+        .catchError((_) => ''),
+  );
 
   // Initialize enterprise silent crash logging & error recovery handlers.
   CrashReporterService.initialize(appName: 'sese_hub');
