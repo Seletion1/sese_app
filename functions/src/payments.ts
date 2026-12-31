@@ -726,8 +726,20 @@ export const initializePayment = guardedOnCall<InitializePaymentData>(
         ? (tripData["fareTiers"] as Array<Record<string, unknown>>)
         : [];
       const tierFare = tiers.length > 0 ? Number(tiers[0]["fareAmount"] ?? 0) : 0;
+      const creditDiscount = Number(
+        tripData["creditDiscountApplied"] ??
+          tripData["seseCreditsDiscount"] ??
+          0
+      );
+      const rawFareAfterDiscount = tripData["fareAfterDiscount"];
       const serverFareNaira = Number(
-        tripData["totalFare"] ??
+        (creditDiscount > 0 &&
+        typeof rawFareAfterDiscount === "number" &&
+        Number.isFinite(rawFareAfterDiscount) &&
+        rawFareAfterDiscount >= 0
+          ? rawFareAfterDiscount
+          : undefined) ??
+          tripData["totalFare"] ??
           tripData["totalCustomerPayable"] ??
           tripData["finalFare"] ??
           tripData["proposedFare"] ??
