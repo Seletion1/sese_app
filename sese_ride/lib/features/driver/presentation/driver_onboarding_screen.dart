@@ -50,7 +50,6 @@ class DriverOnboardingScreen extends StatelessWidget {
       'lastName': lastName,
       'email': user.email,
       'phoneNumber': user.phoneNumber,
-      if (user.photoUrl.trim().isNotEmpty) 'photoUrl': user.photoUrl.trim(),
     };
   }
 

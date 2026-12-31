@@ -191,7 +191,14 @@ class _DriverDocumentsSubmissionSheetState
     );
     final rawIdType = (d['idType'] ?? '').toString().trim();
     if (rawIdType.isNotEmpty) _idType = rawIdType;
-    _selfieUrl = _nonEmptyStr(d['selfieUrl'] ?? d['photoUrl']);
+    // Never treat a generic OAuth/Google profile avatar (`photoUrl`) as a
+    // captured live selfie — only accept an explicit `selfieUrl` from a real
+    // camera capture.
+    final rawSelfie = _nonEmptyStr(d['selfieUrl']);
+    _selfieUrl = (rawSelfie != null &&
+            !rawSelfie.toLowerCase().contains('googleusercontent.com'))
+        ? rawSelfie
+        : null;
     _idFrontUrl = _nonEmptyStr(d['idFrontUrl']);
     _idBackUrl = _nonEmptyStr(d['idBackUrl']);
     _driversLicenseFrontUrl = _nonEmptyStr(
@@ -515,9 +522,12 @@ class _DriverDocumentsSubmissionSheetState
     final String primaryLabel;
     if (step == _ProfileWizardStep.reviewSubmit) {
       primaryLabel = _submitting ? 'Verifying…' : 'Submit for Verification';
-    } else if ((step == _ProfileWizardStep.liveSelfie && _selfieUrl != null) ||
-        (step == _ProfileWizardStep.idFrontPhoto && _idFrontUrl != null) ||
-        (step == _ProfileWizardStep.idBackPhoto && _idBackUrl != null)) {
+    } else if ((step == _ProfileWizardStep.liveSelfie &&
+            _hasValidCapture(_selfieUrl, _selfieLocalPath)) ||
+        (step == _ProfileWizardStep.idFrontPhoto &&
+            _hasValidCapture(_idFrontUrl, _idFrontLocalPath)) ||
+        (step == _ProfileWizardStep.idBackPhoto &&
+            _hasValidCapture(_idBackUrl, _idBackLocalPath))) {
       primaryLabel = 'Use Photo';
     } else {
       primaryLabel = _uploading ? 'Uploading…' : 'Continue';
@@ -973,6 +983,13 @@ class _DriverDocumentsSubmissionSheetState
     }
   }
 
+  bool _hasValidCapture(String? uploadedUrl, String? localPath) {
+    if (uploadedUrl == null || uploadedUrl.trim().isEmpty) return false;
+    if (localPath != null && File(localPath).existsSync()) return true;
+    return uploadedUrl.startsWith('http://') ||
+        uploadedUrl.startsWith('https://');
+  }
+
   Widget _buildPhotoGuideStep(
     BuildContext context, {
     required String title,
@@ -985,7 +1002,8 @@ class _DriverDocumentsSubmissionSheetState
   }) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final hasPhoto = uploadedUrl != null && uploadedUrl.isNotEmpty;
+    final hasLocalFile = localPath != null && File(localPath).existsSync();
+    final hasPhoto = _hasValidCapture(uploadedUrl, localPath);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1012,26 +1030,23 @@ class _DriverDocumentsSubmissionSheetState
           ],
         ),
         const SizedBox(height: 24),
-        if (hasPhoto) ...[
+        if (hasPhoto && !_uploading) ...[
           ClipRRect(
             borderRadius: BorderRadius.circular(18),
-            child: localPath != null && File(localPath).existsSync()
+            child: hasLocalFile
                 ? Image.file(
                     File(localPath),
                     height: 240,
                     width: double.infinity,
                     fit: BoxFit.cover,
                   )
-                : Container(
-                    height: 200,
-                    color: cs.surfaceContainerHighest,
-                    child: Center(
-                      child: Icon(
-                        Icons.check_circle_rounded,
-                        size: 56,
-                        color: cs.primary,
-                      ),
-                    ),
+                : Image.network(
+                    uploadedUrl!,
+                    height: 240,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) =>
+                        GuidedPhotoSampleIllustration(kind: kind, height: 250),
                   ),
           ),
           const SizedBox(height: 12),
