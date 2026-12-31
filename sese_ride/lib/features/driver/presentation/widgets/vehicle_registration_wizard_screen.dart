@@ -217,9 +217,13 @@ class _VehicleRegistrationWizardScreenState
             ? GuidedSampleKind.tricycleFront
             : GuidedSampleKind.motorcycleFront;
       case 'inspection_front':
-        return GuidedSampleKind.carFront;
+        return _category == VehicleCategory.van
+            ? GuidedSampleKind.vanFront
+            : GuidedSampleKind.carFront;
       case 'inspection_rear':
-        return GuidedSampleKind.carRear;
+        return _category == VehicleCategory.van
+            ? GuidedSampleKind.vanRear
+            : GuidedSampleKind.carRear;
       case 'inspection_driver_side':
       case 'inspection_passenger_side':
         return GuidedSampleKind.carSide;

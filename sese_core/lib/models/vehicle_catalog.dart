@@ -5,7 +5,7 @@ import 'vehicle_category.dart';
 const String otherOption = 'Other';
 
 /// Vehicle groups driving make/model catalogs.
-enum VehicleCatalogGroup { motor, bike, tricycle, cycle }
+enum VehicleCatalogGroup { motor, van, bike, tricycle, cycle }
 
 VehicleCatalogGroup catalogGroupFor(VehicleCategory category) {
   switch (category) {
@@ -15,8 +15,9 @@ VehicleCatalogGroup catalogGroupFor(VehicleCategory category) {
       return VehicleCatalogGroup.bike;
     case VehicleCategory.tricycle:
       return VehicleCatalogGroup.tricycle;
-    case VehicleCategory.car:
     case VehicleCategory.van:
+      return VehicleCatalogGroup.van;
+    case VehicleCategory.car:
     case VehicleCategory.truck:
       return VehicleCatalogGroup.motor;
   }
@@ -34,6 +35,16 @@ const Map<VehicleCatalogGroup, List<String>> catalogMakes = {
     'Mercedes-Benz',
     'Volkswagen',
     'Peugeot',
+  ],
+  VehicleCatalogGroup.van: [
+    'Toyota',
+    'Mercedes-Benz',
+    'Ford',
+    'Nissan',
+    'Volkswagen',
+    'Peugeot',
+    'Hyundai',
+    'Suzuki',
   ],
   VehicleCatalogGroup.bike: [
     'Bajaj',
@@ -72,6 +83,16 @@ const Map<VehicleCatalogGroup, Map<String, List<String>>> catalogModelsByGroup =
     'Mercedes-Benz': ['C-Class', 'E-Class', 'Sprinter'],
     'Volkswagen': ['Jetta', 'Passat', 'Transporter'],
     'Peugeot': ['301', '308', 'Boxer'],
+  },
+  VehicleCatalogGroup.van: {
+    'Toyota': ['Hiace', 'Sienna', 'LiteAce', 'TownAce'],
+    'Mercedes-Benz': ['Sprinter', 'Vito', 'V-Class'],
+    'Ford': ['Transit', 'Tourneo', 'Econoline'],
+    'Nissan': ['Urvan', 'NV350', 'NV200'],
+    'Volkswagen': ['Transporter', 'Crafter', 'Caddy'],
+    'Peugeot': ['Boxer', 'Partner', 'Expert'],
+    'Hyundai': ['H-1', 'Staria', 'H350'],
+    'Suzuki': ['Every', 'Carry Van'],
   },
   VehicleCatalogGroup.bike: {
     'Bajaj': ['Pulsar 220', 'Boxer 125', 'Boxer 150'],

@@ -14,6 +14,8 @@ enum GuidedSampleKind {
   tricycleRear,
   carFront,
   carRear,
+  vanFront,
+  vanRear,
   carSide,
   carInterior,
   bicycleSide,
@@ -98,6 +100,10 @@ class _GuidedSamplePainter extends CustomPainter {
         _drawCarFront(canvas, size);
       case GuidedSampleKind.carRear:
         _drawCarRear(canvas, size);
+      case GuidedSampleKind.vanFront:
+        _drawVanFront(canvas, size);
+      case GuidedSampleKind.vanRear:
+        _drawVanRear(canvas, size);
       case GuidedSampleKind.carSide:
         _drawCarSide(canvas, size);
       case GuidedSampleKind.carInterior:
@@ -1206,6 +1212,262 @@ class _GuidedSamplePainter extends CustomPainter {
     // 6. Highlighted Rear License Plate centered in trunk recess + arrow
     final plateRect = Rect.fromCenter(
       center: Offset(cx, bodyRect.center.dy + 3),
+      width: 56,
+      height: 20,
+    );
+    _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.13, plateRect.center.dy),
+      Offset(bodyRect.left - 8, plateRect.center.dy),
+    );
+  }
+
+  void _drawVanFront(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Tall boxy van body & high roof
+    final bodyRect = Rect.fromLTWH(
+      cx - 60,
+      size.height * 0.18,
+      120,
+      size.height * 0.60,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(14)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(14)),
+      stroke,
+    );
+    // Subtle raised roof cap line
+    canvas.drawLine(
+      Offset(bodyRect.left + 12, bodyRect.top + 10),
+      Offset(bodyRect.right - 12, bodyRect.top + 10),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.30)
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 2. Large vertical van side mirrors
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(bodyRect.left - 9, size.height * 0.42), width: 11, height: 22),
+        const Radius.circular(4),
+      ),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(bodyRect.right + 9, size.height * 0.42), width: 11, height: 22),
+        const Radius.circular(4),
+      ),
+      fill,
+    );
+
+    // 3. Flat upright windshield with wiper blade
+    final windRect = Rect.fromLTWH(
+      bodyRect.left + 10,
+      bodyRect.top + 17,
+      bodyRect.width - 20,
+      size.height * 0.23,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(7)),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(7)),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(cx - 24, windRect.bottom - 3),
+      Offset(cx + 8, windRect.top + 10),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.35)
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 4. Wide front grille + tall headlamps
+    final grilleRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.58),
+      width: 56,
+      height: 20,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(grilleRect, const Radius.circular(4)),
+      fill,
+    );
+    for (final dy in [-4.5, 0.0, 4.5]) {
+      canvas.drawLine(
+        Offset(grilleRect.left + 7, grilleRect.center.dy + dy),
+        Offset(grilleRect.right - 7, grilleRect.center.dy + dy),
+        Paint()
+          ..color = surfaceColor.withValues(alpha: 0.78)
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+    // Left & right headlamps
+    for (final x in [bodyRect.left + 8, bodyRect.right - 26]) {
+      final lampRect = Rect.fromLTWH(x, size.height * 0.535, 18, 22);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(lampRect, const Radius.circular(5)),
+        Paint()..color = surfaceColor,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(lampRect, const Radius.circular(5)),
+        stroke,
+      );
+    }
+
+    // 5. Sturdy front bumper band + tires
+    canvas.drawLine(
+      Offset(bodyRect.left + 4, bodyRect.bottom - 20),
+      Offset(bodyRect.right - 4, bodyRect.bottom - 20),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.45)
+        ..strokeWidth = 2.0,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 3, 24, 22),
+        const Radius.circular(6),
+      ),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 3, 24, 22),
+        const Radius.circular(6),
+      ),
+      fill,
+    );
+
+    // 6. Highlighted Front License Plate + arrow
+    final plateRect = Rect.fromCenter(
+      center: Offset(cx, bodyRect.bottom - 11),
+      width: 56,
+      height: 20,
+    );
+    _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.13, plateRect.center.dy),
+      Offset(bodyRect.left - 8, plateRect.center.dy),
+    );
+  }
+
+  void _drawVanRear(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Tall boxy van rear silhouette
+    final bodyRect = Rect.fromLTWH(
+      cx - 60,
+      size.height * 0.18,
+      120,
+      size.height * 0.60,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(12)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(12)),
+      stroke,
+    );
+
+    // 2. High-mounted center brake light at roofline
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx, bodyRect.top + 8), width: 26, height: 6),
+        const Radius.circular(3),
+      ),
+      fill,
+    );
+
+    // 3. Split rear cargo doors (twin rear windows + vertical center seam)
+    final leftWin = Rect.fromLTWH(bodyRect.left + 14, bodyRect.top + 18, 40, size.height * 0.19);
+    final rightWin = Rect.fromLTWH(cx + 6, bodyRect.top + 18, 40, size.height * 0.19);
+    canvas.drawRRect(RRect.fromRectAndRadius(leftWin, const Radius.circular(5)), fill);
+    canvas.drawRRect(RRect.fromRectAndRadius(rightWin, const Radius.circular(5)), fill);
+
+    // Vertical center seam between split cargo doors
+    canvas.drawLine(
+      Offset(cx, bodyRect.top + 15),
+      Offset(cx, bodyRect.bottom - 16),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.45)
+        ..strokeWidth = 2.0,
+    );
+    // Cargo door handle
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(cx + 6, size.height * 0.52, 5, 14),
+        const Radius.circular(2),
+      ),
+      fill,
+    );
+
+    // 4. Vertical tail lamps along left & right outer edges
+    for (final x in [bodyRect.left + 5, bodyRect.right - 16]) {
+      final tailRect = Rect.fromLTWH(x, size.height * 0.48, 11, 38);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(tailRect, const Radius.circular(4)),
+        fill,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x + 2.5, size.height * 0.48 + 13, 6, 10),
+          const Radius.circular(2),
+        ),
+        Paint()..color = surfaceColor,
+      );
+    }
+
+    // 5. Rear bumper step + tires
+    canvas.drawLine(
+      Offset(bodyRect.left + 4, bodyRect.bottom - 14),
+      Offset(bodyRect.right - 4, bodyRect.bottom - 14),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.55)
+        ..strokeWidth = 2.2,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 3, 24, 22),
+        const Radius.circular(6),
+      ),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 3, 24, 22),
+        const Radius.circular(6),
+      ),
+      fill,
+    );
+
+    // 6. Highlighted Rear License Plate + arrow
+    final plateRect = Rect.fromCenter(
+      center: Offset(cx, bodyRect.bottom - 28),
       width: 56,
       height: 20,
     );
