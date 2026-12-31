@@ -275,14 +275,6 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Vehicle Fleet'),
-        actions: [
-          IconButton(
-            key: const Key('add_vehicle_app_bar_action'),
-            tooltip: 'Add Vehicle',
-            icon: const Icon(Icons.add),
-            onPressed: _openAddVehicleSheet,
-          ),
-        ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('add_vehicle_fab'),
@@ -320,21 +312,9 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
             ],
             _buildFleetSummaryCard(),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Registered Fleet Vehicles',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ),
-                TextButton.icon(
-                  key: const Key('add_vehicle_header_button'),
-                  onPressed: _openAddVehicleSheet,
-                  icon: const Icon(Icons.add, size: 20),
-                  label: const Text('Add Vehicle'),
-                ),
-              ],
+            const Text(
+              'Registered Fleet Vehicles',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             if (_vehicles.isEmpty)

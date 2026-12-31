@@ -231,6 +231,40 @@ class _VehicleRegistrationWizardScreenState
     }
   }
 
+  String _stepTitleFor(VehicleDocSlot slot) {
+    switch (slot.key) {
+      case 'inspection_rear_plate':
+      case 'inspection_rear':
+        return 'Rear Plate Photo';
+      case 'inspection_front_plate':
+      case 'inspection_front':
+        return 'Front Plate Photo';
+      default:
+        return slot.label;
+    }
+  }
+
+  String _shortCaptionFor(VehicleDocSlot slot) {
+    switch (slot.key) {
+      case 'inspection_rear_plate':
+      case 'inspection_rear':
+        return 'Rear Plate';
+      case 'inspection_front_plate':
+      case 'inspection_front':
+        return 'Front Plate';
+      case 'inspection_driver_side':
+        return 'Left Side';
+      case 'inspection_passenger_side':
+        return 'Right Side';
+      case 'inspection_interior':
+        return 'Interior';
+      case 'inspection_side_profile':
+        return 'Side Photo';
+      default:
+        return slot.label;
+    }
+  }
+
   String _tipFor(VehicleDocSlot slot) {
     if (slot.key == 'inspection_rear_plate') {
       return 'Take a clear photo of the back of your ${_category.displayName.toLowerCase()}. Make sure the plate number is clearly visible.';
@@ -799,7 +833,7 @@ class _VehicleRegistrationWizardScreenState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              slot.label,
+              _stepTitleFor(slot),
               style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 10),
@@ -968,7 +1002,7 @@ class _VehicleRegistrationWizardScreenState
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            slot.label,
+                            _shortCaptionFor(slot),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: tt.labelSmall?.copyWith(

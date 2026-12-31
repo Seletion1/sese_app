@@ -339,29 +339,35 @@ class _GuidedSamplePainter extends CustomPainter {
   }
 
   void _drawMotorcycleRear(Canvas canvas, Size size) {
-    final cx = size.width * 0.54;
+    final cx = size.width * 0.56;
     final stroke = Paint()
       ..color = inkColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
+      ..strokeWidth = 3.0
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final fill = Paint()
       ..color = inkColor
       ..style = PaintingStyle.fill;
+    final treadPaint = Paint()
+      ..color = surfaceColor.withValues(alpha: 0.72)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
 
-    // Handlebars & mirrors
+    // 1. Handlebars + angled mirror stalks + side mirrors
     canvas.drawLine(
       Offset(cx - 46, size.height * 0.25),
-      Offset(cx + 46, size.height * 0.23),
+      Offset(cx + 46, size.height * 0.25),
       stroke,
     );
+    // Grips
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: Offset(cx - 40, size.height * 0.19),
-          width: 24,
-          height: 11,
+          center: Offset(cx - 48, size.height * 0.25),
+          width: 14,
+          height: 6,
         ),
         const Radius.circular(3),
       ),
@@ -370,81 +376,215 @@ class _GuidedSamplePainter extends CustomPainter {
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: Offset(cx + 40, size.height * 0.17),
-          width: 24,
-          height: 11,
+          center: Offset(cx + 48, size.height * 0.25),
+          width: 14,
+          height: 6,
         ),
         const Radius.circular(3),
       ),
       fill,
     );
-
-    // Headlamp / console outline
+    // Mirror stalks
+    canvas.drawLine(
+      Offset(cx - 32, size.height * 0.25),
+      Offset(cx - 38, size.height * 0.17),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(cx + 32, size.height * 0.25),
+      Offset(cx + 38, size.height * 0.17),
+      stroke,
+    );
+    // Side mirrors
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: Offset(cx, size.height * 0.25),
-          width: 30,
-          height: 16,
+          center: Offset(cx - 40, size.height * 0.155),
+          width: 22,
+          height: 9,
         ),
         const Radius.circular(4),
       ),
-      stroke,
+      fill,
     );
-
-    // Seat & rear cowling silhouette
-    final seatPath = Path()
-      ..moveTo(cx - 28, size.height * 0.56)
-      ..quadraticBezierTo(cx - 32, size.height * 0.38, cx - 12, size.height * 0.35)
-      ..lineTo(cx + 12, size.height * 0.35)
-      ..quadraticBezierTo(cx + 32, size.height * 0.38, cx + 28, size.height * 0.56)
-      ..close();
-    canvas.drawPath(seatPath, fill);
-
-    // Tail lamp cutout
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: Offset(cx, size.height * 0.53),
-          width: 34,
-          height: 8,
+          center: Offset(cx + 40, size.height * 0.155),
+          width: 22,
+          height: 9,
+        ),
+        const Radius.circular(4),
+      ),
+      fill,
+    );
+
+    // 2. Front instrument cluster / windscreen peak
+    final clusterRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.245),
+      width: 26,
+      height: 14,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(clusterRect, const Radius.circular(5)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(clusterRect, const Radius.circular(5)),
+      stroke,
+    );
+
+    // 3. Tapered rear seat & pillion grab rail
+    final seatPath = Path()
+      ..moveTo(cx - 24, size.height * 0.44)
+      ..quadraticBezierTo(
+        cx - 26,
+        size.height * 0.31,
+        cx - 12,
+        size.height * 0.295,
+      )
+      ..lineTo(cx + 12, size.height * 0.295)
+      ..quadraticBezierTo(
+        cx + 26,
+        size.height * 0.31,
+        cx + 24,
+        size.height * 0.44,
+      )
+      ..close();
+    canvas.drawPath(seatPath, fill);
+
+    // Pillion grab rail arc around seat
+    final grabRail = Path()
+      ..moveTo(cx - 28, size.height * 0.43)
+      ..quadraticBezierTo(cx - 32, size.height * 0.34, cx - 22, size.height * 0.33)
+      ..moveTo(cx + 28, size.height * 0.43)
+      ..quadraticBezierTo(cx + 32, size.height * 0.34, cx + 22, size.height * 0.33);
+    canvas.drawPath(grabRail, stroke);
+
+    // 4. Tail fairing / rear cowling + central brake light + left/right indicators
+    final cowlRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(cx, size.height * 0.47),
+        width: 58,
+        height: 18,
+      ),
+      const Radius.circular(9),
+    );
+    canvas.drawRRect(cowlRect, fill);
+
+    // Brake/tail light (centered)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(cx, size.height * 0.47),
+          width: 24,
+          height: 7.5,
         ),
         const Radius.circular(4),
       ),
       Paint()..color = surfaceColor,
     );
 
-    // Exhaust pipe on right
+    // Left & right turn indicator pods
+    canvas.drawLine(
+      Offset(cx - 29, size.height * 0.48),
+      Offset(cx - 39, size.height * 0.48),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(cx + 29, size.height * 0.48),
+      Offset(cx + 39, size.height * 0.48),
+      stroke,
+    );
     canvas.drawOval(
       Rect.fromCenter(
-        center: Offset(cx + 34, size.height * 0.72),
-        width: 16,
-        height: 22,
+        center: Offset(cx - 42, size.height * 0.48),
+        width: 11,
+        height: 7,
       ),
-      fill,
+      Paint()..color = accentColor,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(cx + 42, size.height * 0.48),
+        width: 11,
+        height: 7,
+      ),
+      Paint()..color = accentColor,
     );
 
-    // Rear wheel
-    final wheelPath = Path()
-      ..moveTo(cx - 12, size.height * 0.68)
-      ..lineTo(cx + 12, size.height * 0.68)
-      ..lineTo(cx + 9, size.height * 0.87)
-      ..lineTo(cx - 9, size.height * 0.87)
+    // 5. Rear fender / mudguard framing the tire
+    final fenderPath = Path()
+      ..moveTo(cx - 20, size.height * 0.54)
+      ..lineTo(cx + 20, size.height * 0.54)
+      ..lineTo(cx + 24, size.height * 0.72)
+      ..quadraticBezierTo(cx, size.height * 0.66, cx - 24, size.height * 0.72)
       ..close();
-    canvas.drawPath(wheelPath, fill);
+    canvas.drawPath(fenderPath, Paint()..color = mutedFill);
+    canvas.drawPath(fenderPath, stroke);
 
-    // Highlighted Rear Plate
+    // 6. Subtle left rear shock & right exhaust muffler
+    canvas.drawLine(
+      Offset(cx - 22, size.height * 0.55),
+      Offset(cx - 26, size.height * 0.75),
+      stroke,
+    );
+    final exhaustRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(cx + 32, size.height * 0.72),
+        width: 13,
+        height: 24,
+      ),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(exhaustRect, fill);
+    canvas.drawCircle(
+      Offset(cx + 32, size.height * 0.76),
+      3.0,
+      Paint()..color = surfaceColor,
+    );
+
+    // 7. Distinct rear tire with tread / centerline depth
+    final tireRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.79),
+      width: 30,
+      height: 46,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(tireRect, const Radius.circular(11)),
+      fill,
+    );
+    // Centerline groove + subtle horizontal tread marks
+    canvas.drawLine(
+      Offset(cx, tireRect.top + 8),
+      Offset(cx, tireRect.bottom - 7),
+      treadPaint,
+    );
+    for (final dy in [0.74, 0.79, 0.84]) {
+      canvas.drawLine(
+        Offset(cx - 8, size.height * dy),
+        Offset(cx - 3, size.height * dy + 2),
+        treadPaint,
+      );
+      canvas.drawLine(
+        Offset(cx + 8, size.height * dy),
+        Offset(cx + 3, size.height * dy + 2),
+        treadPaint,
+      );
+    }
+
+    // 8. Highlighted Rear Plate centered cleanly on the fender
     final plateRect = Rect.fromCenter(
-      center: Offset(cx, size.height * 0.62),
-      width: 54,
-      height: 24,
+      center: Offset(cx, size.height * 0.61),
+      width: 58,
+      height: 25,
     );
     _drawHighlightedPlate(canvas, plateRect, 'A150');
 
-    // Bold directional arrow pointing at rear plate
+    // 9. Bold directional arrow pointing at rear plate
     _drawAccentArrow(
       canvas,
-      Offset(size.width * 0.18, plateRect.center.dy + 4),
+      Offset(size.width * 0.16, plateRect.center.dy + 2),
       Offset(plateRect.left - 12, plateRect.center.dy),
     );
   }
