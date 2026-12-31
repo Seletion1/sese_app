@@ -192,6 +192,98 @@ class _DriverOnboardingConfigCardState
                     cfg.copyWith(requireFullInspectionPhotos: v),
                   ),
                 ),
+                const SizedBox(height: 24),
+                _SectionLabel(
+                  label: 'Risk-Based Instant Face Verification',
+                  theme: theme,
+                ),
+                const SizedBox(height: 8),
+                _FlatSwitchTile(
+                  tileKey: const Key('switch_enable_risk_face_check'),
+                  title: 'Enable Risk-Based Face Check',
+                  subtitle:
+                      'Allows legitimate phone swaps while confirming identity via instant live selfie when a risk trigger fires.',
+                  value: cfg.enableRiskFaceCheck,
+                  onChanged: (v) =>
+                      _updateDraft(cfg.copyWith(enableRiskFaceCheck: v)),
+                ),
+                if (cfg.enableRiskFaceCheck) ...[
+                  const SizedBox(height: 8),
+                  _FlatSwitchTile(
+                    tileKey: const Key('switch_trigger_on_device_switch'),
+                    title: 'Trigger on Device Switch',
+                    subtitle:
+                        'Prompt Quick Face Check when logging in on a phone different from the last verified device.',
+                    value: cfg.triggerOnDeviceSwitch,
+                    onChanged: (v) =>
+                        _updateDraft(cfg.copyWith(triggerOnDeviceSwitch: v)),
+                  ),
+                  const SizedBox(height: 8),
+                  _FlatSwitchTile(
+                    tileKey: const Key('switch_trigger_on_unusual_zone'),
+                    title: 'Trigger on Unusual Operating Zone',
+                    subtitle:
+                        'Prompt when pickup/online location is > ${cfg.unusualZoneRadiusKm} km from typical operating zone.',
+                    value: cfg.triggerOnUnusualZone,
+                    onChanged: (v) =>
+                        _updateDraft(cfg.copyWith(triggerOnUnusualZone: v)),
+                  ),
+                  const SizedBox(height: 8),
+                  _FlatSwitchTile(
+                    tileKey: const Key('switch_trigger_on_high_unpaid_balance'),
+                    title: 'Trigger on High Unpaid Balance',
+                    subtitle:
+                        'Prompt when unpaid commission/cash balance reaches ${cfg.highUnpaidBalanceThreshold}.',
+                    value: cfg.triggerOnHighUnpaidBalance,
+                    onChanged: (v) => _updateDraft(
+                      cfg.copyWith(triggerOnHighUnpaidBalance: v),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _FlatSwitchTile(
+                    tileKey:
+                        const Key('switch_trigger_on_unusual_delivery_delay'),
+                    title: 'Trigger on Unusual Delivery Delay',
+                    subtitle:
+                        'Prompt when an active trip exceeds expected duration by ${cfg.unusualDeliveryDelayMinutes}+ minutes.',
+                    value: cfg.triggerOnUnusualDeliveryDelay,
+                    onChanged: (v) => _updateDraft(
+                      cfg.copyWith(triggerOnUnusualDeliveryDelay: v),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      _IntSelectorChip(
+                        label: 'Inactive Days',
+                        value: cfg.triggerAfterInactiveDays,
+                        options: const [0, 2, 3, 5, 7, 14],
+                        format: (v) => v == 0 ? 'Off' : '$v days',
+                        onSelected: (v) => _updateDraft(
+                          cfg.copyWith(triggerAfterInactiveDays: v),
+                        ),
+                      ),
+                      _IntSelectorChip(
+                        label: 'Cooldown',
+                        value: cfg.cooldownHours,
+                        options: const [4, 6, 12, 24, 48],
+                        format: (v) => '${v}h',
+                        onSelected: (v) =>
+                            _updateDraft(cfg.copyWith(cooldownHours: v)),
+                      ),
+                      _IntSelectorChip(
+                        label: 'Zone Radius',
+                        value: cfg.unusualZoneRadiusKm,
+                        options: const [20, 40, 60, 100],
+                        format: (v) => '$v km',
+                        onSelected: (v) =>
+                            _updateDraft(cfg.copyWith(unusualZoneRadiusKm: v)),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -287,6 +379,62 @@ class _FlatSwitchTile extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
         ),
+      ),
+    );
+  }
+}
+
+class _IntSelectorChip extends StatelessWidget {
+  final String label;
+  final int value;
+  final List<int> options;
+  final String Function(int) format;
+  final ValueChanged<int> onSelected;
+
+  const _IntSelectorChip({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.format,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label: ',
+            style: tt.labelMedium?.copyWith(color: cs.onSurfaceVariant),
+          ),
+          DropdownButton<int>(
+            value: options.contains(value) ? value : options.first,
+            underline: const SizedBox.shrink(),
+            isDense: true,
+            items: [
+              for (final opt in options)
+                DropdownMenuItem<int>(
+                  value: opt,
+                  child: Text(
+                    format(opt),
+                    style: tt.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+            ],
+            onChanged: (v) {
+              if (v != null) onSelected(v);
+            },
+          ),
+        ],
       ),
     );
   }

@@ -109,6 +109,11 @@ export {
 export { updateDriverOnboardingConfig } from "./driverOnboardingConfig";
 
 export {
+  evaluateDriverFaceCheck,
+  verifyDriverFaceCheck,
+} from "./riskFaceCheck";
+
+export {
   startDriverReadinessRide,
   saveDriverReadinessPreflight,
   rejectOrExpireDriverReadinessRide,

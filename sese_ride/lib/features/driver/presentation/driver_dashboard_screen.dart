@@ -30,6 +30,7 @@ import '../services/driver_presence_service.dart';
 import '../services/driver_wake_service.dart';
 import 'driver_fleet_screen.dart';
 import 'online_verification_shield_modal.dart';
+import 'widgets/quick_face_check_screen.dart';
 import 'widgets/driver_active_trip_card.dart';
 import 'widgets/document_compliance_countdown.dart';
 import 'widgets/incoming_offer_sheet.dart';
@@ -1946,6 +1947,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
   }
 
   void _goOnlineWithVerifiedProfile({bool allowUnverifiedVehicles = false}) async {
+    // Risk-based instant face check (device switch, inactivity, unusual zone,
+    // high unpaid balance, delivery delay) — respects Hub cooldownHours.
+    final faceOk = await QuickFaceCheckScreen.checkAndPromptIfNeeded(
+      context,
+      driverId: widget.user?.uid ?? '',
+      latitude: _lastGpsPosition?.latitude,
+      longitude: _lastGpsPosition?.longitude,
+    );
+    if (!faceOk || !mounted) return;
 
     // Refresh the fleet right before the guard: the cached list is from
     // screen load, but hub approval may have landed after that — a stale

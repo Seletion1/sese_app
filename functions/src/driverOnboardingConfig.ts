@@ -21,6 +21,17 @@ export interface DriverOnboardingConfig {
   requireVehicleInsurance: boolean;
   requireRoadworthiness: boolean;
   requireFullInspectionPhotos: boolean;
+  // Risk-Based Instant Face Verification switches (reusing platformConfig/driverOnboardingConfig)
+  enableRiskFaceCheck: boolean;
+  triggerOnDeviceSwitch: boolean;
+  triggerAfterInactiveDays: number;
+  triggerOnUnusualZone: boolean;
+  unusualZoneRadiusKm: number;
+  triggerOnHighUnpaidBalance: boolean;
+  highUnpaidBalanceThreshold: number;
+  triggerOnUnusualDeliveryDelay: boolean;
+  unusualDeliveryDelayMinutes: number;
+  cooldownHours: number;
 }
 
 export const DEFAULT_DRIVER_ONBOARDING_CONFIG: DriverOnboardingConfig = {
@@ -30,7 +41,23 @@ export const DEFAULT_DRIVER_ONBOARDING_CONFIG: DriverOnboardingConfig = {
   requireVehicleInsurance: false,
   requireRoadworthiness: false,
   requireFullInspectionPhotos: false,
+  enableRiskFaceCheck: true,
+  triggerOnDeviceSwitch: true,
+  triggerAfterInactiveDays: 3,
+  triggerOnUnusualZone: true,
+  unusualZoneRadiusKm: 40,
+  triggerOnHighUnpaidBalance: true,
+  highUnpaidBalanceThreshold: 15000,
+  triggerOnUnusualDeliveryDelay: true,
+  unusualDeliveryDelayMinutes: 90,
+  cooldownHours: 12,
 };
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
 
 export function parseDriverOnboardingConfig(
   raw: Record<string, unknown> | undefined | null
@@ -43,6 +70,16 @@ export function parseDriverOnboardingConfig(
     requireVehicleInsurance: m.requireVehicleInsurance === true,
     requireRoadworthiness: m.requireRoadworthiness === true,
     requireFullInspectionPhotos: m.requireFullInspectionPhotos === true,
+    enableRiskFaceCheck: m.enableRiskFaceCheck !== false,
+    triggerOnDeviceSwitch: m.triggerOnDeviceSwitch !== false,
+    triggerAfterInactiveDays: clampInt(m.triggerAfterInactiveDays, 3, 0, 90),
+    triggerOnUnusualZone: m.triggerOnUnusualZone !== false,
+    unusualZoneRadiusKm: clampInt(m.unusualZoneRadiusKm, 40, 5, 500),
+    triggerOnHighUnpaidBalance: m.triggerOnHighUnpaidBalance !== false,
+    highUnpaidBalanceThreshold: clampInt(m.highUnpaidBalanceThreshold, 15000, 1000, 1000000),
+    triggerOnUnusualDeliveryDelay: m.triggerOnUnusualDeliveryDelay !== false,
+    unusualDeliveryDelayMinutes: clampInt(m.unusualDeliveryDelayMinutes, 90, 30, 600),
+    cooldownHours: clampInt(m.cooldownHours, 12, 1, 168),
   };
 }
 

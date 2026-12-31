@@ -1102,6 +1102,49 @@ class FirebaseAuthRepository implements AuthRepository {
     );
     final userCredential = await auth.signInWithCredential(credential);
     final firebaseUser = userCredential.user!;
+
+    // Prevent duplicate profile creation when a Phone OTP sign-in creates a
+    // brand-new Firebase UID for a phone number already bound to an existing
+    // Google/email account in `unique_identifiers`.
+    final isNewAuthUser = userCredential.additionalUserInfo?.isNewUser == true;
+    final phone = (firebaseUser.phoneNumber ?? '').trim();
+    if (isNewAuthUser && phone.isNotEmpty) {
+      try {
+        final existingDoc =
+            await _firestore?.collection('users').doc(firebaseUser.uid).get();
+        if (existingDoc == null || !existingDoc.exists) {
+          final checkCallable = FirebaseFunctions.instance.httpsCallable(
+            'checkIdentifierAvailability',
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 10)),
+          );
+          final checkRes = await checkCallable.call<dynamic>({
+            'type': 'phone',
+            'value': phone,
+          });
+          final map = checkRes.data is Map
+              ? Map<String, dynamic>.from(checkRes.data as Map)
+              : const <String, dynamic>{};
+          if (map['available'] == false) {
+            await auth.signOut();
+            throw fb.FirebaseAuthException(
+              code: 'account-exists-with-different-credential',
+              message:
+                  'This phone number is already linked to an existing SeSe account. '
+                  'Please sign in with Google or your original sign-in method.',
+            );
+          }
+        }
+      } on fb.FirebaseAuthException {
+        rethrow;
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint(
+            'signInWithPhoneCredential uniqueness pre-check skipped: $e',
+          );
+        }
+      }
+    }
+
     final appUser = await _fetchAppUser(firebaseUser, selectedRole: selectedRole);
     if (appUser.role == UserRole.customer || appUser.role == UserRole.driver) {
       // ignore: discarded_futures

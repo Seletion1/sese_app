@@ -1336,7 +1336,7 @@ export function extractFirebaseStorageRef(
   return null;
 }
 
-async function fetchImageAsBase64(url: string): Promise<{
+export async function fetchImageAsBase64(url: string): Promise<{
   mimeType: string;
   base64Data: string;
 } | null> {
