@@ -124,7 +124,7 @@ class PermissionItem {
         id: 'background_location',
         title: 'Background Location',
         description:
-            'Allows continuous live GPS tracking during active trips and deliveries while you switch to Google Maps, Waze, or lock your screen.',
+            'Allows continuous live GPS tracking during active trips and deliveries. Tap Permissions → Location → Allow all the time.',
         limitedFeatureNote:
             'Continuous live trip tracking when using external navigation apps or screen-off.',
         icon: Icons.my_location_rounded,

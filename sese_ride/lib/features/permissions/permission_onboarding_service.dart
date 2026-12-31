@@ -28,6 +28,7 @@ class PermissionBundleResult {
 class PermissionOnboardingService {
   static const String _flagPrefix = 'permission_onboarding_completed_';
   static const String _contactsConsentKey = 'has_accepted_contacts_disclosure';
+  static const String _bgLocationPromptedKey = 'bg_location_prompted_once';
 
   /// Live OS location permission notifier observed by Home/Driver map screens
   /// so `myLocationEnabled` and GPS camera centering fire the instant Precise
@@ -62,6 +63,25 @@ class PermissionOnboardingService {
   static void markSessionSkipped(String userId, UserRole role) {
     final key = _flagKey(userId, role);
     _sessionSkippedKeys.add(key);
+  }
+
+  /// Returns true once the in-app Background Location prompt has been shown
+  /// at least once, so subsequent taps route straight to System Settings
+  /// instead of looping the disclosure/request dialog.
+  static Future<bool> hasPromptedBackgroundLocationOnce() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_bgLocationPromptedKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> markBackgroundLocationPrompted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_bgLocationPromptedKey, true);
+    } catch (_) {}
   }
 
   @visibleForTesting
@@ -401,6 +421,11 @@ class PermissionOnboardingService {
           return currentBg;
         }
 
+        final alreadyPrompted = await hasPromptedBackgroundLocationOnce();
+        if (alreadyPrompted) {
+          return PermissionStatus.permanentlyDenied;
+        }
+
         if (confirmDisclosure != null) {
           final prefs = await SharedPreferences.getInstance();
           final consented =
@@ -414,6 +439,7 @@ class PermissionOnboardingService {
           }
         }
 
+        await markBackgroundLocationPrompted();
         return await Permission.locationAlways.request();
       }
 

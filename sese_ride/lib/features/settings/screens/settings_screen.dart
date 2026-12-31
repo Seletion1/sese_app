@@ -1078,11 +1078,17 @@ class _DriverProfileVerificationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance
+    Stream<DocumentSnapshot<Map<String, dynamic>>>? driverStream;
+    try {
+      driverStream = FirebaseFirestore.instance
           .collection('drivers')
           .doc(driverId)
-          .snapshots(),
+          .snapshots();
+    } catch (_) {
+      driverStream = null;
+    }
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: driverStream,
       builder: (context, snap) {
         final data = snap.data?.data() ?? const <String, dynamic>{};
         final badge = _statusBadge(context, data);

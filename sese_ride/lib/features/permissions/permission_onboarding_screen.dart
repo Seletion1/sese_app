@@ -102,11 +102,39 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
     super.dispose();
   }
 
+  bool _isSettingsDialogShowing = false;
+  bool _completedDispatched = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _loadStatuses(showSpinner: false);
     }
+  }
+
+  void _completeOnce() {
+    if (_completedDispatched || !mounted) return;
+    _completedDispatched = true;
+    widget.onCompleted();
+  }
+
+  Future<void> _openSettingsWithGuide() async {
+    if (!mounted) return;
+    final cs = Theme.of(context).colorScheme;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: cs.inverseSurface,
+          content: Text(
+            'Tap Permissions → Location → Allow all the time.',
+            style: TextStyle(color: cs.onInverseSurface),
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    await PermissionOnboardingService.openSettings();
   }
 
   Future<void> _loadStatuses({bool showSpinner = false}) async {
@@ -117,6 +145,18 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         await PermissionOnboardingService.checkStatuses(_bundleItems);
     await PermissionOnboardingService.refreshLocationStatus();
     if (!mounted) return;
+
+    // If Background Location was just granted in System Settings while a
+    // guidance dialog was open, dismiss that dialog immediately so it never
+    // flashes on Home.
+    final bgGranted = _bundleItems.any(
+      (i) => i.permission == Permission.locationAlways && _isGranted(statuses[i.id]),
+    );
+    if (bgGranted && _isSettingsDialogShowing) {
+      _isSettingsDialogShowing = false;
+      Navigator.of(context, rootNavigator: true).maybePop();
+    }
+
     setState(() {
       _statuses = statuses;
       _isLoading = false;
@@ -127,7 +167,7 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         userId: widget.user.uid,
         role: widget.role,
       );
-      if (mounted) widget.onCompleted();
+      _completeOnce();
     }
   }
 
@@ -170,6 +210,19 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
 
     setState(() => _activeItemId = item.id);
     try {
+      // After the initial in-app Background Location prompt has already been
+      // shown (or when Android requires Settings), go straight to System
+      // Settings instead of looping the notice dialog.
+      if (item.permission == Permission.locationAlways) {
+        final alreadyPrompted =
+            await PermissionOnboardingService.hasPromptedBackgroundLocationOnce();
+        if (alreadyPrompted ||
+            (currentStatus?.isPermanentlyDenied ?? false)) {
+          await _openSettingsWithGuide();
+          return;
+        }
+      }
+
       final resultStatus = await PermissionOnboardingService.requestOrOpenSettings(
         item,
         confirmDisclosure: _confirmDisclosure,
@@ -184,12 +237,15 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
       });
 
       // On Android 11+, Background Location ("Allow all the time") may refuse
-      // to show an in-app prompt and return denied silently — guide the user
-      // to App Settings cleanly.
+      // to show an in-app prompt and return denied silently — open System
+      // Settings directly with the concise guide line (never leave a stale
+      // dialog that could appear on Home after resume).
       final nowStatus = refreshed[item.id] ?? resultStatus;
       if (!_isGranted(nowStatus) &&
-          item.permission == Permission.locationAlways) {
-        await _showSettingsGuidanceDialog(item);
+          item.permission == Permission.locationAlways &&
+          !_completedDispatched) {
+        await _openSettingsWithGuide();
+        return;
       }
 
       if (widget.autoCloseOnComplete && _shouldAutoComplete) {
@@ -197,44 +253,12 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
           userId: widget.user.uid,
           role: widget.role,
         );
-        if (mounted) widget.onCompleted();
+        _completeOnce();
       }
     } finally {
       if (mounted && _activeItemId == item.id) {
         setState(() => _activeItemId = null);
       }
-    }
-  }
-
-  Future<void> _showSettingsGuidanceDialog(PermissionItem item) async {
-    if (!mounted) return;
-    const title = 'Allow Background Location';
-    const body =
-        'Android requires you to enable background location in System Settings. Tap Open Settings → Permissions → Location → select "Allow all the time".';
-
-    final open = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(body),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Not Now'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: _seseGold,
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Open Settings'),
-          ),
-        ],
-      ),
-    );
-    if (open == true) {
-      await PermissionOnboardingService.openSettings();
     }
   }
 
@@ -244,8 +268,25 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         userId: widget.user.uid,
         role: widget.role,
       );
-      widget.onCompleted();
+      _completeOnce();
       return;
+    }
+
+    // If Background Location is the only remaining permission and has already
+    // been requested once (or is permanently denied), open System Settings
+    // directly instead of looping the Background Location Notice.
+    final ungranted = _bundleItems
+        .where((item) => !_isGranted(_statuses[item.id]))
+        .toList();
+    if (ungranted.length == 1 &&
+        ungranted.first.permission == Permission.locationAlways) {
+      final bgStatus = _statuses[ungranted.first.id];
+      final alreadyPrompted =
+          await PermissionOnboardingService.hasPromptedBackgroundLocationOnce();
+      if (alreadyPrompted || (bgStatus?.isPermanentlyDenied ?? false)) {
+        await _openSettingsWithGuide();
+        return;
+      }
     }
 
     setState(() => _isRequesting = true);
@@ -260,8 +301,9 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
 
     if (!mounted) return;
 
+    final merged = {...result.statuses, ...refreshed};
     setState(() {
-      _statuses = {...result.statuses, ...refreshed};
+      _statuses = merged;
       _isRequesting = false;
     });
 
@@ -270,7 +312,19 @@ class _PermissionOnboardingScreenState extends State<PermissionOnboardingScreen>
         userId: widget.user.uid,
         role: widget.role,
       );
-      if (mounted) widget.onCompleted();
+      _completeOnce();
+      return;
+    }
+
+    // If Background Location is still the only remaining ungranted item after
+    // the OS prompt was declined/skipped, route straight to System Settings.
+    final stillUngranted = _bundleItems
+        .where((item) => !_isGranted(merged[item.id]))
+        .toList();
+    if (stillUngranted.length == 1 &&
+        stillUngranted.first.permission == Permission.locationAlways &&
+        !_completedDispatched) {
+      await _openSettingsWithGuide();
     }
   }
 
