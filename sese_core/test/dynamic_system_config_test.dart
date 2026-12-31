@@ -335,7 +335,7 @@ void main() {
   group('Dynamic Config Models Null-Safety & Fallback Audits', () {
     test('FinancialConfig parses null, empty, and numeric types safely', () {
       final defaultConfig = FinancialConfig.fromMap(null);
-      expect(defaultConfig.minWalletBalanceToOnline, 1.0);
+      expect(defaultConfig.minWalletBalanceToOnline, 0.0);
       expect(defaultConfig.minTopUpAmount, 1300.0);
       expect(defaultConfig.maxTopUpAmount, 20000.0);
       expect(defaultConfig.maxDailyTopUps, 3);

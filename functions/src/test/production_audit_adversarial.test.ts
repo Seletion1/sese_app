@@ -95,15 +95,21 @@ describe("SeseRide Production Audit — Reverse-Flow & Zero-Trust Adversarial Su
     );
   });
 
-  it("6. Native Swift codebase contains zero force-unwraps on optionals in currency/call paths", () => {
-    const currency = fs.readFileSync(
-      path.join(repoRoot, "seseRide/seseRide/Utils/SeseCurrencyFormatter.swift"),
-      "utf8"
+  it("6. Native Swift codebase contains zero force-unwraps on optionals in currency/call paths", (t) => {
+    const currencyPath = path.join(
+      repoRoot,
+      "seseRide/seseRide/Utils/SeseCurrencyFormatter.swift"
     );
-    const callSvc = fs.readFileSync(
-      path.join(repoRoot, "seseRide/seseRide/Services/CallService.swift"),
-      "utf8"
+    const callSvcPath = path.join(
+      repoRoot,
+      "seseRide/seseRide/Services/CallService.swift"
     );
+    if (!fs.existsSync(currencyPath) || !fs.existsSync(callSvcPath)) {
+      t.skip("seseRide sibling repository is not checked out in this CI environment");
+      return;
+    }
+    const currency = fs.readFileSync(currencyPath, "utf8");
+    const callSvc = fs.readFileSync(callSvcPath, "utf8");
     assert.doesNotMatch(currency, /currencySymbol!/);
     assert.doesNotMatch(callSvc, /newestSession!/);
   });
