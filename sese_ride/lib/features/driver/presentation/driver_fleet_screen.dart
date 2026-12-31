@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:sese_core/sese_core.dart';
 import '../services/driver_fleet_service.dart';
 import '../../../widgets/map_provider.dart';
-import 'widgets/vehicle_registration_form.dart';
+import 'widgets/vehicle_registration_wizard_screen.dart';
 
 class DriverFleetScreen extends StatefulWidget {
   final DriverFleetService fleetService;
@@ -150,39 +150,37 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
   /// The sheet resolves to the registered vehicle, so the list refresh and the
   /// confirmation dialog only run after a real submission.
   Future<void> _openAddVehicleSheet() async {
-    final registered = await showModalBottomSheet<VehicleModel>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _AddVehicleSheet(
-        fleetService: widget.fleetService,
-        driverId: widget.driverId,
-        config: widget.config,
-        pickImage: widget.pickImage,
-        uploadDocument: widget.uploadDocument,
-        pickExpiryDate: widget.pickExpiryDate,
+    final registered = await Navigator.of(context, rootNavigator: true)
+        .push<VehicleModel>(
+      MaterialPageRoute<VehicleModel>(
+        fullscreenDialog: true,
+        builder: (_) => VehicleRegistrationWizardScreen(
+          fleetService: widget.fleetService,
+          driverId: widget.driverId,
+          config: widget.config,
+          pickImage: widget.pickImage,
+          uploadDocument: widget.uploadDocument,
+        ),
       ),
     );
     if (registered == null || !mounted) return;
     await _onVehicleRegistered(registered);
   }
 
-  /// Opens the registration form prefilled to edit and resubmit a rejected vehicle.
+  /// Opens the guided wizard prefilled to edit and resubmit a rejected vehicle.
   Future<void> _openEditVehicleSheet(VehicleModel vehicle) async {
-    final updated = await showModalBottomSheet<VehicleModel>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _AddVehicleSheet(
-        fleetService: widget.fleetService,
-        driverId: widget.driverId,
-        config: widget.config,
-        pickImage: widget.pickImage,
-        uploadDocument: widget.uploadDocument,
-        pickExpiryDate: widget.pickExpiryDate,
-        vehicle: vehicle,
+    final updated = await Navigator.of(context, rootNavigator: true)
+        .push<VehicleModel>(
+      MaterialPageRoute<VehicleModel>(
+        fullscreenDialog: true,
+        builder: (_) => VehicleRegistrationWizardScreen(
+          fleetService: widget.fleetService,
+          driverId: widget.driverId,
+          config: widget.config,
+          pickImage: widget.pickImage,
+          uploadDocument: widget.uploadDocument,
+          existingVehicle: vehicle,
+        ),
       ),
     );
     if (updated != null && mounted) {
@@ -604,97 +602,6 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
               ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Hosts [VehicleRegistrationForm] inside a draggable modal sheet.
-///
-/// The form is ~650 lines of inputs plus seven document-upload slots, so it
-/// needs both its own scrolling and keyboard inset handling — hence
-/// `DraggableScrollableSheet` (which supplies the scroll controller) rather
-/// than a plain `SingleChildScrollView`.
-class _AddVehicleSheet extends StatelessWidget {
-  final DriverFleetService fleetService;
-  final String driverId;
-  final RegionConfig? config;
-  final Future<XFile?> Function({required ImageSource source})? pickImage;
-  final Future<String> Function({
-    required String docType,
-    required String localPath,
-  })? uploadDocument;
-  final Future<DateTime?> Function(VehicleDocSlot slot)? pickExpiryDate;
-  final VehicleModel? vehicle;
-
-  const _AddVehicleSheet({
-    required this.fleetService,
-    required this.driverId,
-    this.config,
-    this.pickImage,
-    this.uploadDocument,
-    this.pickExpiryDate,
-    this.vehicle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ScaffoldMessenger(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        body: DraggableScrollableSheet(
-          initialChildSize: 0.9,
-          minChildSize: 0.5,
-          maxChildSize: 0.95,
-          expand: false,
-          builder: (context, scrollController) {
-            return Container(
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-              child: Column(
-                children: [
-                  // Drag handle; the sheet has no AppBar of its own so the form's
-                  // own "Register New Vehicle to Fleet" heading serves as title.
-                  Container(
-                    margin: const EdgeInsets.only(top: 12, bottom: 4),
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: scheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      controller: scrollController,
-                      padding: EdgeInsets.only(
-                        // Lift the form above the soft keyboard.
-                        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-                      ),
-                      child: VehicleRegistrationForm(
-                        fleetService: fleetService,
-                        driverId: driverId,
-                        config: config,
-                        pickImage: pickImage,
-                        uploadDocument: uploadDocument,
-                        pickExpiryDate: pickExpiryDate,
-                        existingVehicle: vehicle,
-                        // Pop with the vehicle so the caller refreshes the list
-                        // only on a real submission, never on a dismissal.
-                        onRegistered: (vehicle) =>
-                            Navigator.of(context).pop(vehicle),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
         ),
       ),
     );

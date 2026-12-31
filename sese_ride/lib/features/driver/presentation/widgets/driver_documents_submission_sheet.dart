@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -7,18 +8,27 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sese_core/sese_core.dart';
 
+import 'guided_photo_sample_illustration.dart';
 import 'roadside_grace_helpers.dart';
 
-/// Bottom sheet / full-height modal opened from **Menu → Driver Profile**
-/// for **strictly personal identity verification** (zero vehicle fields).
+enum _ProfileWizardStep {
+  basicInfo,
+  contactAddress,
+  selectIdType,
+  enterIdNumber,
+  idFrontPhoto,
+  idBackPhoto,
+  separateDriverLicense,
+  reviewSubmit,
+}
+
+/// Full-screen, step-by-step **Driver Profile Identity Wizard** (one
+/// requirement per screen) with bold vector sample guides before camera
+/// capture. Strictly personal identity — zero vehicle fields.
 ///
-/// - Personal details: First Name, Last Name, Date of Birth (full-width so
-///   `YYYY-MM-DD` never clips), Phone, Email, Home / Residential Address.
-/// - Government-Issued ID: NIN, Driver's License, Voter's Card, or
-///   International Passport + ID Number + Front Photo.
-/// - Back Photo and Separate Driver's License sections remain intact in code
-///   but are gated live behind `platformConfig/driverOnboardingConfig`
-///   (`requireIdBackPhoto`, `requireSeparateDriverLicense`, both OFF by default).
+/// Respects all live switches from `platformConfig/driverOnboardingConfig`
+/// (`requireIdBackPhoto`, `requireSeparateDriverLicense`) and skips any step
+/// whose switch is `false`.
 class DriverDocumentsSubmissionSheet extends StatefulWidget {
   final String driverId;
   final Map<String, dynamic> initialDriverData;
@@ -33,6 +43,7 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
     this.onboardingConfig,
   });
 
+  /// Opens the wizard as a full-screen route (clean on phones, tablets, and iPad).
   static Future<void> show(
     BuildContext context, {
     required String driverId,
@@ -50,17 +61,14 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
       } catch (_) {}
     }
     if (!context.mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => DriverDocumentsSubmissionSheet(
-        driverId: driverId,
-        initialDriverData: data,
-        onboardingConfig: onboardingConfig,
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => DriverDocumentsSubmissionSheet(
+          driverId: driverId,
+          initialDriverData: data,
+          onboardingConfig: onboardingConfig,
+        ),
       ),
     );
   }
@@ -72,7 +80,6 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
 
 class _DriverDocumentsSubmissionSheetState
     extends State<DriverDocumentsSubmissionSheet> {
-  final _formKey = GlobalKey<FormState>();
   final _picker = ImagePicker();
 
   late final TextEditingController _firstNameCtrl;
@@ -81,20 +88,54 @@ class _DriverDocumentsSubmissionSheetState
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _addressCtrl;
-  late final TextEditingController _ninCtrl;
+  late final TextEditingController _idNumberCtrl;
   late final TextEditingController _licenseNoCtrl;
 
   String _idType = 'NIN';
   String? _idFrontUrl;
+  String? _idFrontLocalPath;
   String? _idBackUrl;
+  String? _idBackLocalPath;
   String? _driversLicenseFrontUrl;
   String? _driversLicenseBackUrl;
 
+  int _stepIndex = 0;
   bool _uploading = false;
   bool _submitting = false;
   String? _error;
-
   Map<String, dynamic>? _submissionResult;
+
+  static const List<({String id, String title, String subtitle, String hint, IconData icon})>
+      _idTypes = [
+    (
+      id: 'NIN',
+      title: 'NIN',
+      subtitle: 'National Identification Number (11 digits)',
+      hint: 'e.g. 12345678901',
+      icon: Icons.badge_outlined,
+    ),
+    (
+      id: "Driver's License",
+      title: "Driver's License",
+      subtitle: 'Official FRSC / government driver license',
+      hint: 'e.g. ABC12345DE67',
+      icon: Icons.credit_card_outlined,
+    ),
+    (
+      id: "Voter's Card",
+      title: "Voter's Card",
+      subtitle: 'Permanent Voter Card (PVC)',
+      hint: 'e.g. 90F5B12345678901234',
+      icon: Icons.how_to_vote_outlined,
+    ),
+    (
+      id: 'International Passport',
+      title: 'International Passport',
+      subtitle: 'Valid passport bio-data page',
+      hint: 'e.g. A12345678',
+      icon: Icons.menu_book_outlined,
+    ),
+  ];
 
   @override
   void initState() {
@@ -120,7 +161,7 @@ class _DriverDocumentsSubmissionSheetState
           .toString()
           .trim(),
     );
-    _ninCtrl = TextEditingController(
+    _idNumberCtrl = TextEditingController(
       text: (d['nationalIdentificationNumber'] ?? d['idNumber'] ?? '')
           .toString()
           .trim(),
@@ -157,14 +198,45 @@ class _DriverDocumentsSubmissionSheetState
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _addressCtrl.dispose();
-    _ninCtrl.dispose();
+    _idNumberCtrl.dispose();
     _licenseNoCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _pickAndUploadDoc(
-    String slotKey,
-    ValueChanged<String> onUploaded, {
+  List<_ProfileWizardStep> _stepsFor(DriverOnboardingConfig cfg) => [
+        _ProfileWizardStep.basicInfo,
+        _ProfileWizardStep.contactAddress,
+        _ProfileWizardStep.selectIdType,
+        _ProfileWizardStep.enterIdNumber,
+        _ProfileWizardStep.idFrontPhoto,
+        if (cfg.requireIdBackPhoto) _ProfileWizardStep.idBackPhoto,
+        if (cfg.shouldAskSeparateDriverLicense(_idType))
+          _ProfileWizardStep.separateDriverLicense,
+        _ProfileWizardStep.reviewSubmit,
+      ];
+
+  Future<void> _selectDob() async {
+    final now = DateTime.now();
+    final initial = DateTime.tryParse(_dobCtrl.text.trim()) ??
+        DateTime(now.year - 25, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1930),
+      lastDate: DateTime(now.year - 18, now.month, now.day),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _dobCtrl.text =
+            '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+        _error = null;
+      });
+    }
+  }
+
+  Future<void> _captureAndUpload({
+    required String slotKey,
+    required void Function(String url, String localPath) onUploaded,
     ImageSource source = ImageSource.camera,
   }) async {
     if (_uploading || _submitting) return;
@@ -187,7 +259,7 @@ class _DriverDocumentsSubmissionSheetState
       await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
       final url = await ref.getDownloadURL();
       if (!mounted) return;
-      setState(() => onUploaded(url));
+      setState(() => onUploaded(url, picked.path));
     } catch (_) {
       if (!mounted) return;
       setState(() => _error = 'Failed to upload image. Please try again.');
@@ -196,64 +268,65 @@ class _DriverDocumentsSubmissionSheetState
     }
   }
 
-  Future<void> _selectDob() async {
-    final now = DateTime.now();
-    final initial = DateTime.tryParse(_dobCtrl.text.trim()) ??
-        DateTime(now.year - 25, now.month, now.day);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(1930),
-      lastDate: DateTime(now.year - 18, now.month, now.day),
-    );
-    if (picked != null && mounted) {
-      setState(() {
-        _dobCtrl.text =
-            '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
-      });
+  String? _validateStep(_ProfileWizardStep step) {
+    switch (step) {
+      case _ProfileWizardStep.basicInfo:
+        if (_firstNameCtrl.text.trim().isEmpty ||
+            _lastNameCtrl.text.trim().isEmpty) {
+          return 'Please enter your First Name and Last Name.';
+        }
+        if (_dobCtrl.text.trim().isEmpty) {
+          return 'Please select your Date of Birth.';
+        }
+        return null;
+      case _ProfileWizardStep.contactAddress:
+        if (_phoneCtrl.text.trim().isEmpty) {
+          return 'Please enter your Phone Number.';
+        }
+        if (_addressCtrl.text.trim().isEmpty) {
+          return 'Please enter your Home / Residential Address.';
+        }
+        return null;
+      case _ProfileWizardStep.selectIdType:
+        return null;
+      case _ProfileWizardStep.enterIdNumber:
+        if (_idNumberCtrl.text.trim().length < 5) {
+          return 'Please enter a valid $_idType number.';
+        }
+        return null;
+      case _ProfileWizardStep.idFrontPhoto:
+        if (_idFrontUrl == null || _idFrontUrl!.isEmpty) {
+          return 'Please capture a clear front photo of your $_idType.';
+        }
+        return null;
+      case _ProfileWizardStep.idBackPhoto:
+        if (_idBackUrl == null || _idBackUrl!.isEmpty) {
+          return 'Please capture a clear back photo of your $_idType.';
+        }
+        return null;
+      case _ProfileWizardStep.separateDriverLicense:
+        if (_licenseNoCtrl.text.trim().isEmpty ||
+            _driversLicenseFrontUrl == null ||
+            _driversLicenseBackUrl == null) {
+          return "Please enter your Driver's License number and capture both front and back photos.";
+        }
+        return null;
+      case _ProfileWizardStep.reviewSubmit:
+        return null;
     }
   }
 
   Future<void> _submit(DriverOnboardingConfig cfg) async {
     if (_submitting || _uploading) return;
-    if (!(_formKey.currentState?.validate() ?? false)) return;
-    if (_idFrontUrl == null || _idFrontUrl!.isEmpty) {
-      setState(() =>
-          _error = 'Please upload a clear front photo of your $_idType.');
-      return;
-    }
-    if (cfg.requireIdBackPhoto &&
-        (_idBackUrl == null || _idBackUrl!.isEmpty)) {
-      setState(() =>
-          _error = 'Please upload a clear back photo of your $_idType.');
-      return;
-    }
-
-    final askSeparateLicense = cfg.shouldAskSeparateDriverLicense(_idType);
-    if (askSeparateLicense) {
-      final hasLicenseNo = _licenseNoCtrl.text.trim().isNotEmpty;
-      final hasLicenseFront = _driversLicenseFrontUrl != null &&
-          _driversLicenseFrontUrl!.isNotEmpty;
-      final hasLicenseBack = _driversLicenseBackUrl != null &&
-          _driversLicenseBackUrl!.isNotEmpty;
-      if (!hasLicenseNo || !hasLicenseFront || !hasLicenseBack) {
-        setState(() {
-          _error =
-              "Please enter your Driver's License number and upload both Front and Back photos.";
-        });
-        return;
-      }
-    }
-
     setState(() {
       _submitting = true;
       _error = null;
     });
-
+    final askSeparateLicense = cfg.shouldAskSeparateDriverLicense(_idType);
     try {
       final callable = FirebaseFunctions.instance.httpsCallable(
         'submitDriverVerificationDocuments',
-        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 25)),
       );
       final response = await callable.call<Map<String, dynamic>>({
         'driverId': widget.driverId,
@@ -266,8 +339,8 @@ class _DriverDocumentsSubmissionSheetState
         if (_addressCtrl.text.trim().isNotEmpty)
           'homeAddress': _addressCtrl.text.trim(),
         'idType': _idType,
-        'nationalIdentificationNumber': _ninCtrl.text.trim(),
-        'idNumber': _ninCtrl.text.trim(),
+        'nationalIdentificationNumber': _idNumberCtrl.text.trim(),
+        'idNumber': _idNumberCtrl.text.trim(),
         'idFrontUrl': _idFrontUrl,
         if (cfg.requireIdBackPhoto && _idBackUrl != null)
           'idBackUrl': _idBackUrl,
@@ -278,7 +351,6 @@ class _DriverDocumentsSubmissionSheetState
         if (askSeparateLicense && _driversLicenseBackUrl != null)
           'driversLicenseBackUrl': _driversLicenseBackUrl,
       });
-
       if (!mounted) return;
       setState(() {
         _submissionResult = Map<String, dynamic>.from(response.data);
@@ -304,389 +376,593 @@ class _DriverDocumentsSubmissionSheetState
   @override
   Widget build(BuildContext context) {
     if (widget.onboardingConfig != null) {
-      return _buildWithConfig(context, widget.onboardingConfig!);
+      return _buildWizard(context, widget.onboardingConfig!);
     }
     return StreamBuilder<DriverOnboardingConfig>(
       stream: DriverOnboardingConfigService.instance.streamConfig(),
       initialData: DriverOnboardingConfigService.instance.currentConfig,
-      builder: (context, snap) {
-        final cfg = snap.data ?? DriverOnboardingConfig.defaults;
-        return _buildWithConfig(context, cfg);
-      },
+      builder: (context, snap) => _buildWizard(
+        context,
+        snap.data ?? DriverOnboardingConfig.defaults,
+      ),
     );
   }
 
-  Widget _buildWithConfig(BuildContext context, DriverOnboardingConfig cfg) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final tt = theme.textTheme;
+  Widget _buildWizard(BuildContext context, DriverOnboardingConfig cfg) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
 
     if (_submissionResult != null) {
-      return _buildResultView(context, _submissionResult!);
+      return Scaffold(
+        backgroundColor: cs.surface,
+        body: _buildResultView(context, _submissionResult!),
+      );
     }
 
-    final existingStatus =
-        (widget.initialDriverData[DriverVerification.fieldStatus] ?? '')
-            .toString()
-            .toLowerCase();
-    final rejectionReason =
-        (widget.initialDriverData[DriverVerification.fieldRejectionReason] ??
-                widget.initialDriverData[
-                    DriverVerification.fieldProfileRejectionReason] ??
-                '')
-            .toString()
-            .trim();
-    final reviewGraceUsed =
-        widget.initialDriverData[DriverVerification.fieldReviewGraceGranted] ==
-            true;
-    final showSeparateLicense = cfg.shouldAskSeparateDriverLicense(_idType);
+    final steps = _stepsFor(cfg);
+    final idx = _stepIndex.clamp(0, steps.length - 1);
+    final step = steps[idx];
+    final progress = (idx + 1) / steps.length;
 
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.9,
-        maxChildSize: 0.95,
-        minChildSize: 0.6,
-        builder: (ctx, scrollCtrl) => SingleChildScrollView(
-          controller: scrollCtrl,
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-          child: Form(
-            key: _formKey,
+    void goBack() {
+      setState(() => _error = null);
+      if (idx > 0) {
+        setState(() => _stepIndex = idx - 1);
+      } else {
+        Navigator.of(context).pop();
+      }
+    }
+
+    Future<void> onPrimaryPressed() async {
+      // Photo guide steps open the camera directly when no photo is captured yet
+      if (step == _ProfileWizardStep.idFrontPhoto &&
+          (_idFrontUrl == null || _idFrontUrl!.isEmpty)) {
+        await _captureAndUpload(
+          slotKey: 'id_front',
+          onUploaded: (u, p) {
+            _idFrontUrl = u;
+            _idFrontLocalPath = p;
+          },
+        );
+        return;
+      }
+      if (step == _ProfileWizardStep.idBackPhoto &&
+          (_idBackUrl == null || _idBackUrl!.isEmpty)) {
+        await _captureAndUpload(
+          slotKey: 'id_back',
+          onUploaded: (u, p) {
+            _idBackUrl = u;
+            _idBackLocalPath = p;
+          },
+        );
+        return;
+      }
+      if (step == _ProfileWizardStep.reviewSubmit) {
+        await _submit(cfg);
+        return;
+      }
+
+      final err = _validateStep(step);
+      if (err != null) {
+        setState(() => _error = err);
+        return;
+      }
+      setState(() {
+        _error = null;
+        if (idx < steps.length - 1) _stepIndex = idx + 1;
+      });
+    }
+
+    final String primaryLabel;
+    if (step == _ProfileWizardStep.reviewSubmit) {
+      primaryLabel = _submitting ? 'Verifying…' : 'Submit for Verification';
+    } else if ((step == _ProfileWizardStep.idFrontPhoto &&
+            _idFrontUrl != null) ||
+        (step == _ProfileWizardStep.idBackPhoto && _idBackUrl != null)) {
+      primaryLabel = 'Use Photo';
+    } else {
+      primaryLabel = _uploading ? 'Uploading…' : 'Continue';
+    }
+
+    return Scaffold(
+      backgroundColor: cs.surface,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Icon(Icons.verified_user_outlined, color: cs.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Personal Identity Verification',
-                        style: tt.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                // Top bar: Back (left), Step X of Y (center), Close (right)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 12, 4),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        key: const Key('profile_wizard_back_btn'),
+                        onPressed: _submitting ? null : goBack,
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                      Expanded(
+                        child: Text(
+                          'Step ${idx + 1} of ${steps.length}',
+                          textAlign: TextAlign.center,
+                          style: tt.labelLarge?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Confirm your personal details and upload a clear photo of your Government ID. '
-                  'Matching details are verified automatically in seconds.',
-                  style: tt.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    height: 1.4,
+                      TextButton(
+                        key: const Key('profile_wizard_close_btn'),
+                        onPressed: _submitting
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                        child: const Text('Close'),
+                      ),
+                    ],
                   ),
                 ),
-                if ((existingStatus ==
-                            DriverVerification.rejectedAwaitingApproval ||
-                        existingStatus == DriverVerification.rejected) &&
-                    rejectionReason.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: cs.errorContainer,
-                      borderRadius: BorderRadius.circular(14),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 4,
+                      backgroundColor: cs.surfaceContainerHighest,
+                      valueColor: AlwaysStoppedAnimation<Color>(cs.primary),
                     ),
+                  ),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          'Hub Review Note — Update & Resubmit',
-                          style: tt.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: cs.onErrorContainer,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          rejectionReason,
-                          style: tt.bodySmall?.copyWith(
-                            color: cs.onErrorContainer,
-                          ),
-                        ),
-                        if (reviewGraceUsed) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            'Your one-time 24h review grace has already been used. '
-                            'Matching details will auto-verify immediately; otherwise our team will review.',
-                            style: tt.bodySmall?.copyWith(
-                              color:
-                                  cs.onErrorContainer.withValues(alpha: 0.85),
+                        if (_error != null) ...[
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 14),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: cs.errorContainer,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Text(
+                              _error!,
+                              style: tt.bodySmall?.copyWith(
+                                color: cs.onErrorContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
+                        _buildStepContent(context, step, cfg),
                       ],
                     ),
                   ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: cs.errorContainer,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      _error!,
-                      style: tt.bodySmall?.copyWith(
-                        color: cs.onErrorContainer,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 18),
-                Text(
-                  '1. Personal Details',
-                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        key: const Key('identity_first_name_field'),
-                        controller: _firstNameCtrl,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'First Name',
-                        ),
-                        validator: (v) =>
-                            (v == null || v.trim().isEmpty) ? 'Required' : null,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextFormField(
-                        key: const Key('identity_last_name_field'),
-                        controller: _lastNameCtrl,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'Last Name',
-                        ),
-                        validator: (v) =>
-                            (v == null || v.trim().isEmpty) ? 'Required' : null,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                // Full-width Date of Birth so YYYY-MM-DD never clips.
-                TextFormField(
-                  key: const Key('identity_dob_field'),
-                  controller: _dobCtrl,
-                  readOnly: true,
-                  onTap: _selectDob,
-                  decoration: const InputDecoration(
-                    labelText: 'Date of Birth',
-                    hintText: 'YYYY-MM-DD',
-                    suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                  child: FilledButton(
+                    key: const Key('submit_driver_verification_docs_btn'),
+                    onPressed:
+                        (_uploading || _submitting) ? null : onPrimaryPressed,
+                    child: (_uploading || _submitting)
+                        ? SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: cs.onPrimary,
+                            ),
+                          )
+                        : Text(primaryLabel),
                   ),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Required' : null,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('identity_phone_field'),
-                  controller: _phoneCtrl,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'Phone Number',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('identity_email_field'),
-                  controller: _emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Email',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('identity_address_field'),
-                  controller: _addressCtrl,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: const InputDecoration(
-                    labelText: 'Home / Residential Address',
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  '2. Government-Issued ID',
-                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  key: const Key('identity_id_type_dropdown'),
-                  initialValue: _idType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'ID Type',
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'NIN', child: Text('NIN')),
-                    DropdownMenuItem(
-                      value: "Driver's License",
-                      child: Text("Driver's License"),
-                    ),
-                    DropdownMenuItem(
-                      value: "Voter's Card",
-                      child: Text("Voter's Card"),
-                    ),
-                    DropdownMenuItem(
-                      value: 'International Passport',
-                      child: Text('International Passport'),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _idType = v);
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('identity_id_number_field'),
-                  controller: _ninCtrl,
-                  decoration: InputDecoration(
-                    labelText: '$_idType Number',
-                  ),
-                  validator: (v) => (v == null || v.trim().length < 5)
-                      ? 'Enter a valid ID number'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                _DocUploadTile(
-                  tileKey: const Key('identity_id_front_upload'),
-                  label: '$_idType Front Photo (Required)',
-                  uploadedUrl: _idFrontUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'id_front',
-                    (u) => _idFrontUrl = u,
-                    source: ImageSource.camera,
-                  ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'id_front',
-                    (u) => _idFrontUrl = u,
-                    source: ImageSource.gallery,
-                  ),
-                ),
-                // Gated behind Hub switch `requireIdBackPhoto` (OFF by default).
-                if (cfg.requireIdBackPhoto) ...[
-                  const SizedBox(height: 8),
-                  _DocUploadTile(
-                    tileKey: const Key('identity_id_back_upload'),
-                    label: '$_idType Back Photo (Required)',
-                    uploadedUrl: _idBackUrl,
-                    busy: _uploading,
-                    onCamera: () => _pickAndUploadDoc(
-                      'id_back',
-                      (u) => _idBackUrl = u,
-                      source: ImageSource.camera,
-                    ),
-                    onGallery: () => _pickAndUploadDoc(
-                      'id_back',
-                      (u) => _idBackUrl = u,
-                      source: ImageSource.gallery,
-                    ),
-                  ),
-                ],
-                // Gated behind Hub switch `requireSeparateDriverLicense` (OFF by default)
-                // and suppressed automatically when ID Type is already Driver's License.
-                if (showSeparateLicense) ...[
-                  const SizedBox(height: 20),
-                  Text(
-                    "3. Driver's License",
-                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    key: const Key('identity_separate_license_no_field'),
-                    controller: _licenseNoCtrl,
-                    textCapitalization: TextCapitalization.characters,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      labelText: "Driver's License Number",
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  _DocUploadTile(
-                    tileKey: const Key('identity_separate_license_front_upload'),
-                    label: "Driver's License Front Photo (Required)",
-                    uploadedUrl: _driversLicenseFrontUrl,
-                    busy: _uploading,
-                    onCamera: () => _pickAndUploadDoc(
-                      'drivers_license_front',
-                      (u) => _driversLicenseFrontUrl = u,
-                      source: ImageSource.camera,
-                    ),
-                    onGallery: () => _pickAndUploadDoc(
-                      'drivers_license_front',
-                      (u) => _driversLicenseFrontUrl = u,
-                      source: ImageSource.gallery,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _DocUploadTile(
-                    tileKey: const Key('identity_separate_license_back_upload'),
-                    label: "Driver's License Back Photo (Required)",
-                    uploadedUrl: _driversLicenseBackUrl,
-                    busy: _uploading,
-                    onCamera: () => _pickAndUploadDoc(
-                      'drivers_license_back',
-                      (u) => _driversLicenseBackUrl = u,
-                      source: ImageSource.camera,
-                    ),
-                    onGallery: () => _pickAndUploadDoc(
-                      'drivers_license_back',
-                      (u) => _driversLicenseBackUrl = u,
-                      source: ImageSource.gallery,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 24),
-                FilledButton(
-                  key: const Key('submit_driver_verification_docs_btn'),
-                  onPressed:
-                      (_submitting || _uploading) ? null : () => _submit(cfg),
-                  child: _submitting
-                      ? SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: cs.onPrimary,
-                          ),
-                        )
-                      : const Text('Submit for Instant Verification'),
                 ),
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildStepContent(
+    BuildContext context,
+    _ProfileWizardStep step,
+    DriverOnboardingConfig cfg,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
+    switch (step) {
+      case _ProfileWizardStep.basicInfo:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Basic information',
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Enter your legal name and date of birth exactly as printed on your Government ID.',
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 22),
+            TextFormField(
+              key: const Key('identity_first_name_field'),
+              controller: _firstNameCtrl,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'First Name'),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const Key('identity_last_name_field'),
+              controller: _lastNameCtrl,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Last Name'),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const Key('identity_dob_field'),
+              controller: _dobCtrl,
+              readOnly: true,
+              onTap: _selectDob,
+              decoration: const InputDecoration(
+                labelText: 'Date of Birth',
+                hintText: 'YYYY-MM-DD',
+                suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
+              ),
+            ),
+          ],
+        );
+
+      case _ProfileWizardStep.contactAddress:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Contact & address',
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Confirm your phone number, email, and home address.',
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 22),
+            TextFormField(
+              key: const Key('identity_phone_field'),
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Phone Number'),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const Key('identity_email_field'),
+              controller: _emailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Email'),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const Key('identity_address_field'),
+              controller: _addressCtrl,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Home / Residential Address',
+              ),
+            ),
+          ],
+        );
+
+      case _ProfileWizardStep.selectIdType:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Select Government ID',
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Choose one valid government-issued ID to verify your identity.',
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 20),
+            for (final item in _idTypes) ...[
+              _SelectableOptionCard(
+                title: item.title,
+                subtitle: item.subtitle,
+                icon: item.icon,
+                selected: _idType == item.id,
+                onTap: () => setState(() => _idType = item.id),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ],
+        );
+
+      case _ProfileWizardStep.enterIdNumber:
+        final meta = _idTypes.firstWhere(
+          (e) => e.id == _idType,
+          orElse: () => _idTypes.first,
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Enter $_idType number',
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              meta.subtitle,
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 22),
+            TextFormField(
+              key: const Key('identity_id_number_field'),
+              controller: _idNumberCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: InputDecoration(
+                labelText: '$_idType Number',
+                hintText: meta.hint,
+              ),
+            ),
+          ],
+        );
+
+      case _ProfileWizardStep.idFrontPhoto:
+        return _buildPhotoGuideStep(
+          context,
+          title: '$_idType front photo',
+          tip:
+              'Place your ID flat in good light with your Name, DOB, and photo clearly visible.',
+          kind: GuidedSampleKind.idFront,
+          uploadedUrl: _idFrontUrl,
+          localPath: _idFrontLocalPath,
+          onRetakeCamera: () => _captureAndUpload(
+            slotKey: 'id_front',
+            onUploaded: (u, p) {
+              _idFrontUrl = u;
+              _idFrontLocalPath = p;
+            },
+          ),
+          onGallery: () => _captureAndUpload(
+            slotKey: 'id_front',
+            source: ImageSource.gallery,
+            onUploaded: (u, p) {
+              _idFrontUrl = u;
+              _idFrontLocalPath = p;
+            },
+          ),
+        );
+
+      case _ProfileWizardStep.idBackPhoto:
+        return _buildPhotoGuideStep(
+          context,
+          title: '$_idType back photo',
+          tip: 'Place the back of your ID flat in good light with no glare.',
+          kind: GuidedSampleKind.idBack,
+          uploadedUrl: _idBackUrl,
+          localPath: _idBackLocalPath,
+          onRetakeCamera: () => _captureAndUpload(
+            slotKey: 'id_back',
+            onUploaded: (u, p) {
+              _idBackUrl = u;
+              _idBackLocalPath = p;
+            },
+          ),
+          onGallery: () => _captureAndUpload(
+            slotKey: 'id_back',
+            source: ImageSource.gallery,
+            onUploaded: (u, p) {
+              _idBackUrl = u;
+              _idBackLocalPath = p;
+            },
+          ),
+        );
+
+      case _ProfileWizardStep.separateDriverLicense:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              "Driver's License",
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              "Enter your Driver's License number and upload clear front & back photos.",
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _licenseNoCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                labelText: "Driver's License Number",
+              ),
+            ),
+            const SizedBox(height: 14),
+            _CompactCaptureRow(
+              label: "Driver's License Front",
+              uploaded: _driversLicenseFrontUrl != null,
+              onTap: () => _captureAndUpload(
+                slotKey: 'drivers_license_front',
+                onUploaded: (u, _) => _driversLicenseFrontUrl = u,
+              ),
+            ),
+            const SizedBox(height: 10),
+            _CompactCaptureRow(
+              label: "Driver's License Back",
+              uploaded: _driversLicenseBackUrl != null,
+              onTap: () => _captureAndUpload(
+                slotKey: 'drivers_license_back',
+                onUploaded: (u, _) => _driversLicenseBackUrl = u,
+              ),
+            ),
+          ],
+        );
+
+      case _ProfileWizardStep.reviewSubmit:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Review & submit',
+              style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Check your personal details before submitting for instant AI verification.',
+              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _SummaryRow(
+                    label: 'Full Name',
+                    value:
+                        '${_firstNameCtrl.text.trim()} ${_lastNameCtrl.text.trim()}',
+                  ),
+                  _SummaryRow(
+                    label: 'Date of Birth',
+                    value: _dobCtrl.text.trim(),
+                  ),
+                  _SummaryRow(
+                    label: 'Phone',
+                    value: _phoneCtrl.text.trim(),
+                  ),
+                  if (_emailCtrl.text.trim().isNotEmpty)
+                    _SummaryRow(
+                      label: 'Email',
+                      value: _emailCtrl.text.trim(),
+                    ),
+                  _SummaryRow(
+                    label: 'Address',
+                    value: _addressCtrl.text.trim(),
+                  ),
+                  _SummaryRow(
+                    label: _idType,
+                    value: _idNumberCtrl.text.trim(),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                if (_idFrontUrl != null)
+                  _ThumbnailBadge(
+                    label: '$_idType Front',
+                    localPath: _idFrontLocalPath,
+                  ),
+                if (cfg.requireIdBackPhoto && _idBackUrl != null)
+                  _ThumbnailBadge(
+                    label: '$_idType Back',
+                    localPath: _idBackLocalPath,
+                  ),
+              ],
+            ),
+          ],
+        );
+    }
+  }
+
+  Widget _buildPhotoGuideStep(
+    BuildContext context, {
+    required String title,
+    required String tip,
+    required GuidedSampleKind kind,
+    required String? uploadedUrl,
+    required String? localPath,
+    required VoidCallback onRetakeCamera,
+    required VoidCallback onGallery,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final hasPhoto = uploadedUrl != null && uploadedUrl.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.check, size: 18, color: cs.onSurface),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                tip,
+                style: tt.bodyMedium?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        if (hasPhoto) ...[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: localPath != null && File(localPath).existsSync()
+                ? Image.file(
+                    File(localPath),
+                    height: 240,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                  )
+                : Container(
+                    height: 200,
+                    color: cs.surfaceContainerHighest,
+                    child: Center(
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        size: 56,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton.icon(
+              onPressed: _uploading ? null : onRetakeCamera,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retake Photo'),
+            ),
+          ),
+        ] else ...[
+          GuidedPhotoSampleIllustration(kind: kind, height: 250),
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton(
+              onPressed: _uploading ? null : onGallery,
+              child: const Text('Or choose from gallery'),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -707,13 +983,11 @@ class _DriverDocumentsSubmissionSheetState
         : const <String>[];
 
     final IconData icon;
-    final Color accent;
     final String title;
     final String subtitle;
 
     if (isVerified) {
       icon = Icons.check_circle_rounded;
-      accent = cs.primary;
       title = 'Identity Verified!';
       subtitle =
           'Your personal details and Government ID matched automatically. Full driver access is unlocked immediately.';
@@ -722,162 +996,280 @@ class _DriverDocumentsSubmissionSheetState
           ? formatGraceRemaining(reviewGraceExpiresAt)
           : '24h';
       icon = Icons.hourglass_top_rounded;
-      accent = cs.secondary;
       title = 'Forwarded to Our Review Team';
       subtitle =
           'Our review desk is double-checking your ID submission. Your one-time 24-hour review grace is active ($remaining).';
     } else {
       icon = Icons.support_agent_rounded;
-      accent = cs.primary;
       title = 'Sent to Human Review Desk';
       subtitle =
           'Your Government ID is with our review team. We will notify you as soon as your profile is approved.';
     }
 
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, color: accent, size: 44),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: tt.bodyMedium?.copyWith(
-                color: cs.onSurfaceVariant,
-                height: 1.45,
-              ),
-            ),
-            if (!isVerified && flags.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Items our team is double-checking:',
-                      style: tt.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: cs.primary.withValues(alpha: 0.14),
+                      shape: BoxShape.circle,
                     ),
-                    const SizedBox(height: 6),
-                    for (final f in flags.take(5))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('• ', style: TextStyle(color: cs.primary)),
-                            Expanded(
-                              child: Text(f, style: tt.bodySmall),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+                    child: Icon(icon, color: cs.primary, size: 48),
+                  ),
                 ),
-              ),
-            ],
-            const SizedBox(height: 22),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Done'),
+                const SizedBox(height: 18),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: tt.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.45,
+                  ),
+                ),
+                if (!isVerified && flags.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Items our team is double-checking:',
+                          style: tt.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final f in flags.take(5))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text('• $f', style: tt.bodySmall),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Done'),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _DocUploadTile extends StatelessWidget {
-  final Key? tileKey;
-  final String label;
-  final String? uploadedUrl;
-  final bool busy;
-  final VoidCallback onCamera;
-  final VoidCallback onGallery;
+class _SelectableOptionCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
 
-  const _DocUploadTile({
-    this.tileKey,
-    required this.label,
-    required this.uploadedUrl,
-    required this.busy,
-    required this.onCamera,
-    required this.onGallery,
+  const _SelectableOptionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final hasFile = uploadedUrl != null && uploadedUrl!.isNotEmpty;
-    return Container(
-      key: tileKey,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: hasFile
-            ? cs.primary.withValues(alpha: 0.12)
-            : cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            hasFile ? Icons.check_circle_rounded : Icons.upload_file_outlined,
-            color: hasFile ? cs.primary : cs.onSurfaceVariant,
-            size: 22,
+    return Material(
+      color: selected
+          ? cs.primary.withValues(alpha: 0.16)
+          : cs.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(icon, color: selected ? cs.primary : cs.onSurfaceVariant),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                color: selected ? cs.primary : cs.onSurfaceVariant,
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactCaptureRow extends StatelessWidget {
+  final String label;
+  final bool uploaded;
+  final VoidCallback onTap;
+
+  const _CompactCaptureRow({
+    required this.label,
+    required this.uploaded,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Material(
+      color: uploaded
+          ? cs.primary.withValues(alpha: 0.14)
+          : cs.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Icon(
+                uploaded ? Icons.check_circle_rounded : Icons.camera_alt_outlined,
+                color: uploaded ? cs.primary : cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
                   label,
                   style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
-                Text(
-                  hasFile ? 'Uploaded — tap to replace' : 'Not uploaded yet',
-                  style: tt.bodySmall?.copyWith(
-                    color: hasFile ? cs.primary : cs.onSurfaceVariant,
-                  ),
+              ),
+              Text(
+                uploaded ? 'Retake' : 'Capture',
+                style: tt.labelLarge?.copyWith(
+                  color: cs.primary,
+                  fontWeight: FontWeight.w700,
                 ),
-              ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SummaryRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _SummaryRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(
+              label,
+              style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
           ),
-          IconButton(
-            tooltip: 'Take Photo',
-            onPressed: busy ? null : onCamera,
-            icon: const Icon(Icons.camera_alt_outlined, size: 20),
+          Expanded(
+            child: Text(
+              value.isEmpty ? '—' : value,
+              style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
           ),
-          IconButton(
-            tooltip: 'Choose from Gallery',
-            onPressed: busy ? null : onGallery,
-            icon: const Icon(Icons.photo_library_outlined, size: 20),
+        ],
+      ),
+    );
+  }
+}
+
+class _ThumbnailBadge extends StatelessWidget {
+  final String label;
+  final String? localPath;
+
+  const _ThumbnailBadge({required this.label, this.localPath});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      width: 112,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: localPath != null && File(localPath!).existsSync()
+                ? Image.file(
+                    File(localPath!),
+                    height: 64,
+                    width: 96,
+                    fit: BoxFit.cover,
+                  )
+                : SizedBox(
+                    height: 64,
+                    width: 96,
+                    child: Icon(Icons.check_circle_rounded, color: cs.primary),
+                  ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tt.labelSmall?.copyWith(fontWeight: FontWeight.w600),
           ),
         ],
       ),
