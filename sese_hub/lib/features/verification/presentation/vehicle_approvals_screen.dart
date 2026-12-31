@@ -460,8 +460,10 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                     // Full operational actions: anyone who can see this desk
                     // may adjudicate — no read-only states exist.
                     const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 12,
+                      runSpacing: 8,
                       children: [
                         OutlinedButton.icon(
                           icon: const Icon(Icons.close, color: Colors.red),
@@ -469,7 +471,6 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                               style: TextStyle(color: Colors.red)),
                           onPressed: () => _rejectVehicle(veh),
                         ),
-                        const SizedBox(width: 12),
                         FilledButton.icon(
                           icon: const Icon(Icons.check),
                           label: const Text('Approve Vehicle'),
