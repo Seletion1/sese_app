@@ -336,7 +336,10 @@ class DriverDispatchService {
           })() ??
           '';
     final db = _db;
-    if (db == null) return Stream.value(const <ActiveTrip>[]);
+    if (db == null) {
+      return Stream<List<ActiveTrip>>.value(const <ActiveTrip>[])
+          .asBroadcastStream();
+    }
 
     late StreamController<List<ActiveTrip>> controller;
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? sub;
@@ -401,11 +404,12 @@ class DriverDispatchService {
           );
     }
 
-    controller = StreamController<List<ActiveTrip>>(
+    controller = StreamController<List<ActiveTrip>>.broadcast(
       onListen: attach,
       onCancel: () {
         retryTimer?.cancel();
         sub?.cancel();
+        sub = null;
       },
     );
     return controller.stream;
@@ -416,7 +420,9 @@ class DriverDispatchService {
   /// a 10-30s mobile data drop never leaves the driver stuck with a dead stream.
   Stream<ActiveTrip?> activeTripStream(String driverId) {
     final db = _db;
-    if (db == null || driverId.isEmpty) return Stream.value(null);
+    if (db == null || driverId.isEmpty) {
+      return Stream<ActiveTrip?>.value(null).asBroadcastStream();
+    }
 
     late StreamController<ActiveTrip?> controller;
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? sub;
@@ -456,11 +462,12 @@ class DriverDispatchService {
           );
     }
 
-    controller = StreamController<ActiveTrip?>(
+    controller = StreamController<ActiveTrip?>.broadcast(
       onListen: attach,
       onCancel: () {
         retryTimer?.cancel();
         sub?.cancel();
+        sub = null;
       },
     );
     return controller.stream;

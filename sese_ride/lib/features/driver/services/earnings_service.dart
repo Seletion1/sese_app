@@ -125,7 +125,7 @@ class EarningsService {
       }
     }
 
-    controller = StreamController<List<TripEarning>>(
+    controller = StreamController<List<TripEarning>>.broadcast(
       onListen: () {
         subNested = db
             .collection('trips')
