@@ -649,14 +649,15 @@ void main() {
       await tester.tap(find.byKey(const Key('add_vehicle_fab')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Register New Vehicle to Fleet'), findsOneWidget);
+      // Step 1: Vehicle Type (Select Car / Sedan)
+      expect(find.text('Select vehicle type'), findsOneWidget);
+      await tester.tap(find.text('Car / Sedan'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
 
-      // Register CTA starts disabled: fields begin empty.
-      final registerBtn =
-          find.widgetWithText(FilledButton, 'Register Vehicle to Fleet');
-      expect(tester.widget<FilledButton>(registerBtn).enabled, isFalse);
-
-      // Fill make/model/year/color/plate via dropdowns.
+      // Step 2: Vehicle Details (Make, Model, Year, Color)
+      expect(find.text('Vehicle details'), findsOneWidget);
       Future<void> pick(String field, String option) async {
         final dd = find.widgetWithText(
             DropdownButtonFormField<String>, field);
@@ -671,38 +672,38 @@ void main() {
       await pick('Vehicle Model', 'Corolla');
       await pick('Year', '${DateTime.now().year}');
       await pick('Color', 'Silver');
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
+
+      // Step 3: Plate Number
+      expect(find.text('License plate number'), findsOneWidget);
       await tester.enterText(
-        find.widgetWithText(TextField, 'License Plate Number'),
+        find.byKey(const Key('fleet_wizard_plate_field')),
         'LAG-734-XY',
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
 
-      // Auto-assigned tier preview appears once the year is valid.
-      expect(
-          find.textContaining('Auto-Assigned Ride-Hailing Tier'), findsOneWidget);
+      // Step 4: Front Photo (Plate Visible) guide -> Capture -> Next
+      expect(find.text('Front Photo (Plate Visible)'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Next'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
 
-      // Upload required plate photos (Front + Back for Car when Hub switches are OFF).
-      for (final label in [
-        'Front Photo (Plate Visible)',
-        'Back Photo (Plate Visible)',
-      ]) {
-        final chip =
-            find.widgetWithText(ActionChip, 'Upload $label');
-        await tester.ensureVisible(chip);
-        await tester.tap(chip);
-        await tester.pumpAndSettle();
-        final cameraOption = find.text('Take Photo (Camera)');
-        if (cameraOption.evaluate().isNotEmpty) {
-          await tester.tap(cameraOption);
-          await tester.pumpAndSettle();
-        }
-        expect(find.text('$label (Attached)'), findsOneWidget);
-      }
+      // Step 5: Back Photo (Plate Visible) guide -> Capture -> Next
+      expect(find.text('Back Photo (Plate Visible)'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Next'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
+      await tester.pumpAndSettle();
 
-      // CTA enables immediately with Front + Back plate photos (compliance doc switches OFF by default).
-      expect(tester.widget<FilledButton>(registerBtn).enabled, isTrue);
-      await tester.ensureVisible(registerBtn);
-      await tester.tap(registerBtn);
+      // Step 6: Review & Submit
+      expect(find.text('Review & submit vehicle'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fleet_wizard_primary_btn')));
       await tester.pumpAndSettle();
 
       expect(find.text('Vehicle Registered'), findsOneWidget);
