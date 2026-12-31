@@ -395,8 +395,11 @@ class _PoolBadgeState extends State<PoolBadge>
         final active = count > 0;
 
         final cs = Theme.of(context).colorScheme;
-        final bgColor = active ? cs.primary : cs.surfaceContainerHighest;
-        final fgColor = active ? cs.onPrimary : cs.onSurfaceVariant;
+        // 0 orders: dimmed/darker primary amber/gold (never white) so the pill
+        // stands out clearly on the light map. 1+ orders: full bright primary.
+        final bgColor =
+            active ? cs.primary : Color.lerp(cs.primary, cs.onPrimary, 0.38)!;
+        final fgColor = cs.onPrimary;
 
         // Flat, borderless Quick Order pill strictly using semantic theme tokens.
         final badge = GestureDetector(
