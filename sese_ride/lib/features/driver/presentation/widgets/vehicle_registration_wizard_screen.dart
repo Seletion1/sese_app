@@ -109,7 +109,7 @@ class _VehicleRegistrationWizardScreenState
       );
 
   List<String> get _makes => catalogMakes[catalogGroupFor(_category)] ?? [];
-  List<String>? get _models => _make == null ? null : catalogModels[_make];
+  List<String>? get _models => catalogModelsFor(_category, _make);
 
   String get _effectiveMake =>
       _make == otherOption ? _makeCustomCtrl.text.trim() : (_make ?? '');
@@ -151,7 +151,7 @@ class _VehicleRegistrationWizardScreenState
         _make = otherOption;
         _makeCustomCtrl.text = ev.make;
       }
-      final models = catalogModels[ev.make] ?? [];
+      final models = catalogModelsFor(ev.category, ev.make) ?? [];
       if (models.contains(ev.model)) {
         _model = ev.model;
       } else {
@@ -209,9 +209,13 @@ class _VehicleRegistrationWizardScreenState
     }
     switch (slot.key) {
       case 'inspection_rear_plate':
-        return GuidedSampleKind.motorcycleRear;
+        return _category == VehicleCategory.tricycle
+            ? GuidedSampleKind.tricycleRear
+            : GuidedSampleKind.motorcycleRear;
       case 'inspection_front_plate':
-        return GuidedSampleKind.motorcycleFront;
+        return _category == VehicleCategory.tricycle
+            ? GuidedSampleKind.tricycleFront
+            : GuidedSampleKind.motorcycleFront;
       case 'inspection_front':
         return GuidedSampleKind.carFront;
       case 'inspection_rear':
@@ -248,10 +252,10 @@ class _VehicleRegistrationWizardScreenState
     switch (slot.key) {
       case 'inspection_rear_plate':
       case 'inspection_rear':
-        return 'Rear Plate';
+        return 'Rear Photo';
       case 'inspection_front_plate':
       case 'inspection_front':
-        return 'Front Plate';
+        return 'Front Photo';
       case 'inspection_driver_side':
         return 'Left Side';
       case 'inspection_passenger_side':

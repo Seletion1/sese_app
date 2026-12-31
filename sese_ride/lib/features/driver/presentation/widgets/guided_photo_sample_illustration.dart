@@ -10,6 +10,8 @@ enum GuidedSampleKind {
   driversLicense,
   motorcycleRear,
   motorcycleFront,
+  tricycleFront,
+  tricycleRear,
   carFront,
   carRear,
   carSide,
@@ -88,6 +90,10 @@ class _GuidedSamplePainter extends CustomPainter {
         _drawMotorcycleRear(canvas, size);
       case GuidedSampleKind.motorcycleFront:
         _drawMotorcycleFront(canvas, size);
+      case GuidedSampleKind.tricycleFront:
+        _drawTricycleFront(canvas, size);
+      case GuidedSampleKind.tricycleRear:
+        _drawTricycleRear(canvas, size);
       case GuidedSampleKind.carFront:
         _drawCarFront(canvas, size);
       case GuidedSampleKind.carRear:
@@ -644,6 +650,286 @@ class _GuidedSamplePainter extends CustomPainter {
     _drawAccentArrow(
       canvas,
       Offset(size.width * 0.18, plateRect.center.dy),
+      Offset(plateRect.left - 12, plateRect.center.dy),
+    );
+  }
+
+  void _drawTricycleFront(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Curved soft canopy roof
+    final roof = Path()
+      ..moveTo(cx - 46, size.height * 0.23)
+      ..quadraticBezierTo(cx, size.height * 0.14, cx + 46, size.height * 0.23)
+      ..lineTo(cx + 42, size.height * 0.27)
+      ..lineTo(cx - 42, size.height * 0.27)
+      ..close();
+    canvas.drawPath(roof, fill);
+
+    // 2. Side mirrors on stalks
+    canvas.drawLine(
+      Offset(cx - 44, size.height * 0.29),
+      Offset(cx - 56, size.height * 0.25),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(cx + 44, size.height * 0.29),
+      Offset(cx + 56, size.height * 0.25),
+      stroke,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx - 58, size.height * 0.23), width: 10, height: 15),
+      fill,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx + 58, size.height * 0.23), width: 10, height: 15),
+      fill,
+    );
+
+    // 3. Upper cabin + curved windshield with wiper blade
+    final cabinRect = Rect.fromLTWH(cx - 46, size.height * 0.24, 92, size.height * 0.24);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(cabinRect, const Radius.circular(10)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(cabinRect, const Radius.circular(10)),
+      stroke,
+    );
+    final windRect = Rect.fromLTWH(cx - 38, size.height * 0.275, 76, size.height * 0.165);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(7)),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(7)),
+      stroke,
+    );
+    // Windshield wiper
+    canvas.drawLine(
+      Offset(cx - 8, windRect.bottom - 2),
+      Offset(cx + 24, windRect.top + 8),
+      Paint()
+        ..color = inkColor
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 4. Lower front body cowl
+    final bodyPath = Path()
+      ..moveTo(cx - 48, size.height * 0.47)
+      ..lineTo(cx + 48, size.height * 0.47)
+      ..lineTo(cx + 42, size.height * 0.72)
+      ..lineTo(cx - 42, size.height * 0.72)
+      ..close();
+    canvas.drawPath(bodyPath, Paint()..color = mutedFill);
+    canvas.drawPath(bodyPath, stroke);
+
+    // 5. Headlight fascia band + dual front headlights + central grill
+    final fasciaRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.60),
+      width: 96,
+      height: 22,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(fasciaRect, const Radius.circular(7)),
+      fill,
+    );
+    // Dual headlights
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx - 31, size.height * 0.60), width: 24, height: 12),
+        const Radius.circular(4),
+      ),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx + 31, size.height * 0.60), width: 24, height: 12),
+        const Radius.circular(4),
+      ),
+      Paint()..color = surfaceColor,
+    );
+    // Central grill louvers
+    for (final dy in [-3.0, 1.0, 5.0]) {
+      canvas.drawLine(
+        Offset(cx - 11, size.height * 0.60 + dy),
+        Offset(cx + 11, size.height * 0.60 + dy),
+        Paint()
+          ..color = surfaceColor
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 6. Single centered front fender & front wheel
+    final fender = Path()
+      ..moveTo(cx - 22, size.height * 0.75)
+      ..quadraticBezierTo(cx, size.height * 0.66, cx + 22, size.height * 0.75)
+      ..close();
+    canvas.drawPath(fender, Paint()..color = mutedFill);
+    canvas.drawPath(fender, stroke);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx, size.height * 0.82), width: 24, height: 34),
+        const Radius.circular(9),
+      ),
+      fill,
+    );
+
+    // 7. Highlighted front license plate rectangle + directional arrow
+    final plateRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.515),
+      width: 52,
+      height: 20,
+    );
+    _drawHighlightedPlate(canvas, plateRect, 'A150');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.14, plateRect.center.dy),
+      Offset(plateRect.left - 12, plateRect.center.dy),
+    );
+  }
+
+  void _drawTricycleRear(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Soft canopy roof & back canvas
+    final canopy = Path()
+      ..moveTo(cx - 48, size.height * 0.48)
+      ..lineTo(cx - 44, size.height * 0.21)
+      ..quadraticBezierTo(cx, size.height * 0.15, cx + 44, size.height * 0.21)
+      ..lineTo(cx + 48, size.height * 0.48)
+      ..close();
+    canvas.drawPath(canopy, fill);
+
+    // 2. Centered small rounded rear window in canopy
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx, size.height * 0.34), width: 38, height: 22),
+        const Radius.circular(6),
+      ),
+      Paint()..color = surfaceColor.withValues(alpha: 0.88),
+    );
+
+    // 3. Solid rear body / engine panel
+    final bodyRect = Rect.fromLTWH(cx - 50, size.height * 0.48, 100, size.height * 0.26);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(6)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(6)),
+      stroke,
+    );
+
+    // Inner engine door outline + horizontal vent louvers
+    final doorRect = Rect.fromLTWH(cx - 28, size.height * 0.51, 56, size.height * 0.20);
+    canvas.drawRect(
+      doorRect,
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+    final louverPaint = Paint()
+      ..color = inkColor.withValues(alpha: 0.45)
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    for (final dy in [0.54, 0.57, 0.67, 0.70]) {
+      canvas.drawLine(Offset(cx - 22, size.height * dy), Offset(cx - 4, size.height * dy), louverPaint);
+      canvas.drawLine(Offset(cx + 4, size.height * dy), Offset(cx + 22, size.height * dy), louverPaint);
+    }
+
+    // 4. Left & right vertical tail/brake lights
+    for (final dx in [-39.0, 39.0]) {
+      final tailRect = Rect.fromCenter(
+        center: Offset(cx + dx, size.height * 0.60),
+        width: 11,
+        height: 22,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(tailRect, const Radius.circular(3.5)),
+        fill,
+      );
+      canvas.drawRect(
+        Rect.fromCenter(center: Offset(cx + dx, size.height * 0.60), width: 7, height: 5),
+        Paint()..color = surfaceColor,
+      );
+    }
+
+    // 5. Lower rear bumper with left/right reflectors + underbody muffler
+    final bumperRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.74),
+      width: 108,
+      height: 11,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bumperRect, const Radius.circular(4)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bumperRect, const Radius.circular(4)),
+      stroke,
+    );
+    // Reflector bars
+    canvas.drawRect(
+      Rect.fromCenter(center: Offset(cx - 41, size.height * 0.74), width: 10, height: 4),
+      Paint()..color = accentColor,
+    );
+    canvas.drawRect(
+      Rect.fromCenter(center: Offset(cx + 41, size.height * 0.74), width: 10, height: 4),
+      Paint()..color = accentColor,
+    );
+    // Exhaust / axle bar beneath bumper
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx - 4, size.height * 0.80), width: 34, height: 8),
+        const Radius.circular(3),
+      ),
+      fill,
+    );
+
+    // 6. Two wide-stance rear wheels
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx - 44, size.height * 0.83), width: 18, height: 28),
+        const Radius.circular(7),
+      ),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx + 44, size.height * 0.83), width: 18, height: 28),
+        const Radius.circular(7),
+      ),
+      fill,
+    );
+
+    // 7. Highlighted rear license plate rectangle + directional arrow
+    final plateRect = Rect.fromCenter(
+      center: Offset(cx, size.height * 0.62),
+      width: 54,
+      height: 22,
+    );
+    _drawHighlightedPlate(canvas, plateRect, 'A150');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.14, plateRect.center.dy),
       Offset(plateRect.left - 12, plateRect.center.dy),
     );
   }

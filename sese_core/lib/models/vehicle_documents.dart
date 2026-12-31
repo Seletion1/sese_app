@@ -96,7 +96,6 @@ class VehicleDocumentRequirements {
           ],
         );
       case VehicleCategory.motorcycle:
-      case VehicleCategory.tricycle:
         return VehicleDocumentRequirements(
           requiresLicensePlate: true,
           slots: [
@@ -146,6 +145,56 @@ class VehicleDocumentRequirements {
               kind: VehicleDocKind.inspection,
               guide: 'Stand directly behind: tail lamp centered and the '
                   'rear plate number clearly readable.',
+            ),
+          ],
+        );
+      case VehicleCategory.tricycle:
+        return VehicleDocumentRequirements(
+          requiresLicensePlate: true,
+          slots: [
+            if (cfg == null || cfg.requireVehicleLicense)
+              const VehicleDocSlot(
+                key: 'vehicle_license',
+                label: 'Vehicle License',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              ),
+            if (cfg == null)
+              const VehicleDocSlot(
+                key: 'insurance_roadworthiness',
+                label: 'Insurance / Roadworthiness',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              )
+            else ...[
+              if (cfg.requireVehicleInsurance)
+                const VehicleDocSlot(
+                  key: 'insurance_certificate',
+                  label: 'Insurance Certificate',
+                  kind: VehicleDocKind.document,
+                  requiresExpiry: true,
+                ),
+              if (cfg.requireRoadworthiness)
+                const VehicleDocSlot(
+                  key: 'roadworthiness',
+                  label: 'Roadworthiness Certificate',
+                  kind: VehicleDocKind.document,
+                  requiresExpiry: true,
+                ),
+            ],
+            const VehicleDocSlot(
+              key: 'inspection_front_plate',
+              label: 'Front Plate Photo',
+              kind: VehicleDocKind.inspection,
+              guide: 'Stand directly in front of your tricycle (Keke). '
+                  'Make sure the front plate number is clearly visible.',
+            ),
+            const VehicleDocSlot(
+              key: 'inspection_rear_plate',
+              label: 'Rear Plate Photo',
+              kind: VehicleDocKind.inspection,
+              guide: 'Stand directly behind your tricycle (Keke). '
+                  'Make sure the rear plate number is clearly visible.',
             ),
           ],
         );

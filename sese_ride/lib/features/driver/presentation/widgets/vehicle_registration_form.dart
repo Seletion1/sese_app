@@ -106,8 +106,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   List<String> get _makes => catalogMakes[catalogGroupFor(_category)] ?? [];
 
   /// Null when the model must be free text (custom/unknown make).
-  List<String>? get _models =>
-      _make == null ? null : catalogModels[_make];
+  List<String>? get _models => catalogModelsFor(_category, _make);
 
   bool get _makeIsOther => _make == otherOption;
   bool get _modelIsOther => _model == otherOption;
@@ -179,7 +178,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
         _makeCustomCtrl.text = ev.make;
       }
 
-      final models = catalogModels[ev.make] ?? [];
+      final models = catalogModelsFor(ev.category, ev.make) ?? [];
       if (models.contains(ev.model)) {
         _model = ev.model;
       } else {

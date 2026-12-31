@@ -5,15 +5,16 @@ import 'vehicle_category.dart';
 const String otherOption = 'Other';
 
 /// Vehicle groups driving make/model catalogs.
-enum VehicleCatalogGroup { motor, bike, cycle }
+enum VehicleCatalogGroup { motor, bike, tricycle, cycle }
 
 VehicleCatalogGroup catalogGroupFor(VehicleCategory category) {
   switch (category) {
     case VehicleCategory.bicycle:
       return VehicleCatalogGroup.cycle;
     case VehicleCategory.motorcycle:
-    case VehicleCategory.tricycle:
       return VehicleCatalogGroup.bike;
+    case VehicleCategory.tricycle:
+      return VehicleCatalogGroup.tricycle;
     case VehicleCategory.car:
     case VehicleCategory.van:
     case VehicleCategory.truck:
@@ -40,8 +41,14 @@ const Map<VehicleCatalogGroup, List<String>> catalogMakes = {
     'Honda',
     'Haojue',
     'Daylong',
-    'Piaggio',
     'Jincheng',
+  ],
+  VehicleCatalogGroup.tricycle: [
+    'Bajaj',
+    'TVS',
+    'Piaggio',
+    'Atul',
+    'Daylong',
   ],
   VehicleCatalogGroup.cycle: [
     'Phoenix',
@@ -51,6 +58,51 @@ const Map<VehicleCatalogGroup, List<String>> catalogMakes = {
     "B'Twin",
   ],
 };
+
+/// Category-scoped models per make so Tricycle (Keke) never mixes with
+/// Motorcycle models (and Honda car models never mix with Honda bikes).
+const Map<VehicleCatalogGroup, Map<String, List<String>>> catalogModelsByGroup = {
+  VehicleCatalogGroup.motor: {
+    'Toyota': ['Corolla', 'Camry', 'RAV4', 'Hilux', 'Hiace', 'Land Cruiser'],
+    'Honda': ['Civic', 'Accord', 'CR-V', 'City'],
+    'Hyundai': ['Elantra', 'Sonata', 'Tucson', 'Accent'],
+    'Kia': ['Cerato', 'Rio', 'Sportage', 'Sorento'],
+    'Nissan': ['Altima', 'Sentra', 'Sunny', 'Patrol'],
+    'Lexus': ['ES', 'RX', 'LX'],
+    'Mercedes-Benz': ['C-Class', 'E-Class', 'Sprinter'],
+    'Volkswagen': ['Jetta', 'Passat', 'Transporter'],
+    'Peugeot': ['301', '308', 'Boxer'],
+  },
+  VehicleCatalogGroup.bike: {
+    'Bajaj': ['Pulsar 220', 'Boxer 125', 'Boxer 150'],
+    'TVS': ['HLX 125', 'HLX 150', 'Apache RTR'],
+    'Honda': ['CG125', 'CB125F', 'Ace 125'],
+    'Haojue': ['DK125', 'TF125'],
+    'Daylong': ['DY125', 'DY150'],
+    'Jincheng': ['JC125', 'JC150'],
+  },
+  VehicleCatalogGroup.tricycle: {
+    'Bajaj': ['RE (Keke)', 'Maxima (Keke)', 'Compact (Keke)'],
+    'TVS': ['King Deluxe (Keke)', 'King Duramax (Keke)', 'King Kargo (Keke)'],
+    'Piaggio': ['Ape City (Keke)', 'Ape Extra (Keke)'],
+    'Atul': ['Gem Paxx (Keke)', 'Gem Cargo (Keke)'],
+    'Daylong': ['DY200 (Keke)'],
+  },
+  VehicleCatalogGroup.cycle: {
+    'Phoenix': ['Road 700C', 'City 26"'],
+    'Trinx': ['M116 26"', 'Tempo 700C'],
+    'Giant': ['Escape 3', 'Talon 29"'],
+    'Trek': ['Marlin 5', 'FX 2'],
+    "B'Twin": ['Riverside 500', 'Triban RC 100'],
+  },
+};
+
+/// Returns the strictly category-filtered model list for [category] and [make].
+List<String>? catalogModelsFor(VehicleCategory category, String? make) {
+  if (make == null) return null;
+  final group = catalogGroupFor(category);
+  return catalogModelsByGroup[group]?[make] ?? catalogModels[make];
+}
 
 /// Contextual models per make (plus "Other" at render time). Makes absent
 /// here fall back to free text.
