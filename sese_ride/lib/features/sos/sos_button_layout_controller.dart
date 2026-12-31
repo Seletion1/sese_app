@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:sese_core/sese_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -60,15 +61,35 @@ class SosButtonLayoutController extends ChangeNotifier {
   String? get activeTripDriverName => _activeTripDriverName;
   String? get activeTripVehiclePlate => _activeTripVehiclePlate;
 
+  bool _notifyScheduled = false;
+
+  /// Notifies listeners safely, deferring to a post-frame callback when called
+  /// during build or tree finalization (`initState` / `dispose`) so Flutter
+  /// never throws `setState() or markNeedsBuild() called during build / locked`.
+  void _safeNotifyListeners() {
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      if (_notifyScheduled) return;
+      _notifyScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _notifyScheduled = false;
+        notifyListeners();
+      });
+    } else {
+      notifyListeners();
+    }
+  }
+
   void pushSuppression() {
     _suppressionCount += 1;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void popSuppression() {
     if (_suppressionCount > 0) {
       _suppressionCount -= 1;
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
@@ -88,7 +109,7 @@ class SosButtonLayoutController extends ChangeNotifier {
         _activeUser?.phoneNumber != user.phoneNumber;
     _activeUser = user;
     _activeRole = role;
-    if (changed) notifyListeners();
+    if (changed) _safeNotifyListeners();
   }
 
   void unbindShellUser(String uid) {
@@ -99,7 +120,7 @@ class SosButtonLayoutController extends ChangeNotifier {
     _activeTripDriverUid = null;
     _activeTripDriverName = null;
     _activeTripVehiclePlate = null;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void setActiveTripContext({
@@ -120,7 +141,7 @@ class SosButtonLayoutController extends ChangeNotifier {
     _activeTripDriverUid = driverUid;
     _activeTripDriverName = driverName;
     _activeTripVehiclePlate = vehiclePlate;
-    if (changed) notifyListeners();
+    if (changed) _safeNotifyListeners();
   }
 
   void clearActiveTripContext({String? onlyIfTripId}) {
@@ -131,7 +152,7 @@ class SosButtonLayoutController extends ChangeNotifier {
     _activeTripDriverUid = null;
     _activeTripDriverName = null;
     _activeTripVehiclePlate = null;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> ensureLoaded() async {
