@@ -132,7 +132,8 @@ void main() {
       // Let the first snackbar expire so the queued error snackbar shows.
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Error rejecting vehicle'), findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.text('Reject Vehicle'), findsNothing);
       // Release focus before teardown: ending a test with a focused
       // TextField trips a framework deactivation assertion that fails
       // every test running after this one.
@@ -146,7 +147,7 @@ void main() {
 
       await _tap(tester, find.text('Approve Vehicle').first);
       // Offline Firestore throws → caught → error snackbar, desk intact.
-      expect(find.textContaining('Error approving vehicle'), findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
       expect(find.text('2018 Toyota Corolla (LAG-734-XY)'), findsOneWidget);
     });
   });

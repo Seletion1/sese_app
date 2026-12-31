@@ -126,8 +126,9 @@ void main() {
     await tester.tap(find.byKey(const Key('create_account_submit_button')));
     await tester.pumpAndSettle();
 
-    // Routes directly to the Fast Roadside Quick Driver Setup flow.
-    expect(find.text('Quick Driver Setup'), findsOneWidget);
+    // Routes directly to the guided Driver Profile Identity Wizard (Step 1).
+    expect(find.text('Basic information'), findsOneWidget);
+    expect(find.text('Quick Driver Setup'), findsNothing);
     expect(find.text('License No.'), findsNothing);
   });
 }
