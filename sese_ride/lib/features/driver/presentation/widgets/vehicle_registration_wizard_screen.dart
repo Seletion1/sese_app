@@ -259,7 +259,7 @@ class _VehicleRegistrationWizardScreenState
       case 'inspection_interior':
         return 'Interior';
       case 'inspection_side_profile':
-        return 'Side Photo';
+        return 'Side Profile';
       default:
         return slot.label;
     }
@@ -933,7 +933,7 @@ class _VehicleRegistrationWizardScreenState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Review & submit vehicle',
+              'Review & Submit',
               style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),

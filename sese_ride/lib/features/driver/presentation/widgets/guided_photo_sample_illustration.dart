@@ -877,33 +877,133 @@ class _GuidedSamplePainter extends CustomPainter {
   }
 
   void _drawBicycleSide(Canvas canvas, Size size) {
-    final cy = size.height * 0.62;
-    final stroke = Paint()
+    final wheelY = size.height * 0.64;
+    final rearHub = Offset(size.width * 0.29, wheelY);
+    final frontHub = Offset(size.width * 0.71, wheelY);
+    final bottomBracket = Offset(size.width * 0.47, wheelY + 2);
+    final seatCluster = Offset(size.width * 0.41, size.height * 0.40);
+    final headTop = Offset(size.width * 0.63, size.height * 0.39);
+    final headBottom = Offset(size.width * 0.65, size.height * 0.46);
+    final wheelR = size.width * 0.135;
+    final innerR = wheelR * 0.76;
+
+    final tirePaint = Paint()
       ..color = inkColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
+      ..strokeWidth = 4.6;
+    final rimPaint = Paint()
+      ..color = inkColor.withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+    final spokePaint = Paint()
+      ..color = inkColor.withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
       ..strokeCap = StrokeCap.round;
-    canvas.drawCircle(Offset(size.width * 0.32, cy), 24, stroke);
-    canvas.drawCircle(Offset(size.width * 0.68, cy), 24, stroke);
-    canvas.drawLine(
-      Offset(size.width * 0.32, cy),
-      Offset(size.width * 0.48, cy - 26),
-      stroke,
+    final framePaint = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Front & rear wheels: tires, inner rims, hubs, and radial spokes
+    const diag = 0.7071;
+    final spokeDirs = <Offset>[
+      const Offset(1, 0),
+      const Offset(-1, 0),
+      const Offset(0, 1),
+      const Offset(0, -1),
+      const Offset(diag, diag),
+      const Offset(-diag, diag),
+      const Offset(diag, -diag),
+      const Offset(-diag, -diag),
+    ];
+    for (final hub in [rearHub, frontHub]) {
+      canvas.drawCircle(hub, wheelR, Paint()..color = mutedFill.withValues(alpha: 0.45));
+      for (final d in spokeDirs) {
+        canvas.drawLine(
+          hub + Offset(d.dx * 4, d.dy * 4),
+          hub + Offset(d.dx * innerR, d.dy * innerR),
+          spokePaint,
+        );
+      }
+      canvas.drawCircle(hub, innerR, rimPaint);
+      canvas.drawCircle(hub, wheelR, tirePaint);
+      canvas.drawCircle(hub, 4.2, fill);
+    }
+
+    // 2. Diamond frame (chainstays, seatstays, seat tube, top tube, down tube)
+    final frame = Path()
+      ..moveTo(rearHub.dx, rearHub.dy)
+      ..lineTo(bottomBracket.dx, bottomBracket.dy)
+      ..lineTo(seatCluster.dx, seatCluster.dy)
+      ..lineTo(rearHub.dx, rearHub.dy)
+      ..moveTo(seatCluster.dx, seatCluster.dy)
+      ..lineTo(headTop.dx, headTop.dy)
+      ..lineTo(headBottom.dx, headBottom.dy)
+      ..lineTo(bottomBracket.dx, bottomBracket.dy);
+    canvas.drawPath(frame, framePaint);
+
+    // 3. Front fork, stem & handlebars
+    final stemTop = Offset(size.width * 0.61, size.height * 0.31);
+    final forkAndBars = Path()
+      ..moveTo(headBottom.dx, headBottom.dy)
+      ..lineTo(frontHub.dx, frontHub.dy)
+      ..moveTo(headTop.dx, headTop.dy)
+      ..lineTo(stemTop.dx, stemTop.dy)
+      ..lineTo(stemTop.dx + 14, stemTop.dy)
+      ..quadraticBezierTo(
+        stemTop.dx + 22,
+        stemTop.dy + 2,
+        stemTop.dx + 18,
+        stemTop.dy + 12,
+      );
+    canvas.drawPath(forkAndBars, framePaint);
+
+    // 4. Seat post & saddle
+    final saddleBase = Offset(size.width * 0.39, size.height * 0.325);
+    canvas.drawLine(seatCluster, saddleBase, framePaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(saddleBase.dx + 2, saddleBase.dy - 2),
+          width: 28,
+          height: 7.5,
+        ),
+        const Radius.circular(4),
+      ),
+      fill,
     );
-    canvas.drawLine(
-      Offset(size.width * 0.48, cy - 26),
-      Offset(size.width * 0.68, cy),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(size.width * 0.32, cy),
-      Offset(size.width * 0.52, cy),
-      stroke,
-    );
+
+    // 5. Crankset / chainring & pedals highlighted subtly in theme primary accent
+    canvas.drawCircle(bottomBracket, 11.5, Paint()..color = accentColor);
     canvas.drawCircle(
-      Offset(size.width * 0.50, cy),
-      8,
-      Paint()..color = accentColor,
+      bottomBracket,
+      11.5,
+      Paint()
+        ..color = inkColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+    canvas.drawCircle(bottomBracket, 3.8, Paint()..color = onAccentColor);
+    // Crank arm + pedal
+    final pedalPos = Offset(bottomBracket.dx + 11, bottomBracket.dy + 14);
+    canvas.drawLine(
+      bottomBracket,
+      pedalPos,
+      Paint()
+        ..color = accentColor
+        ..strokeWidth = 3.2
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: pedalPos, width: 12, height: 4.5),
+        const Radius.circular(2),
+      ),
+      fill,
     );
   }
 
