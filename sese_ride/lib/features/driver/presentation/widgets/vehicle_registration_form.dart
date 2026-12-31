@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -48,6 +49,9 @@ class VehicleRegistrationForm extends StatefulWidget {
   /// Optional existing vehicle to edit and resubmit after administrative rejection.
   final VehicleModel? existingVehicle;
 
+  /// Optional test seam overriding the live Hub compliance switches.
+  final DriverOnboardingConfig? onboardingConfig;
+
   const VehicleRegistrationForm({
     super.key,
     required this.fleetService,
@@ -58,6 +62,7 @@ class VehicleRegistrationForm extends StatefulWidget {
     this.pickExpiryDate,
     this.onRegistered,
     this.existingVehicle,
+    this.onboardingConfig,
   });
 
   @override
@@ -85,8 +90,18 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   bool _submitting = false;
   String? _formError;
 
+  DriverOnboardingConfig _onboardingConfig =
+      DriverOnboardingConfigService.instance.currentConfig;
+  StreamSubscription<DriverOnboardingConfig>? _onboardingSub;
+
+  DriverOnboardingConfig get _activeOnboardingConfig =>
+      widget.onboardingConfig ?? _onboardingConfig;
+
   VehicleDocumentRequirements get _req =>
-      VehicleDocumentRequirements.forCategory(_category);
+      VehicleDocumentRequirements.forCategory(
+        _category,
+        onboardingConfig: _activeOnboardingConfig,
+      );
 
   List<String> get _makes => catalogMakes[catalogGroupFor(_category)] ?? [];
 
@@ -145,6 +160,14 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
   @override
   void initState() {
     super.initState();
+    if (widget.onboardingConfig == null) {
+      _onboardingSub =
+          DriverOnboardingConfigService.instance.streamConfig().listen((cfg) {
+        if (mounted && cfg != _onboardingConfig) {
+          setState(() => _onboardingConfig = cfg);
+        }
+      });
+    }
     final ev = widget.existingVehicle;
     if (ev != null) {
       _category = ev.category;
@@ -197,6 +220,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
 
   @override
   void dispose() {
+    _onboardingSub?.cancel();
     _makeCustomCtrl.dispose();
     _modelCustomCtrl.dispose();
     _colorCustomCtrl.dispose();
@@ -667,43 +691,50 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            const Text(
-              'Required Documentation Upload:',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final slot in _req.documents) ...[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      _buildDocChip(slot),
-                      if (slot.requiresExpiry) _buildExpiryChip(slot),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
+            if (_req.documents.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const Text(
+                'Required Documentation Upload:',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final slot in _req.documents) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildDocChip(slot),
+                        if (slot.requiresExpiry) _buildExpiryChip(slot),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                 ],
-              ],
-            ),
+              ),
+            ],
             const SizedBox(height: 16),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Inspection Photos:',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                    _activeOnboardingConfig.requireFullInspectionPhotos
+                        ? 'Inspection Photos:'
+                        : 'Vehicle Plate Photos:',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.help_outline, size: 18),
                   label: const Text('View Photo Guide'),
-                  onPressed: () =>
-                      showVehiclePhotoGuide(context, _category),
+                  onPressed: () => showVehiclePhotoGuide(
+                    context,
+                    _category,
+                    onboardingConfig: _activeOnboardingConfig,
+                  ),
                 ),
               ],
             ),
@@ -815,7 +846,7 @@ class VehicleRegistrationFormState extends State<VehicleRegistrationForm> {
           initialValue: _yearOther ? otherOption : _year?.toString(),
           isExpanded: true,
           decoration: const InputDecoration(
-            labelText: 'Manufacture Year',
+            labelText: 'Year',
           ),
           items: [
             for (final y in years)

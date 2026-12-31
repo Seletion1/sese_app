@@ -9,24 +9,35 @@ import 'package:sese_core/sese_core.dart';
 
 import 'roadside_grace_helpers.dart';
 
-/// Bottom sheet / full-height modal for **Settings → Profile & Documents**
-/// allowing a driver to upload/update their remaining required documents
-/// (NIN / Government ID + Vehicle Documents) and confirm their Name, DOB, and
-/// manual Plate Number before triggering server-side AI verification.
+/// Bottom sheet / full-height modal opened from **Menu → Driver Profile**
+/// for **strictly personal identity verification** (zero vehicle fields).
+///
+/// - Personal details: First Name, Last Name, Date of Birth (full-width so
+///   `YYYY-MM-DD` never clips), Phone, Email, Home / Residential Address.
+/// - Government-Issued ID: NIN, Driver's License, Voter's Card, or
+///   International Passport + ID Number + Front Photo.
+/// - Back Photo and Separate Driver's License sections remain intact in code
+///   but are gated live behind `platformConfig/driverOnboardingConfig`
+///   (`requireIdBackPhoto`, `requireSeparateDriverLicense`, both OFF by default).
 class DriverDocumentsSubmissionSheet extends StatefulWidget {
   final String driverId;
   final Map<String, dynamic> initialDriverData;
+
+  /// Optional test seam overriding the live Hub onboarding config stream.
+  final DriverOnboardingConfig? onboardingConfig;
 
   const DriverDocumentsSubmissionSheet({
     super.key,
     required this.driverId,
     required this.initialDriverData,
+    this.onboardingConfig,
   });
 
   static Future<void> show(
     BuildContext context, {
     required String driverId,
     Map<String, dynamic>? initialDriverData,
+    DriverOnboardingConfig? onboardingConfig,
   }) async {
     Map<String, dynamic> data = initialDriverData ?? {};
     if (data.isEmpty) {
@@ -49,6 +60,7 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
       builder: (_) => DriverDocumentsSubmissionSheet(
         driverId: driverId,
         initialDriverData: data,
+        onboardingConfig: onboardingConfig,
       ),
     );
   }
@@ -66,7 +78,9 @@ class _DriverDocumentsSubmissionSheetState
   late final TextEditingController _firstNameCtrl;
   late final TextEditingController _lastNameCtrl;
   late final TextEditingController _dobCtrl;
-  late final TextEditingController _plateCtrl;
+  late final TextEditingController _phoneCtrl;
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _addressCtrl;
   late final TextEditingController _ninCtrl;
   late final TextEditingController _licenseNoCtrl;
 
@@ -75,15 +89,11 @@ class _DriverDocumentsSubmissionSheetState
   String? _idBackUrl;
   String? _driversLicenseFrontUrl;
   String? _driversLicenseBackUrl;
-  String? _vehicleLicenseUrl;
-  String? _insuranceUrl;
-  String? _roadworthinessUrl;
 
   bool _uploading = false;
   bool _submitting = false;
   String? _error;
 
-  // Server AI outcome after submission
   Map<String, dynamic>? _submissionResult;
 
   @override
@@ -99,8 +109,14 @@ class _DriverDocumentsSubmissionSheetState
     _dobCtrl = TextEditingController(
       text: (d['dateOfBirth'] ?? '').toString().trim(),
     );
-    _plateCtrl = TextEditingController(
-      text: (d['plateNumber'] ?? d['activeVehiclePlateNumber'] ?? '')
+    _phoneCtrl = TextEditingController(
+      text: (d['phoneNumber'] ?? d['phone'] ?? '').toString().trim(),
+    );
+    _emailCtrl = TextEditingController(
+      text: (d['email'] ?? '').toString().trim(),
+    );
+    _addressCtrl = TextEditingController(
+      text: (d['homeAddress'] ?? d['residentialAddress'] ?? '')
           .toString()
           .trim(),
     );
@@ -138,7 +154,9 @@ class _DriverDocumentsSubmissionSheetState
     _firstNameCtrl.dispose();
     _lastNameCtrl.dispose();
     _dobCtrl.dispose();
-    _plateCtrl.dispose();
+    _phoneCtrl.dispose();
+    _emailCtrl.dispose();
+    _addressCtrl.dispose();
     _ninCtrl.dispose();
     _licenseNoCtrl.dispose();
     super.dispose();
@@ -170,7 +188,7 @@ class _DriverDocumentsSubmissionSheetState
       final url = await ref.getDownloadURL();
       if (!mounted) return;
       setState(() => onUploaded(url));
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _error = 'Failed to upload image. Please try again.');
     } finally {
@@ -196,34 +214,35 @@ class _DriverDocumentsSubmissionSheetState
     }
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(DriverOnboardingConfig cfg) async {
     if (_submitting || _uploading) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_idFrontUrl == null || _idFrontUrl!.isEmpty) {
-      setState(() => _error = 'Please upload a clear photo of your NIN / Government ID.');
+      setState(() =>
+          _error = 'Please upload a clear front photo of your $_idType.');
+      return;
+    }
+    if (cfg.requireIdBackPhoto &&
+        (_idBackUrl == null || _idBackUrl!.isEmpty)) {
+      setState(() =>
+          _error = 'Please upload a clear back photo of your $_idType.');
       return;
     }
 
-    final hasLicenseNumber = _licenseNoCtrl.text.trim().isNotEmpty;
-    final hasLicenseFront =
-        _driversLicenseFrontUrl != null && _driversLicenseFrontUrl!.isNotEmpty;
-    final hasLicenseBack =
-        _driversLicenseBackUrl != null && _driversLicenseBackUrl!.isNotEmpty;
-
-    if (hasLicenseNumber && (!hasLicenseFront || !hasLicenseBack)) {
-      setState(() {
-        _error =
-            "Please upload both the Front and Back photos of your Driver's License.";
-      });
-      return;
-    }
-    if ((hasLicenseFront && !hasLicenseBack) ||
-        (!hasLicenseFront && hasLicenseBack)) {
-      setState(() {
-        _error =
-            "Please upload both sides (Front and Back) of your Driver's License.";
-      });
-      return;
+    final askSeparateLicense = cfg.shouldAskSeparateDriverLicense(_idType);
+    if (askSeparateLicense) {
+      final hasLicenseNo = _licenseNoCtrl.text.trim().isNotEmpty;
+      final hasLicenseFront = _driversLicenseFrontUrl != null &&
+          _driversLicenseFrontUrl!.isNotEmpty;
+      final hasLicenseBack = _driversLicenseBackUrl != null &&
+          _driversLicenseBackUrl!.isNotEmpty;
+      if (!hasLicenseNo || !hasLicenseFront || !hasLicenseBack) {
+        setState(() {
+          _error =
+              "Please enter your Driver's License number and upload both Front and Back photos.";
+        });
+        return;
+      }
     }
 
     setState(() {
@@ -232,32 +251,32 @@ class _DriverDocumentsSubmissionSheetState
     });
 
     try {
-      final vehicleDocs = <String, String>{
-        'Vehicle License': ?_vehicleLicenseUrl,
-        'Insurance': ?_insuranceUrl,
-        'Roadworthiness': ?_roadworthinessUrl,
-      };
-
-      final callable = FirebaseFunctions.instance
-          .httpsCallable('submitDriverVerificationDocuments', options: HttpsCallableOptions(timeout: const Duration(seconds: 15)));
+      final callable = FirebaseFunctions.instance.httpsCallable(
+        'submitDriverVerificationDocuments',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
       final response = await callable.call<Map<String, dynamic>>({
         'driverId': widget.driverId,
         'firstName': _firstNameCtrl.text.trim(),
         'lastName': _lastNameCtrl.text.trim(),
         'dateOfBirth': _dobCtrl.text.trim(),
-        'plateNumber': _plateCtrl.text.trim().toUpperCase(),
+        if (_phoneCtrl.text.trim().isNotEmpty)
+          'phoneNumber': _phoneCtrl.text.trim(),
+        if (_emailCtrl.text.trim().isNotEmpty) 'email': _emailCtrl.text.trim(),
+        if (_addressCtrl.text.trim().isNotEmpty)
+          'homeAddress': _addressCtrl.text.trim(),
         'idType': _idType,
         'nationalIdentificationNumber': _ninCtrl.text.trim(),
         'idNumber': _ninCtrl.text.trim(),
         'idFrontUrl': _idFrontUrl,
-        if (_idBackUrl != null) 'idBackUrl': _idBackUrl,
-        if (_licenseNoCtrl.text.trim().isNotEmpty)
+        if (cfg.requireIdBackPhoto && _idBackUrl != null)
+          'idBackUrl': _idBackUrl,
+        if (askSeparateLicense && _licenseNoCtrl.text.trim().isNotEmpty)
           'driversLicenseNumber': _licenseNoCtrl.text.trim().toUpperCase(),
-        if (_driversLicenseFrontUrl != null)
+        if (askSeparateLicense && _driversLicenseFrontUrl != null)
           'driversLicenseFrontUrl': _driversLicenseFrontUrl,
-        if (_driversLicenseBackUrl != null)
+        if (askSeparateLicense && _driversLicenseBackUrl != null)
           'driversLicenseBackUrl': _driversLicenseBackUrl,
-        if (vehicleDocs.isNotEmpty) 'vehicleDocuments': vehicleDocs,
       });
 
       if (!mounted) return;
@@ -269,13 +288,13 @@ class _DriverDocumentsSubmissionSheetState
       setState(() {
         _error = FriendlyErrorMapper.format(
           e,
-          fallback: 'Could not submit documents. Please try again.',
+          fallback: 'Could not submit identity verification. Please try again.',
         );
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = 'Network error submitting documents. Please try again.';
+        _error = 'Network error submitting verification. Please try again.';
       });
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -284,8 +303,23 @@ class _DriverDocumentsSubmissionSheetState
 
   @override
   Widget build(BuildContext context) {
+    if (widget.onboardingConfig != null) {
+      return _buildWithConfig(context, widget.onboardingConfig!);
+    }
+    return StreamBuilder<DriverOnboardingConfig>(
+      stream: DriverOnboardingConfigService.instance.streamConfig(),
+      initialData: DriverOnboardingConfigService.instance.currentConfig,
+      builder: (context, snap) {
+        final cfg = snap.data ?? DriverOnboardingConfig.defaults;
+        return _buildWithConfig(context, cfg);
+      },
+    );
+  }
+
+  Widget _buildWithConfig(BuildContext context, DriverOnboardingConfig cfg) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final tt = theme.textTheme;
 
     if (_submissionResult != null) {
       return _buildResultView(context, _submissionResult!);
@@ -305,6 +339,7 @@ class _DriverDocumentsSubmissionSheetState
     final reviewGraceUsed =
         widget.initialDriverData[DriverVerification.fieldReviewGraceGranted] ==
             true;
+    final showSeparateLicense = cfg.shouldAskSeparateDriverLicense(_idType);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -328,7 +363,7 @@ class _DriverDocumentsSubmissionSheetState
                     width: 40,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: Colors.grey.withValues(alpha: 0.4),
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.3),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -336,13 +371,12 @@ class _DriverDocumentsSubmissionSheetState
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    const Icon(Icons.verified_user, color: AppColors.seseGold),
+                    Icon(Icons.verified_user_outlined, color: cs.primary),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Profile & Documents Verification',
-                        style: TextStyle(
-                          fontSize: 18,
+                        'Personal Identity Verification',
+                        style: tt.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -355,46 +389,49 @@ class _DriverDocumentsSubmissionSheetState
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Confirm your profile details and upload your NIN & vehicle documents. '
-                  'Clean, matching documents are verified automatically in seconds.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: isDark ? Colors.white70 : Colors.black87,
+                  'Confirm your personal details and upload a clear photo of your Government ID. '
+                  'Matching details are verified automatically in seconds.',
+                  style: tt.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.4,
                   ),
                 ),
-                if ((existingStatus == DriverVerification.rejectedAwaitingApproval ||
+                if ((existingStatus ==
+                            DriverVerification.rejectedAwaitingApproval ||
                         existingStatus == DriverVerification.rejected) &&
                     rejectionReason.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.red.withValues(alpha: 0.35)),
+                      color: cs.errorContainer,
+                      borderRadius: BorderRadius.circular(14),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Hub Review Note — Update & Resubmit',
-                          style: TextStyle(
+                          style: tt.labelLarge?.copyWith(
                             fontWeight: FontWeight.w700,
-                            color: Colors.red,
-                            fontSize: 13,
+                            color: cs.onErrorContainer,
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(rejectionReason, style: const TextStyle(fontSize: 13)),
+                        Text(
+                          rejectionReason,
+                          style: tt.bodySmall?.copyWith(
+                            color: cs.onErrorContainer,
+                          ),
+                        ),
                         if (reviewGraceUsed) ...[
                           const SizedBox(height: 6),
                           Text(
                             'Your one-time 24h review grace has already been used. '
-                            'If all details match cleanly, AI will verify you immediately; '
-                            'otherwise you will wait for human approval.',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: isDark ? Colors.white70 : Colors.black54,
+                            'Matching details will auto-verify immediately; otherwise our team will review.',
+                            style: tt.bodySmall?.copyWith(
+                              color:
+                                  cs.onErrorContainer.withValues(alpha: 0.85),
                             ),
                           ),
                         ],
@@ -407,29 +444,33 @@ class _DriverDocumentsSubmissionSheetState
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
+                      color: cs.errorContainer,
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       _error!,
-                      style: const TextStyle(color: Colors.red, fontSize: 13),
+                      style: tt.bodySmall?.copyWith(
+                        color: cs.onErrorContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
                 const SizedBox(height: 18),
-                const Text(
-                  '1. Verify Profile Details',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                Text(
+                  '1. Personal Details',
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: TextFormField(
+                        key: const Key('identity_first_name_field'),
                         controller: _firstNameCtrl,
+                        textCapitalization: TextCapitalization.words,
                         decoration: const InputDecoration(
                           labelText: 'First Name',
-                          border: OutlineInputBorder(),
                         ),
                         validator: (v) =>
                             (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -438,10 +479,11 @@ class _DriverDocumentsSubmissionSheetState
                     const SizedBox(width: 10),
                     Expanded(
                       child: TextFormField(
+                        key: const Key('identity_last_name_field'),
                         controller: _lastNameCtrl,
+                        textCapitalization: TextCapitalization.words,
                         decoration: const InputDecoration(
                           labelText: 'Last Name',
-                          border: OutlineInputBorder(),
                         ),
                         validator: (v) =>
                             (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -450,57 +492,74 @@ class _DriverDocumentsSubmissionSheetState
                   ],
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _dobCtrl,
-                        readOnly: true,
-                        onTap: _selectDob,
-                        decoration: const InputDecoration(
-                          labelText: 'Date of Birth',
-                          border: OutlineInputBorder(),
-                          suffixIcon: Icon(Icons.calendar_today, size: 18),
-                        ),
-                        validator: (v) =>
-                            (v == null || v.trim().isEmpty) ? 'Required' : null,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _plateCtrl,
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                          labelText: 'Plate Number',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  ],
+                // Full-width Date of Birth so YYYY-MM-DD never clips.
+                TextFormField(
+                  key: const Key('identity_dob_field'),
+                  controller: _dobCtrl,
+                  readOnly: true,
+                  onTap: _selectDob,
+                  decoration: const InputDecoration(
+                    labelText: 'Date of Birth',
+                    hintText: 'YYYY-MM-DD',
+                    suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
+                  ),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? 'Required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('identity_phone_field'),
+                  controller: _phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Phone Number',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('identity_email_field'),
+                  controller: _emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Email',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('identity_address_field'),
+                  controller: _addressCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Home / Residential Address',
+                  ),
                 ),
                 const SizedBox(height: 20),
-                const Text(
-                  '2. NIN / Government ID',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                Text(
+                  '2. Government-Issued ID',
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  key: const Key('identity_id_type_dropdown'),
                   initialValue: _idType,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'ID Type',
-                    border: OutlineInputBorder(),
                   ),
                   items: const [
                     DropdownMenuItem(value: 'NIN', child: Text('NIN')),
                     DropdownMenuItem(
-                        value: "Driver's License",
-                        child: Text("Driver's License")),
+                      value: "Driver's License",
+                      child: Text("Driver's License"),
+                    ),
                     DropdownMenuItem(
-                        value: "Voter's Card", child: Text("Voter's Card")),
+                      value: "Voter's Card",
+                      child: Text("Voter's Card"),
+                    ),
                     DropdownMenuItem(
-                        value: 'International Passport',
-                        child: Text('International Passport')),
+                      value: 'International Passport',
+                      child: Text('International Passport'),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) setState(() => _idType = v);
@@ -508,16 +567,18 @@ class _DriverDocumentsSubmissionSheetState
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
+                  key: const Key('identity_id_number_field'),
                   controller: _ninCtrl,
                   decoration: InputDecoration(
                     labelText: '$_idType Number',
-                    border: const OutlineInputBorder(),
                   ),
-                  validator: (v) =>
-                      (v == null || v.trim().length < 5) ? 'Enter a valid ID/NIN number' : null,
+                  validator: (v) => (v == null || v.trim().length < 5)
+                      ? 'Enter a valid ID number'
+                      : null,
                 ),
                 const SizedBox(height: 12),
                 _DocUploadTile(
+                  tileKey: const Key('identity_id_front_upload'),
                   label: '$_idType Front Photo (Required)',
                   uploadedUrl: _idFrontUrl,
                   busy: _uploading,
@@ -532,151 +593,94 @@ class _DriverDocumentsSubmissionSheetState
                     source: ImageSource.gallery,
                   ),
                 ),
-                const SizedBox(height: 8),
-                _DocUploadTile(
-                  label: '$_idType Back Photo (Optional)',
-                  uploadedUrl: _idBackUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'id_back',
-                    (u) => _idBackUrl = u,
-                    source: ImageSource.camera,
+                // Gated behind Hub switch `requireIdBackPhoto` (OFF by default).
+                if (cfg.requireIdBackPhoto) ...[
+                  const SizedBox(height: 8),
+                  _DocUploadTile(
+                    tileKey: const Key('identity_id_back_upload'),
+                    label: '$_idType Back Photo (Required)',
+                    uploadedUrl: _idBackUrl,
+                    busy: _uploading,
+                    onCamera: () => _pickAndUploadDoc(
+                      'id_back',
+                      (u) => _idBackUrl = u,
+                      source: ImageSource.camera,
+                    ),
+                    onGallery: () => _pickAndUploadDoc(
+                      'id_back',
+                      (u) => _idBackUrl = u,
+                      source: ImageSource.gallery,
+                    ),
                   ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'id_back',
-                    (u) => _idBackUrl = u,
-                    source: ImageSource.gallery,
+                ],
+                // Gated behind Hub switch `requireSeparateDriverLicense` (OFF by default)
+                // and suppressed automatically when ID Type is already Driver's License.
+                if (showSeparateLicense) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    "3. Driver's License",
+                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                ),
-                const SizedBox(height: 20),
-                const Text(
-                  '3. Vehicle Documents',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _licenseNoCtrl,
-                  textCapitalization: TextCapitalization.characters,
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    labelText: "Driver's License Number",
-                    helperText:
-                        "Optional — if entered, upload both front & back photos.",
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('identity_separate_license_no_field'),
+                    controller: _licenseNoCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: "Driver's License Number",
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                _DocUploadTile(
-                  label: _licenseNoCtrl.text.trim().isNotEmpty
-                      ? "Driver's License Front Photo (Required)"
-                      : "Driver's License Front Photo",
-                  uploadedUrl: _driversLicenseFrontUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'drivers_license_front',
-                    (u) => _driversLicenseFrontUrl = u,
-                    source: ImageSource.camera,
+                  const SizedBox(height: 10),
+                  _DocUploadTile(
+                    tileKey: const Key('identity_separate_license_front_upload'),
+                    label: "Driver's License Front Photo (Required)",
+                    uploadedUrl: _driversLicenseFrontUrl,
+                    busy: _uploading,
+                    onCamera: () => _pickAndUploadDoc(
+                      'drivers_license_front',
+                      (u) => _driversLicenseFrontUrl = u,
+                      source: ImageSource.camera,
+                    ),
+                    onGallery: () => _pickAndUploadDoc(
+                      'drivers_license_front',
+                      (u) => _driversLicenseFrontUrl = u,
+                      source: ImageSource.gallery,
+                    ),
                   ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'drivers_license_front',
-                    (u) => _driversLicenseFrontUrl = u,
-                    source: ImageSource.gallery,
+                  const SizedBox(height: 8),
+                  _DocUploadTile(
+                    tileKey: const Key('identity_separate_license_back_upload'),
+                    label: "Driver's License Back Photo (Required)",
+                    uploadedUrl: _driversLicenseBackUrl,
+                    busy: _uploading,
+                    onCamera: () => _pickAndUploadDoc(
+                      'drivers_license_back',
+                      (u) => _driversLicenseBackUrl = u,
+                      source: ImageSource.camera,
+                    ),
+                    onGallery: () => _pickAndUploadDoc(
+                      'drivers_license_back',
+                      (u) => _driversLicenseBackUrl = u,
+                      source: ImageSource.gallery,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                _DocUploadTile(
-                  label: _licenseNoCtrl.text.trim().isNotEmpty
-                      ? "Driver's License Back Photo (Required)"
-                      : "Driver's License Back Photo",
-                  uploadedUrl: _driversLicenseBackUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'drivers_license_back',
-                    (u) => _driversLicenseBackUrl = u,
-                    source: ImageSource.camera,
-                  ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'drivers_license_back',
-                    (u) => _driversLicenseBackUrl = u,
-                    source: ImageSource.gallery,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _DocUploadTile(
-                  label: 'Vehicle License',
-                  uploadedUrl: _vehicleLicenseUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'vehicle_license',
-                    (u) => _vehicleLicenseUrl = u,
-                    source: ImageSource.camera,
-                  ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'vehicle_license',
-                    (u) => _vehicleLicenseUrl = u,
-                    source: ImageSource.gallery,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _DocUploadTile(
-                  label: 'Vehicle Insurance',
-                  uploadedUrl: _insuranceUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'vehicle_insurance',
-                    (u) => _insuranceUrl = u,
-                    source: ImageSource.camera,
-                  ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'vehicle_insurance',
-                    (u) => _insuranceUrl = u,
-                    source: ImageSource.gallery,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _DocUploadTile(
-                  label: 'Roadworthiness Certificate',
-                  uploadedUrl: _roadworthinessUrl,
-                  busy: _uploading,
-                  onCamera: () => _pickAndUploadDoc(
-                    'roadworthiness',
-                    (u) => _roadworthinessUrl = u,
-                    source: ImageSource.camera,
-                  ),
-                  onGallery: () => _pickAndUploadDoc(
-                    'roadworthiness',
-                    (u) => _roadworthinessUrl = u,
-                    source: ImageSource.gallery,
-                  ),
-                ),
+                ],
                 const SizedBox(height: 24),
                 FilledButton(
                   key: const Key('submit_driver_verification_docs_btn'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.seseGold,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  onPressed: (_submitting || _uploading) ? null : _submit,
+                  onPressed:
+                      (_submitting || _uploading) ? null : () => _submit(cfg),
                   child: _submitting
-                      ? const SizedBox(
+                      ? SizedBox(
                           height: 20,
                           width: 20,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.black,
+                            color: cs.onPrimary,
                           ),
                         )
-                      : const Text(
-                          'Submit for Instant Verification',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                      : const Text('Submit for Instant Verification'),
                 ),
               ],
             ),
@@ -687,11 +691,14 @@ class _DriverDocumentsSubmissionSheetState
   }
 
   Widget _buildResultView(BuildContext context, Map<String, dynamic> res) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final status = (res['verificationStatus'] ?? '').toString().toLowerCase();
-    final isVerified =
-        status == DriverVerification.verified || status == DriverVerification.approved;
+    final isVerified = status == DriverVerification.verified ||
+        status == DriverVerification.approved;
     final isUnderReviewGrace = status == DriverVerification.underReviewGrace;
-    final reviewGraceExpiresAt = parseServerDateTime(res['reviewGraceExpiresAt']);
+    final reviewGraceExpiresAt =
+        parseServerDateTime(res['reviewGraceExpiresAt']);
     final flags = (res['aiVerificationFlags'] is List)
         ? (res['aiVerificationFlags'] as List)
             .map((e) => e.toString().trim())
@@ -705,26 +712,26 @@ class _DriverDocumentsSubmissionSheetState
     final String subtitle;
 
     if (isVerified) {
-      icon = Icons.check_circle;
-      accent = Colors.green;
-      title = 'You Are Verified!';
+      icon = Icons.check_circle_rounded;
+      accent = cs.primary;
+      title = 'Identity Verified!';
       subtitle =
-          'Your documents passed automated verification. Full driver access is unlocked immediately with no restrictions.';
+          'Your personal details and Government ID matched automatically. Full driver access is unlocked immediately.';
     } else if (isUnderReviewGrace) {
       final remaining = reviewGraceExpiresAt != null
           ? formatGraceRemaining(reviewGraceExpiresAt)
           : '24h';
       icon = Icons.hourglass_top_rounded;
-      accent = Colors.amber.shade800;
+      accent = cs.secondary;
       title = 'Forwarded to Our Review Team';
       subtitle =
-          'Our review desk is double-checking your submission. Your one-time 24-hour review grace is active ($remaining) so you can keep accepting orders while we review.';
+          'Our review desk is double-checking your ID submission. Your one-time 24-hour review grace is active ($remaining).';
     } else {
       icon = Icons.support_agent_rounded;
-      accent = Colors.blue.shade700;
+      accent = cs.primary;
       title = 'Sent to Human Review Desk';
       subtitle =
-          'Your documents are with our review team. You can stay online, and we will notify you as soon as your profile is approved to accept orders.';
+          'Your Government ID is with our review team. We will notify you as soon as your profile is approved.';
     }
 
     return SafeArea(
@@ -748,32 +755,32 @@ class _DriverDocumentsSubmissionSheetState
             Text(
               title,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 10),
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 14, height: 1.45),
+              style: tt.bodyMedium?.copyWith(
+                color: cs.onSurfaceVariant,
+                height: 1.45,
+              ),
             ),
             if (!isVerified && flags.isNotEmpty) ...[
               const SizedBox(height: 16),
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: accent.withValues(alpha: 0.3)),
+                  color: cs.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Items our team is double-checking:',
-                      style: TextStyle(
+                      style: tt.labelLarge?.copyWith(
                         fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        color: accent,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -783,9 +790,9 @@ class _DriverDocumentsSubmissionSheetState
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('• ', style: TextStyle(color: accent)),
+                            Text('• ', style: TextStyle(color: cs.primary)),
                             Expanded(
-                              child: Text(f, style: const TextStyle(fontSize: 12.5)),
+                              child: Text(f, style: tt.bodySmall),
                             ),
                           ],
                         ),
@@ -796,19 +803,8 @@ class _DriverDocumentsSubmissionSheetState
             ],
             const SizedBox(height: 22),
             FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.seseGold,
-                foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text(
-                'Done',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
+              child: const Text('Done'),
             ),
           ],
         ),
@@ -818,6 +814,7 @@ class _DriverDocumentsSubmissionSheetState
 }
 
 class _DocUploadTile extends StatelessWidget {
+  final Key? tileKey;
   final String label;
   final String? uploadedUrl;
   final bool busy;
@@ -825,6 +822,7 @@ class _DocUploadTile extends StatelessWidget {
   final VoidCallback onGallery;
 
   const _DocUploadTile({
+    this.tileKey,
     required this.label,
     required this.uploadedUrl,
     required this.busy,
@@ -834,22 +832,23 @@ class _DocUploadTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final hasFile = uploadedUrl != null && uploadedUrl!.isNotEmpty;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      key: tileKey,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: hasFile
-              ? Colors.green.withValues(alpha: 0.5)
-              : Colors.grey.withValues(alpha: 0.35),
-        ),
+        color: hasFile
+            ? cs.primary.withValues(alpha: 0.12)
+            : cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
         children: [
           Icon(
-            hasFile ? Icons.check_circle : Icons.upload_file_outlined,
-            color: hasFile ? Colors.green : Colors.grey,
+            hasFile ? Icons.check_circle_rounded : Icons.upload_file_outlined,
+            color: hasFile ? cs.primary : cs.onSurfaceVariant,
             size: 22,
           ),
           const SizedBox(width: 10),
@@ -859,16 +858,12 @@ class _DocUploadTile extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 Text(
                   hasFile ? 'Uploaded — tap to replace' : 'Not uploaded yet',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: hasFile ? Colors.green : Colors.grey,
+                  style: tt.bodySmall?.copyWith(
+                    color: hasFile ? cs.primary : cs.onSurfaceVariant,
                   ),
                 ),
               ],

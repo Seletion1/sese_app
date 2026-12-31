@@ -11,7 +11,6 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/services/user_session_state_service.dart';
 import '../../auth/login_page.dart';
 import '../../driver/presentation/driver_fleet_screen.dart';
-import '../../driver/presentation/driver_profile_screen.dart';
 import '../../driver/services/driver_fleet_service.dart';
 import '../../permissions/permission_onboarding_screen.dart';
 import '../../sos/emergency_safety_contacts_screen.dart';
@@ -50,35 +49,14 @@ class SettingsScreen extends StatelessWidget {
             const _SectionHeader('Verification & Fleet'),
             Card(
               child: SettingsTile(
-                tileKey: const Key('settings_profile_documents_tile'),
-                leading: const Icon(Icons.verified_user_outlined,
-                    color: AppColors.seseGold),
-                title: 'Profile & Documents',
-                infoDescription:
-                    'Upload or update your NIN, vehicle documents, and check your AI/human verification status.',
-                trailing: const Icon(Icons.chevron_right,
-                    color: AppColors.seseGold),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => DriverProfileScreen(
-                      user: user,
-                      openDocumentsSection: true,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Card(
-              child: SettingsTile(
                 tileKey: const Key('settings_fleet_tile'),
-                leading: const Icon(Icons.directions_car_filled,
-                    color: AppColors.seseGold),
-                title: 'Manage Fleet & Documents',
+                leading: Icon(Icons.directions_car_filled,
+                    color: Theme.of(context).colorScheme.primary),
+                title: 'Manage Fleet',
                 infoDescription:
                     'View registered vehicles, track verification status, and add new vehicles to your fleet.',
-                trailing: const Icon(Icons.chevron_right,
-                    color: AppColors.seseGold),
+                trailing: Icon(Icons.chevron_right,
+                    color: Theme.of(context).colorScheme.primary),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => DriverFleetScreen(

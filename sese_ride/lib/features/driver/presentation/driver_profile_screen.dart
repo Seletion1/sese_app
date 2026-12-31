@@ -331,78 +331,6 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     }
   }
 
-  /// Opens a dropdown sheet to add or update the vehicle type.
-  Future<void> _editVehicleType({
-    DriverProfile? profile,
-  }) async {
-    final vehicleTypes = [
-      'Motorcycle',
-      'Tricycle (Keke)',
-      'Car / Sedan',
-      'Mini Van',
-      'Cargo Van / Truck',
-      'Bicycle',
-    ];
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('Select Vehicle Type',
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 16)),
-              ),
-              ...vehicleTypes.map((type) => ListTile(
-                    title: Text(type),
-                    trailing: profile?.initialVehicleType == type
-                        ? const Icon(Icons.check, color: Colors.green)
-                        : null,
-                    onTap: () => Navigator.of(ctx).pop(type),
-                  )),
-              const SizedBox(height: 8),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (picked != null && mounted) {
-      try {
-        await _profiles.updateProfileField(
-          widget.user.uid,
-          'initialVehicleType',
-          picked,
-        );
-        if (mounted) {
-          final isVerified = profile?.isProfileVerified == true ||
-              profile?.verificationStatus.toLowerCase() == 'approved';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                isVerified
-                    ? 'Vehicle type change submitted for SeSe Hub review.'
-                    : 'Vehicle type updated.',
-              ),
-            ),
-          );
-        }
-      } on DriverProfileException catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(e.userMessage)));
-        }
-      }
-    }
-  }
-
   /// A field can only be locked if it has a non-empty value AND has been
   /// verified/approved by SeseHub. Empty or unverified fields stay editable.
   bool _didBackfillCreatedAt = false;
@@ -548,7 +476,13 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
 
           final isVerifiedDriver = profile?.isProfileVerified == true;
 
-          return StreamBuilder<ActiveTrip?>(
+          return StreamBuilder<DriverOnboardingConfig>(
+            stream: DriverOnboardingConfigService.instance.streamConfig(),
+            initialData: DriverOnboardingConfigService.instance.currentConfig,
+            builder: (context, onboardingSnap) {
+              final onboardingCfg =
+                  onboardingSnap.data ?? DriverOnboardingConfig.defaults;
+              return StreamBuilder<ActiveTrip?>(
             stream: _streaks.activeTripStream(widget.user.uid),
             builder: (context, tripSnap) {
               final hasActiveTrip = tripSnap.data != null;
@@ -669,7 +603,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                     icon: Icons.calendar_today_rounded,
                     label: 'Date of Birth',
                     value: profile?.dateOfBirth != null
-                        ? '${profile!.dateOfBirth!.day.toString().padLeft(2, '0')}/${profile.dateOfBirth!.month.toString().padLeft(2, '0')}/${profile.dateOfBirth!.year.toString().padLeft(4, '0')}'
+                        ? '${profile!.dateOfBirth!.year.toString().padLeft(4, '0')}-${profile.dateOfBirth!.month.toString().padLeft(2, '0')}-${profile.dateOfBirth!.day.toString().padLeft(2, '0')}'
                         : 'Tap to select',
                     fieldStatus: profile?.fieldReviewStatus['dateOfBirth'],
                     pendingValue: profile?.pendingProfileChanges['dateOfBirth']
@@ -765,41 +699,26 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? 'Pending Review (staged profile edit awaiting SeSe Hub)'
                         : null,
                   ),
-                  // Driver's License No — editable (staged for Hub review once approved)
-                  _VerificationField(
-                    icon: Icons.badge_outlined,
-                    label: "Driver's License No",
-                    value: (profile?.licenseNo.isNotEmpty == true)
-                        ? profile!.licenseNo
-                        : '—',
-                    fieldStatus: profile?.fieldReviewStatus['licenseNo'],
-                    pendingValue: (profile
-                                ?.pendingProfileChanges['driversLicenseNumber'] ??
-                            profile?.pendingProfileChanges['licenseNo'])
-                        ?.toString(),
-                    onEdit: () => _editField(
-                      fieldId: 'licenseNo',
+                  // Driver's License No — gated behind Hub switch `requireSeparateDriverLicense`
+                  // (OFF by default). Vehicle details live strictly in Settings → Manage Fleet.
+                  if (onboardingCfg.requireSeparateDriverLicense)
+                    _VerificationField(
+                      icon: Icons.badge_outlined,
                       label: "Driver's License No",
-                      initialValue: profile?.licenseNo ?? '',
+                      value: (profile?.licenseNo.isNotEmpty == true)
+                          ? profile!.licenseNo
+                          : '—',
+                      fieldStatus: profile?.fieldReviewStatus['licenseNo'],
+                      pendingValue: (profile
+                                  ?.pendingProfileChanges['driversLicenseNumber'] ??
+                              profile?.pendingProfileChanges['licenseNo'])
+                          ?.toString(),
+                      onEdit: () => _editField(
+                        fieldId: 'licenseNo',
+                        label: "Driver's License No",
+                        initialValue: profile?.licenseNo ?? '',
+                      ),
                     ),
-                  ),
-                  // Registered Vehicle Type — editable (staged for Hub review once approved)
-                  _VerificationField(
-                    icon: Icons.directions_car_outlined,
-                    label: 'Registered Vehicle Type',
-                    value:
-                        (profile?.initialVehicleType.isNotEmpty == true)
-                            ? profile!.initialVehicleType
-                            : '—',
-                    fieldStatus:
-                        profile?.fieldReviewStatus['initialVehicleType'],
-                    pendingValue: (profile?.pendingProfileChanges['vehicleType'] ??
-                            profile?.pendingProfileChanges['initialVehicleType'])
-                        ?.toString(),
-                    onEdit: () => _editVehicleType(
-                      profile: profile,
-                    ),
-                  ),
                   // Resubmit button — only shown when status is rejected
                   if (profile?.verificationStatus ==
                       DriverVerification.rejected) ...[
@@ -835,47 +754,33 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                         ? profile!.sequentialId
                         : '—',
                   ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Document Expiry Dates',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleSmall
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Keep your license, inspection, and insurance dates current. '
-                    'Expired documents will prevent you from going online.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                  const SizedBox(height: 8),
-                  _ExpiryDateField(
-                    key: const Key('license_expiry_field'),
-                    label: "Driver's License Expiry",
-                    icon: Icons.badge_outlined,
-                    value: profile?.licenseExpiry,
-                    saving: _savingExpiry,
-                    onPicked: (d) => _saveExpiry(license: d),
-                  ),
-                  _ExpiryDateField(
-                    key: const Key('inspection_expiry_field'),
-                    label: 'Vehicle Inspection Expiry',
-                    icon: Icons.car_repair,
-                    value: profile?.inspectionExpiry,
-                    saving: _savingExpiry,
-                    onPicked: (d) => _saveExpiry(inspection: d),
-                  ),
-                  _ExpiryDateField(
-                    key: const Key('insurance_expiry_field'),
-                    label: 'Vehicle Insurance Expiry',
-                    icon: Icons.security_outlined,
-                    value: profile?.insuranceExpiry,
-                    saving: _savingExpiry,
-                    onPicked: (d) => _saveExpiry(insurance: d),
-                  ),
+                  if (onboardingCfg.requireSeparateDriverLicense) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      'Document Expiry Dates',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Keep your license date current. Expired documents will prevent you from going online.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                    const SizedBox(height: 8),
+                    _ExpiryDateField(
+                      key: const Key('license_expiry_field'),
+                      label: "Driver's License Expiry",
+                      icon: Icons.badge_outlined,
+                      value: profile?.licenseExpiry,
+                      saving: _savingExpiry,
+                      onPicked: (d) => _saveExpiry(license: d),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   SettingsTile(
                     tileKey: const Key('driver_referral_tile'),
@@ -938,6 +843,8 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
           );
         },
       );
+            },
+          );
     },
   ),
 );
@@ -1757,56 +1664,58 @@ class _RoadsideVerificationStatusCard extends StatelessWidget {
         final String subtitle;
         final String ctaLabel;
 
+        final cs = Theme.of(context).colorScheme;
+        final tt = Theme.of(context).textTheme;
         if (status == DriverVerification.rejectedAwaitingApproval ||
             status == DriverVerification.rejected) {
-          accent = Colors.red;
+          accent = cs.error;
           icon = Icons.error_outline;
-          title = 'Documents Need Update';
+          title = 'Identity Needs Update';
           subtitle = rejectionReason.isNotEmpty
-              ? '$rejectionReason${reviewGraceUsed ? '\n\nNo second 24h grace is available; clean matching documents will still auto-verify via AI.' : ''}'
-              : 'Please update and resubmit your documents to accept orders.';
-          ctaLabel = 'Update & Resubmit Documents';
+              ? '$rejectionReason${reviewGraceUsed ? '\n\nNo second 24h grace is available; matching personal details and ID photo will still auto-verify via AI.' : ''}'
+              : 'Please update and resubmit your Government ID to accept orders.';
+          ctaLabel = 'Update & Resubmit Identity';
         } else if (status == DriverVerification.underReviewGrace) {
-          accent = Colors.amber.shade800;
+          accent = cs.primary;
           icon = Icons.hourglass_top_rounded;
           title = 'Under Review (24h Grace Active)';
           subtitle = reviewGraceExp != null && now.isBefore(reviewGraceExp)
-              ? 'Our review team is checking your documents. ${formatGraceRemaining(reviewGraceExp, now: now)} in your one-time 24h review grace.'
+              ? 'Our review team is checking your Government ID. ${formatGraceRemaining(reviewGraceExp, now: now)} in your one-time 24h review grace.'
               : 'Your 24h review grace window has ended. Our team is finishing your review.';
-          ctaLabel = 'View / Update Documents';
+          ctaLabel = 'View / Update Identity';
         } else if (status == DriverVerification.humanReviewPending ||
             status == DriverVerification.pendingHumanReview) {
-          accent = Colors.blue.shade700;
+          accent = cs.primary;
           icon = Icons.support_agent_rounded;
           title = 'Awaiting Human Review';
           subtitle =
-              'Your documents are with our review team. You will be able to accept orders once approved.';
-          ctaLabel = 'Update Documents';
+              'Your Government ID is with our review team. You will be able to accept orders once approved.';
+          ctaLabel = 'Update Identity';
         } else {
-          final graceExpired = initialGraceExp != null && !now.isBefore(initialGraceExp);
-          accent = graceExpired ? Colors.deepOrange : AppColors.seseGold;
-          icon = graceExpired ? Icons.lock_clock : Icons.assignment_outlined;
+          final graceExpired =
+              initialGraceExp != null && !now.isBefore(initialGraceExp);
+          accent = graceExpired ? cs.error : cs.primary;
+          icon = graceExpired ? Icons.lock_clock : Icons.verified_user_outlined;
           title = graceExpired
               ? 'Grace Period Ended'
               : firstOrderAt == null
-                  ? 'Complete Profile & Documents'
+                  ? 'Verify Personal Identity'
                   : 'Complete Before Midnight';
           subtitle = graceExpired
-              ? 'Upload your NIN and vehicle documents to resume accepting orders.'
+              ? 'Upload your Government ID photo here to resume accepting orders.'
               : firstOrderAt == null
-                  ? 'Upload your NIN and vehicle documents anytime. After your first accepted order, you have until 12:00 AM midnight.'
+                  ? 'Upload your Government ID photo anytime. Matching Name & Date of Birth auto-approve in seconds.'
                   : initialGraceExp != null
-                      ? 'Complete your profile before midnight (${formatGraceRemaining(initialGraceExp, now: now)}) to keep accepting orders.'
-                      : 'Upload your NIN and vehicle documents to unlock full verified access.';
-          ctaLabel = 'Complete Profile & Documents';
+                      ? 'Verify your identity before midnight (${formatGraceRemaining(initialGraceExp, now: now)}) to keep accepting orders.'
+                      : 'Upload your Government ID photo to unlock full verified access.';
+          ctaLabel = 'Verify Personal Identity';
         }
 
         return Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: accent.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: accent.withValues(alpha: 0.4)),
+            color: cs.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1818,8 +1727,7 @@ class _RoadsideVerificationStatusCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       title,
-                      style: TextStyle(
-                        fontSize: 15,
+                      style: tt.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                         color: accent,
                       ),
@@ -1828,15 +1736,20 @@ class _RoadsideVerificationStatusCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 6),
-              Text(subtitle, style: const TextStyle(fontSize: 13, height: 1.4)),
+              Text(
+                subtitle,
+                style: tt.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
               if (flags.isNotEmpty &&
                   status != DriverVerification.rejectedAwaitingApproval &&
                   status != DriverVerification.rejected) ...[
                 const SizedBox(height: 10),
                 Text(
                   'Items our team is double-checking:',
-                  style: TextStyle(
-                    fontSize: 12,
+                  style: tt.labelMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: accent,
                   ),
@@ -1845,26 +1758,19 @@ class _RoadsideVerificationStatusCard extends StatelessWidget {
                 for (final flag in flags.take(4))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 3),
-                    child: Text('• $flag', style: const TextStyle(fontSize: 12)),
+                    child: Text('• $flag', style: tt.bodySmall),
                   ),
               ],
               const SizedBox(height: 12),
               FilledButton.icon(
                 key: const Key('profile_open_documents_submission_btn'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.seseGold,
-                  foregroundColor: Colors.black,
-                ),
                 onPressed: () => DriverDocumentsSubmissionSheet.show(
                   context,
                   driverId: driverId,
                   initialDriverData: data,
                 ),
-                icon: const Icon(Icons.upload_file),
-                label: Text(
-                  ctaLabel,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
+                icon: const Icon(Icons.verified_user_outlined),
+                label: Text(ctaLabel),
               ),
             ],
           ),

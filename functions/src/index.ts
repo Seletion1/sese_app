@@ -106,6 +106,8 @@ export {
   submitDriverVerificationDocuments,
 } from "./driverOnboardingGrace";
 
+export { updateDriverOnboardingConfig } from "./driverOnboardingConfig";
+
 export {
   startDriverReadinessRide,
   saveDriverReadinessPreflight,

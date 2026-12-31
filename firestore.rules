@@ -3597,6 +3597,27 @@ service cloud.firestore {
       allow delete: if isHubStaff() || isAdminAuthClaim() || isSuperAdmin();
     }
 
+    // ===== DRIVER ONBOARDING CONFIG (Server-Managed) =====
+    // Assumed Data Model:
+    //
+    // Collection: platformConfig / Document: driverOnboardingConfig
+    //   - requireIdBackPhoto: bool (defaults false server-side)
+    //   - requireSeparateDriverLicense: bool (defaults false server-side)
+    //   - requireVehicleLicense: bool (defaults false server-side)
+    //   - requireVehicleInsurance: bool (defaults false server-side)
+    //   - requireRoadworthiness: bool (defaults false server-side)
+    //   - requireFullInspectionPhotos: bool (defaults false server-side)
+    //   - updatedAt: timestamp | null (optional)
+    //   - updatedBy: string | null (optional, <= 128 chars)
+    //
+    // Read by any authenticated user (driver app streams it live).
+    // Written exclusively by the `updateDriverOnboardingConfig` Cloud Function
+    // via the Admin SDK (bypasses rules); all client writes are denied.
+    match /platformConfig/driverOnboardingConfig {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
     match /trainingRides/{rideId} {
       allow read: if (isAuthenticated() && isNotSuspended() && resource.data.driverUid == request.auth.uid) ||
         isHubStaff() || isAdminAuthClaim() || isSuperAdmin();

@@ -71,6 +71,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   bool _submitting = false;
   String? _error;
 
+  DriverOnboardingConfig _onboardingConfig =
+      DriverOnboardingConfigService.instance.currentConfig;
+  StreamSubscription<DriverOnboardingConfig>? _onboardingSub;
+
   static const List<({String value, String label, IconData icon})> _vehicleTypes = [
     (value: 'motorcycle', label: 'Motorcycle', icon: Icons.two_wheeler),
     (value: 'tricycle', label: 'Tricycle (Keke)', icon: Icons.electric_rickshaw),
@@ -90,10 +94,17 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       text: parts.length < 2 ? '' : parts.sublist(1).join(' '),
     );
     _plateCtrl = TextEditingController();
+    _onboardingSub =
+        DriverOnboardingConfigService.instance.streamConfig().listen((cfg) {
+      if (mounted && cfg != _onboardingConfig) {
+        setState(() => _onboardingConfig = cfg);
+      }
+    });
   }
 
   @override
   void dispose() {
+    _onboardingSub?.cancel();
     _firstNameCtrl.dispose();
     _lastNameCtrl.dispose();
     _plateCtrl.dispose();
@@ -101,6 +112,15 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   }
 
   bool get _isMotorized => _vehicleType != 'bicycle';
+
+  bool get _isTwoOrThreeWheeler =>
+      _vehicleType == 'motorcycle' || _vehicleType == 'tricycle';
+
+  /// When `requireFullInspectionPhotos` is OFF, Motorcycles/Tricycles need
+  /// Back Photo only; Cars/Vans/Trucks need Front + Back Photos.
+  bool get _needsFrontPhoto =>
+      _isMotorized &&
+      (!_isTwoOrThreeWheeler || _onboardingConfig.requireFullInspectionPhotos);
 
   Future<void> _pickDob() async {
     final now = DateTime.now();
@@ -173,9 +193,15 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       setState(() => _error = 'Please enter your vehicle plate number.');
       return;
     }
-    if (_frontPhotoUrl == null || _backPhotoUrl == null) {
+    if (_needsFrontPhoto && (_frontPhotoUrl == null || _backPhotoUrl == null)) {
       setState(
         () => _error = 'Please capture both Front and Back vehicle/plate photos.',
+      );
+      return;
+    }
+    if (!_needsFrontPhoto && _backPhotoUrl == null) {
+      setState(
+        () => _error = 'Please capture a clear Back vehicle/plate photo.',
       );
       return;
     }
@@ -200,8 +226,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
         'selfieUrl': _selfieUrl,
         'vehicleType': _vehicleType,
         'plateNumber': _plateCtrl.text.trim().toUpperCase(),
-        'vehicleFrontPhotoUrl': _frontPhotoUrl,
-        'vehicleBackPhotoUrl': _backPhotoUrl,
+        'vehicleFrontPhotoUrl': _frontPhotoUrl ?? '',
+        'vehicleBackPhotoUrl': _backPhotoUrl ?? '',
         'timezone': timezone,
         if (widget.user.phoneNumber.trim().isNotEmpty)
           'phoneNumber': widget.user.phoneNumber.trim(),
@@ -509,26 +535,32 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      Expanded(
-                        child: _PhotoCaptureCard(
-                          key: const Key('roadside_front_photo_card'),
-                          title: 'Front Vehicle / Plate',
-                          subtitle: _frontPhotoUrl != null ? 'Captured' : 'Tap to snap',
-                          icon: Icons.directions_car_filled_outlined,
-                          captured: _frontPhotoUrl != null,
-                          busy: _uploading,
-                          onTap: () => _captureAndUpload(
-                            slot: 'vehicle_front',
-                            onUploaded: (u) => _frontPhotoUrl = u,
+                      if (_needsFrontPhoto) ...[
+                        Expanded(
+                          child: _PhotoCaptureCard(
+                            key: const Key('roadside_front_photo_card'),
+                            title: 'Front Vehicle / Plate',
+                            subtitle: _frontPhotoUrl != null
+                                ? 'Captured'
+                                : 'Tap to snap',
+                            icon: Icons.directions_car_filled_outlined,
+                            captured: _frontPhotoUrl != null,
+                            busy: _uploading,
+                            onTap: () => _captureAndUpload(
+                              slot: 'vehicle_front',
+                              onUploaded: (u) => _frontPhotoUrl = u,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
+                        const SizedBox(width: 10),
+                      ],
                       Expanded(
                         child: _PhotoCaptureCard(
                           key: const Key('roadside_back_photo_card'),
                           title: 'Back Vehicle / Plate',
-                          subtitle: _backPhotoUrl != null ? 'Captured' : 'Tap to snap',
+                          subtitle: _backPhotoUrl != null
+                              ? 'Captured'
+                              : 'Tap to snap',
                           icon: Icons.local_taxi_outlined,
                           captured: _backPhotoUrl != null,
                           busy: _uploading,

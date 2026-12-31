@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_AI_VERIFICATION_CONFIG,
   detectPendingSubmission,
+  detectPendingVehicleSubmission,
   enforceAiVerificationGuardrails,
   extractFirebaseStorageRef,
   formatVerifierTag,
   AiModelRawOutput,
 } from "../aiVerification";
+import { DEFAULT_DRIVER_ONBOARDING_CONFIG } from "../driverOnboardingConfig";
 
 function makePassingModelOutput(overrides?: Partial<AiModelRawOutput>): AiModelRawOutput {
   return {
@@ -243,6 +245,129 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
         "https://firebasestorage.googleapis.com/v0/b/sese-ride.firebasestorage.app/o/driver_kyc%2Fdrv_fresh%2Fid.jpg?alt=media&token=abc"
       ),
       { bucket: "sese-ride.firebasestorage.app", path: "driver_kyc/drv_fresh/id.jpg" }
+    );
+  });
+
+  it("auto-approves Driver Profile personal-only front ID submission (no selfie, no vehicle) and respects Hub switches", () => {
+    const personalOnly = detectPendingSubmission(
+      "drivers",
+      "drv_personal_only",
+      {
+        verificationStatus: "pending_review",
+        firstName: "Amina",
+        lastName: "Yusuf",
+        dateOfBirth: "1995-01-01",
+        idType: "NIN",
+        idNumber: "12345678901",
+        idFrontUrl: "https://example.com/id_front.jpg",
+      },
+      [],
+      DEFAULT_DRIVER_ONBOARDING_CONFIG
+    );
+    assert.ok(personalOnly);
+    assert.equal(personalOnly!.hasSelfieImage, false);
+    assert.equal(personalOnly!.hasVehicleEvidence, false);
+    assert.equal(
+      personalOnly!.imageEntries.some((i) => i.required && !i.url),
+      false
+    );
+
+    const modelNoSelfie = makePassingModelOutput();
+    modelNoSelfie.checks!.faceMatch = { passed: false, confidence: 0, note: "No selfie" };
+    const autoApproved = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "initial_kyc",
+      isDriver: true,
+      hasVehicleEvidence: false,
+      hasSelfieImage: false,
+      modelOutput: modelNoSelfie,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: personalOnly!.submissionHash,
+    });
+    assert.equal(autoApproved.decision, "AUTO_APPROVE");
+
+    // Turning requireIdBackPhoto ON flags missing back photo
+    const withBackRequired = detectPendingSubmission(
+      "drivers",
+      "drv_personal_only",
+      {
+        verificationStatus: "pending_review",
+        firstName: "Amina",
+        lastName: "Yusuf",
+        dateOfBirth: "1995-01-01",
+        idType: "NIN",
+        idNumber: "12345678901",
+        idFrontUrl: "https://example.com/id_front.jpg",
+      },
+      [],
+      { ...DEFAULT_DRIVER_ONBOARDING_CONFIG, requireIdBackPhoto: true }
+    );
+    assert.ok(
+      withBackRequired!.imageEntries.some(
+        (i) => i.label === "Government ID Back" && i.required && !i.url
+      )
+    );
+  });
+
+  it("auto-approves Motorcycle with Back Photo only and Car with Front+Back Photos only when Hub switches are OFF", () => {
+    // Motorcycle: 1 back photo is sufficient when requireFullInspectionPhotos is false
+    const motoSub = detectPendingVehicleSubmission(
+      "drv_1",
+      "veh_moto",
+      {
+        category: "motorcycle",
+        make: "Bajaj",
+        model: "Boxer",
+        year: 2024,
+        color: "Black",
+        licensePlate: "LSD456XY",
+        verificationStatus: "PENDING",
+        documents: { "Back Photo (Plate Visible)": "https://example.com/moto_back.jpg" },
+      },
+      undefined,
+      DEFAULT_DRIVER_ONBOARDING_CONFIG
+    );
+    assert.ok(motoSub);
+    assert.equal(
+      motoSub!.imageEntries.some((i) => i.required && !i.url),
+      false
+    );
+
+    const plateOnlyModel = makePassingModelOutput();
+    plateOnlyModel.checks!.notExpired = { passed: false, note: "No expiry printed on plate" };
+    const motoReport = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "vehicle_registration",
+      isDriver: true,
+      hasVehicleEvidence: true,
+      skipExpiryWhenNoneSubmitted: true,
+      modelOutput: plateOnlyModel,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: motoSub!.submissionHash,
+    });
+    assert.equal(motoReport.decision, "AUTO_APPROVE");
+
+    // Turning requireVehicleLicense ON flags missing Vehicle License
+    const motoWithLicenseSwitch = detectPendingVehicleSubmission(
+      "drv_1",
+      "veh_moto",
+      {
+        category: "motorcycle",
+        licensePlate: "LSD456XY",
+        verificationStatus: "PENDING",
+        documents: { "Back Photo (Plate Visible)": "https://example.com/moto_back.jpg" },
+      },
+      undefined,
+      { ...DEFAULT_DRIVER_ONBOARDING_CONFIG, requireVehicleLicense: true }
+    );
+    assert.ok(
+      motoWithLicenseSwitch!.imageEntries.some(
+        (i) => i.label === "Vehicle License" && i.required && !i.url
+      )
     );
   });
 });

@@ -669,7 +669,7 @@ void main() {
 
       await pick('Vehicle Make', 'Toyota');
       await pick('Vehicle Model', 'Corolla');
-      await pick('Manufacture Year', '${DateTime.now().year}');
+      await pick('Year', '${DateTime.now().year}');
       await pick('Color', 'Silver');
       await tester.enterText(
         find.widgetWithText(TextField, 'License Plate Number'),
@@ -681,15 +681,10 @@ void main() {
       expect(
           find.textContaining('Auto-Assigned Ride-Hailing Tier'), findsOneWidget);
 
-      // Upload every required slot via Camera (faked).
+      // Upload required plate photos (Front + Back for Car when Hub switches are OFF).
       for (final label in [
-        'Vehicle License',
-        'Insurance Certificate',
-        'Front View',
-        'Rear View',
-        'Driver Side',
-        'Passenger Side',
-        'Interior / Dashboard',
+        'Front Photo (Plate Visible)',
+        'Back Photo (Plate Visible)',
       ]) {
         final chip =
             find.widgetWithText(ActionChip, 'Upload $label');
@@ -704,18 +699,7 @@ void main() {
         expect(find.text('$label (Attached)'), findsOneWidget);
       }
 
-      // Provide required expiry dates for Vehicle License and Insurance Certificate.
-      for (final label in ['Vehicle License', 'Insurance Certificate']) {
-        final expChip = find.widgetWithText(
-          ActionChip,
-          'Expiry Date * ($label)',
-        );
-        await tester.ensureVisible(expChip);
-        await tester.tap(expChip);
-        await tester.pumpAndSettle();
-      }
-
-      // CTA enables; registering shows the Strict Verification Guard.
+      // CTA enables immediately with Front + Back plate photos (compliance doc switches OFF by default).
       expect(tester.widget<FilledButton>(registerBtn).enabled, isTrue);
       await tester.ensureVisible(registerBtn);
       await tester.tap(registerBtn);

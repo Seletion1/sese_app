@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'driver_onboarding_config.dart';
+
 DateTime? _parseReadinessDate(dynamic raw) {
   if (raw == null) return null;
   if (raw is Timestamp) return raw.toDate();
@@ -191,6 +193,35 @@ class DriverReadinessState {
   bool get isInCooldown =>
       readinessRetryAvailableAt != null &&
       readinessRetryAvailableAt!.isAfter(DateTime.now());
+
+  /// Checks whether a driver is missing any Hub-enabled compliance requirement.
+  /// When all [DriverOnboardingConfig] switches are `false`, this never blocks
+  /// onboarding or readiness checks.
+  bool isBlockedByOnboardingCompliance(
+    Map<String, dynamic>? driverData,
+    DriverOnboardingConfig onboardingConfig,
+  ) {
+    if (driverData == null) return false;
+    if (onboardingConfig.requireIdBackPhoto) {
+      final back = (driverData['idBackUrl'] ?? '').toString().trim();
+      if (back.isEmpty) return true;
+    }
+    final idType = (driverData['idType'] ?? 'NIN').toString();
+    if (onboardingConfig.shouldAskSeparateDriverLicense(idType)) {
+      final licFront = (driverData['driversLicenseFrontUrl'] ??
+              driverData['driverLicenseFrontUrl'] ??
+              '')
+          .toString()
+          .trim();
+      final licBack = (driverData['driversLicenseBackUrl'] ??
+              driverData['driverLicenseBackUrl'] ??
+              '')
+          .toString()
+          .trim();
+      if (licFront.isEmpty || licBack.isEmpty) return true;
+    }
+    return false;
+  }
 
   Duration get cooldownRemaining => Duration(seconds: remainingCooldownSeconds);
 

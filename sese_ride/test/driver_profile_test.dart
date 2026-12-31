@@ -195,9 +195,11 @@ void main() {
       // Resubmit button visible
       expect(find.byKey(const Key('resubmit_profile_button')), findsOneWidget);
 
-      // Per-field rejection reasons displayed
+      // Per-field rejection reasons displayed for personal fields
       expect(find.text('Reason: Address vague'), findsOneWidget);
-      expect(find.text('Reason: License photo blurry'), findsOneWidget);
+      // Vehicle / separate license fields are hidden from Driver Profile when switches are OFF
+      expect(find.text('Registered Vehicle Type'), findsNothing);
+      expect(find.text("Driver's License No"), findsNothing);
 
       // System field (Driver ID) remains locked
       expect(find.text('Driver ID'), findsOneWidget);
@@ -280,13 +282,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // All empty/unverified user-provided fields expose edit buttons.
+      // Personal fields expose edit buttons; vehicle fields do not appear in Driver Profile.
       expect(find.byKey(const Key('edit_full_name')), findsOneWidget);
       expect(find.byKey(const Key('edit_home_/_residential_address')),
           findsOneWidget);
-      expect(find.byKey(const Key("edit_driver's_license_no")), findsOneWidget);
       expect(find.byKey(const Key('edit_registered_vehicle_type')),
-          findsOneWidget);
+          findsNothing);
+      expect(find.byKey(const Key("edit_driver's_license_no")), findsNothing);
 
       // Edit Full Name and save.
       await tester.tap(find.byKey(const Key('edit_full_name')));
@@ -331,14 +333,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Approved profiles keep inline Edit actions (edits stage into
-      // pendingProfileChanges for Hub approval rather than overwriting live fields).
+      // Approved profiles keep inline Edit actions on personal fields
+      // (edits stage into pendingProfileChanges for Hub approval).
       expect(find.byKey(const Key('edit_full_name')), findsOneWidget);
       expect(find.byKey(const Key('edit_home_/_residential_address')),
           findsOneWidget);
       expect(find.byKey(const Key('edit_registered_vehicle_type')),
-          findsOneWidget);
-      expect(find.byKey(const Key("edit_driver's_license_no")), findsOneWidget);
+          findsNothing);
+      expect(find.byKey(const Key("edit_driver's_license_no")), findsNothing);
     });
   });
 

@@ -180,7 +180,8 @@ void main() {
       await tester.tap(find.byKey(const Key('menu_settings_tile')));
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsWidgets);
-      expect(find.text('Manage Fleet & Documents'), findsOneWidget);
+      expect(find.text('Manage Fleet'), findsOneWidget);
+      expect(find.text('Profile & Documents'), findsNothing);
       expect(find.text('Alert Tone'), findsOneWidget);
       // Lower sections build lazily — scroll each into view first.
       await tester.scrollUntilVisible(

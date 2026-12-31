@@ -111,7 +111,7 @@ Future<void> showCompleteProfileAcceptBlockedSheet(
         'Your documents are currently with our human review desk. You will be able to accept orders as soon as they are approved.';
   } else {
     bodyText =
-        'Your onboarding grace period has ended. Upload your NIN and vehicle documents in Profile & Documents to continue accepting orders.';
+        'Your onboarding grace period has ended. Verify your Government ID in Driver Profile to continue accepting orders.';
   }
 
   final effectiveUser = user ??
@@ -208,9 +208,9 @@ Future<void> showCompleteProfileAcceptBlockedSheet(
                     ),
                   );
                 },
-                icon: const Icon(Icons.assignment_turned_in_outlined),
+                icon: const Icon(Icons.verified_user_outlined),
                 label: const Text(
-                  'Complete Profile & Documents',
+                  'Verify Personal Identity',
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),

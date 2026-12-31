@@ -10,6 +10,10 @@ import {
   getUnifiedAiSettings,
   runDriverAiVerificationPipeline,
 } from "./aiVerification";
+import {
+  getDriverOnboardingConfig,
+  isDriversLicenseIdType,
+} from "./driverOnboardingConfig";
 
 const db = () => admin.firestore();
 
@@ -568,15 +572,29 @@ export const completeRoadsideDriverSignup = guardedOnCall<CompleteRoadsideDriver
         "License plate number is required for motorized vehicles."
       );
     }
-    if (
-      (!vehicleFrontPhotoUrl.startsWith("https://") &&
-        !vehicleFrontPhotoUrl.startsWith("gs://")) ||
-      (!vehicleBackPhotoUrl.startsWith("https://") &&
-        !vehicleBackPhotoUrl.startsWith("gs://"))
-    ) {
+    const onboardingCfg = await getDriverOnboardingConfig();
+    const isTwoOrThreeWheeler =
+      vehicleType === "motorcycle" || vehicleType === "tricycle";
+    const requireFrontPhoto =
+      vehicleType !== "bicycle" &&
+      (!isTwoOrThreeWheeler || onboardingCfg.requireFullInspectionPhotos);
+    const hasFrontUrl =
+      vehicleFrontPhotoUrl.startsWith("https://") ||
+      vehicleFrontPhotoUrl.startsWith("gs://");
+    const hasBackUrl =
+      vehicleBackPhotoUrl.startsWith("https://") ||
+      vehicleBackPhotoUrl.startsWith("gs://");
+
+    if (requireFrontPhoto && (!hasFrontUrl || !hasBackUrl)) {
       throw new HttpsError(
         "invalid-argument",
         "Valid front and back vehicle/plate photo URLs are required."
+      );
+    }
+    if (!requireFrontPhoto && !hasBackUrl && !hasFrontUrl) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid rear vehicle/plate photo URL is required."
       );
     }
 
@@ -702,19 +720,25 @@ export const completeRoadsideDriverSignup = guardedOnCall<CompleteRoadsideDriver
           licensePlate: normPlate,
           plateNumber: normPlate,
           color: String(data.color ?? "").trim(),
-          frontPhotoUrl: vehicleFrontPhotoUrl,
-          backPhotoUrl: vehicleBackPhotoUrl,
-          vehicleFrontPhotoUrl,
-          vehicleBackPhotoUrl,
-          vehiclePhotoUrl: vehicleFrontPhotoUrl,
+          ...(vehicleFrontPhotoUrl
+            ? { frontPhotoUrl: vehicleFrontPhotoUrl, vehicleFrontPhotoUrl }
+            : {}),
+          ...(vehicleBackPhotoUrl
+            ? { backPhotoUrl: vehicleBackPhotoUrl, vehicleBackPhotoUrl }
+            : {}),
+          vehiclePhotoUrl: vehicleFrontPhotoUrl || vehicleBackPhotoUrl,
           documents: {
             ...(existingVehSnap?.exists &&
             existingVehSnap.data()?.documents &&
             typeof existingVehSnap.data()?.documents === "object"
               ? (existingVehSnap.data()?.documents as Record<string, unknown>)
               : {}),
-            "Vehicle Front Photo": vehicleFrontPhotoUrl,
-            "Vehicle Back Photo": vehicleBackPhotoUrl,
+            ...(vehicleFrontPhotoUrl
+              ? { "Vehicle Front Photo": vehicleFrontPhotoUrl }
+              : {}),
+            ...(vehicleBackPhotoUrl
+              ? { "Vehicle Back Photo": vehicleBackPhotoUrl }
+              : {}),
           },
           verificationStatus: existingVehSnap?.exists
             ? String(existingVehSnap.data()?.verificationStatus ?? "PENDING")
@@ -828,6 +852,10 @@ export interface SubmitDriverVerificationDocumentsData {
   firstName?: string;
   lastName?: string;
   dateOfBirth?: string;
+  phoneNumber?: string;
+  email?: string;
+  homeAddress?: string;
+  residentialAddress?: string;
   selfieUrl?: string;
 }
 
@@ -867,6 +895,7 @@ export const submitDriverVerificationDocuments =
 
     await requireAccountActive(driverId, "driver");
 
+    const onboardingCfg = await getDriverOnboardingConfig();
     const driverRef = db().collection("drivers").doc(driverId);
 
     // 1. Transactional validation, identifier reservation, and staging
@@ -917,6 +946,48 @@ export const submitDriverVerificationDocuments =
           "invalid-argument",
           "A valid Government ID / NIN number is required."
         );
+      }
+
+      const effectiveIdFront = String(
+        data.idFrontUrl ?? existing.idFrontUrl ?? ""
+      ).trim();
+      const effectiveIdBack = String(
+        data.idBackUrl ?? existing.idBackUrl ?? ""
+      ).trim();
+      if (!effectiveIdFront) {
+        throw new HttpsError(
+          "invalid-argument",
+          "A clear front photo of your Government ID is required."
+        );
+      }
+      if (onboardingCfg.requireIdBackPhoto && !effectiveIdBack) {
+        throw new HttpsError(
+          "invalid-argument",
+          "A clear back photo of your Government ID is required."
+        );
+      }
+      if (
+        onboardingCfg.requireSeparateDriverLicense &&
+        !isDriversLicenseIdType(idTypeStr)
+      ) {
+        const effLicNo = String(
+          data.driversLicenseNumber ??
+            existing.driversLicenseNumber ??
+            existing.licenseNo ??
+            ""
+        ).trim();
+        const effLicFront = String(
+          data.driversLicenseFrontUrl ?? existing.driversLicenseFrontUrl ?? ""
+        ).trim();
+        const effLicBack = String(
+          data.driversLicenseBackUrl ?? existing.driversLicenseBackUrl ?? ""
+        ).trim();
+        if (!effLicNo || !effLicFront || !effLicBack) {
+          throw new HttpsError(
+            "invalid-argument",
+            "Driver's License number and front/back photos are required."
+          );
+        }
       }
 
       const identifiers: IdentifierEntry[] = [idEntry];
@@ -1025,11 +1096,22 @@ export const submitDriverVerificationDocuments =
       const middleName = String(existing.middleName ?? "").trim();
       const fullName = [firstName, middleName, lastName].filter(Boolean).join(" ");
 
+      const addressStr = String(
+        data.homeAddress ?? data.residentialAddress ?? ""
+      ).trim();
+      const phoneStr = String(data.phoneNumber ?? "").trim();
+      const emailStr = String(data.email ?? "").trim();
+
       const driverUpdate: Record<string, unknown> = {
         firstName,
         lastName,
         ...(fullName ? { fullName } : {}),
         ...(data.dateOfBirth ? { dateOfBirth: String(data.dateOfBirth).trim() } : {}),
+        ...(addressStr
+          ? { homeAddress: addressStr, residentialAddress: addressStr }
+          : {}),
+        ...(phoneStr ? { phoneNumber: phoneStr } : {}),
+        ...(emailStr ? { email: emailStr } : {}),
         ...(data.selfieUrl
           ? {
               selfieUrl: String(data.selfieUrl).trim(),

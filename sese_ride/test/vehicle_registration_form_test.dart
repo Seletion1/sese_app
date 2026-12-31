@@ -18,6 +18,7 @@ Future<DateTime?> _fakePickExpiry(VehicleDocSlot slot) async =>
 Future<void> _pumpForm(
   WidgetTester tester, {
   void Function(VehicleModel)? onRegistered,
+  DriverOnboardingConfig? onboardingConfig,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -30,6 +31,7 @@ Future<void> _pumpForm(
             uploadDocument: _fakeUpload,
             pickExpiryDate: _fakePickExpiry,
             onRegistered: onRegistered,
+            onboardingConfig: onboardingConfig,
           ),
         ),
       ),
@@ -87,7 +89,7 @@ void main() {
       await _selectDropdown(tester, 'Vehicle Make', 'Toyota');
       await _selectDropdown(tester, 'Vehicle Model', 'Corolla');
       await _selectDropdown(
-          tester, 'Manufacture Year', '${catalogYears().first}');
+          tester, 'Year', '${catalogYears().first}');
       await _selectDropdown(tester, 'Color', 'Silver');
       await tester.enterText(
           find.widgetWithText(TextField, 'License Plate Number'),
@@ -113,24 +115,23 @@ void main() {
       expect(find.widgetWithText(TextField, 'License Plate Number'),
           findsNothing);
       expect(find.text('Upload Vehicle License'), findsNothing);
-      expect(find.text('Upload Purchase Receipt / Proof of Ownership'),
-          findsOneWidget);
-      expect(find.text('Upload Government ID'), findsOneWidget);
       expect(find.text('Upload Full Frame Side Profile'), findsOneWidget);
       expect(find.textContaining('1 angle required'), findsOneWidget);
     });
 
-    testWidgets('motorcycle shows 2 plate-photo slots', (tester) async {
+    testWidgets('motorcycle defaults to Back Photo only when Hub switches are OFF',
+        (tester) async {
       await _pumpForm(tester);
       await _selectCategory(tester, 'Motorcycle');
 
       expect(find.widgetWithText(TextField, 'License Plate Number'),
           findsOneWidget);
-      expect(find.text('Upload Front View (Plate Visible)'), findsOneWidget);
-      expect(find.text('Upload Rear View (Plate Visible)'), findsOneWidget);
+      expect(find.text('Upload Vehicle License'), findsNothing);
+      expect(find.text('Upload Front View (Plate Visible)'), findsNothing);
+      expect(find.text('Upload Back Photo (Plate Visible)'), findsOneWidget);
     });
 
-    testWidgets('photo guide modal lists every inspection angle',
+    testWidgets('photo guide modal lists minimal car plate angles by default',
         (tester) async {
       await _pumpForm(tester);
 
@@ -140,23 +141,62 @@ void main() {
       await tester.tap(guideBtn);
       await tester.pumpAndSettle();
       expect(find.text('Photo Guide — Car / Sedan'), findsOneWidget);
-      expect(find.text('Front View'), findsOneWidget);
-      expect(find.text('Interior / Dashboard'), findsOneWidget);
+      expect(find.text('Front Photo (Plate Visible)'), findsOneWidget);
+      expect(find.text('Back Photo (Plate Visible)'), findsOneWidget);
       await tester.tap(find.text('Got It'));
       await tester.pumpAndSettle();
       expect(find.text('Photo Guide — Car / Sedan'), findsNothing);
     });
 
-    testWidgets('full car flow enables and submits registration',
+    testWidgets('default car flow enables and submits with Front + Back plate photos only',
         (tester) async {
       VehicleModel? registered;
-      await _pumpForm(tester,
-          onRegistered: (v) => registered = v);
+      await _pumpForm(tester, onRegistered: (v) => registered = v);
+
+      await _selectDropdown(tester, 'Vehicle Make', 'Toyota');
+      await _selectDropdown(tester, 'Vehicle Model', 'Corolla');
+      await _selectDropdown(tester, 'Year', '${catalogYears().first}');
+      await _selectDropdown(tester, 'Color', 'Silver');
+      await tester.enterText(
+          find.widgetWithText(TextField, 'License Plate Number'),
+          'LAG-734-XY');
+      await tester.pumpAndSettle();
+
+      for (final label in [
+        'Front Photo (Plate Visible)',
+        'Back Photo (Plate Visible)',
+      ]) {
+        await _uploadChip(tester, label);
+        expect(find.text('$label (Attached)'), findsOneWidget);
+      }
+
+      final registerFinder =
+          find.widgetWithText(FilledButton, 'Register Vehicle to Fleet');
+      expect(tester.widget<FilledButton>(registerFinder).enabled, isTrue);
+      await tester.ensureVisible(registerFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(registerFinder);
+      await tester.pumpAndSettle();
+
+      expect(registered, isNotNull);
+      expect(registered!.licensePlate, 'LAG-734-XY');
+      expect(registered!.make, 'Toyota');
+      expect(registered!.documents, hasLength(2));
+    });
+
+    testWidgets('toggling Hub switches ON re-enables full car compliance docs and 5 angles',
+        (tester) async {
+      VehicleModel? registered;
+      await _pumpForm(
+        tester,
+        onRegistered: (v) => registered = v,
+        onboardingConfig: DriverOnboardingConfig.fullCompliance,
+      );
 
       await _selectDropdown(tester, 'Vehicle Make', 'Toyota');
       await _selectDropdown(tester, 'Vehicle Model', 'Corolla');
       await _selectDropdown(
-          tester, 'Manufacture Year', '${catalogYears().first}');
+          tester, 'Year', '${catalogYears().first}');
       await _selectDropdown(tester, 'Color', 'Silver');
       await tester.enterText(
           find.widgetWithText(TextField, 'License Plate Number'),
@@ -166,8 +206,9 @@ void main() {
       for (final label in [
         'Vehicle License',
         'Insurance Certificate',
-        'Front View',
-        'Rear View',
+        'Roadworthiness Certificate',
+        'Front Photo (Plate Visible)',
+        'Back Photo (Plate Visible)',
         'Driver Side',
         'Passenger Side',
         'Interior / Dashboard',
@@ -185,7 +226,11 @@ void main() {
         isFalse,
       );
 
-      for (final key in ['vehicle_license', 'insurance_certificate']) {
+      for (final key in [
+        'vehicle_license',
+        'insurance_certificate',
+        'roadworthiness',
+      ]) {
         final chip = find.byKey(Key('expiry_chip_$key'));
         await tester.ensureVisible(chip);
         await tester.tap(chip);
@@ -206,8 +251,8 @@ void main() {
       expect(registered, isNotNull);
       expect(registered!.licensePlate, 'LAG-734-XY');
       expect(registered!.make, 'Toyota');
-      expect(registered!.documents, hasLength(7));
-      expect(registered!.documentExpiries, hasLength(2));
+      expect(registered!.documents, hasLength(8));
+      expect(registered!.documentExpiries, hasLength(3));
     });
   });
 

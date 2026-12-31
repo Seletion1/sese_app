@@ -8,6 +8,12 @@ import { maskFirst4Last4 } from "./email";
 import { isPlatformOwnerEmail } from "./hubBootstrap";
 import { assertHubStaffOrAdmin } from "./verification";
 import { computeAiEscalationGraceTransition } from "./driverOnboardingGrace";
+import {
+  DEFAULT_DRIVER_ONBOARDING_CONFIG,
+  DriverOnboardingConfig,
+  getDriverOnboardingConfig,
+  isDriversLicenseIdType,
+} from "./driverOnboardingConfig";
 
 const db = () => admin.firestore();
 
@@ -134,6 +140,7 @@ export interface DetectedSubmission {
   imageEntries: Array<{ label: string; url: string; required: boolean }>;
   submittedExpiryDates: Array<{ label: string; isoDate: string }>;
   hasVehicleEvidence?: boolean;
+  hasSelfieImage?: boolean;
   renewalKeys?: string[];
 }
 
@@ -212,7 +219,8 @@ export function detectPendingSubmission(
   collection: "users" | "drivers",
   uid: string,
   data: Record<string, unknown>,
-  vehicleDocs: Array<Record<string, unknown>> = []
+  vehicleDocs: Array<Record<string, unknown>> = [],
+  onboardingConfig: DriverOnboardingConfig = DEFAULT_DRIVER_ONBOARDING_CONFIG
 ): DetectedSubmission | null {
   if (!data || typeof data !== "object") return null;
 
@@ -393,9 +401,18 @@ export function detectPendingSubmission(
     const idBackUrl =
       pendingUpdatesObj?.idBackUrl ?? data.idBackUrl ?? kyc.idBackUrl;
 
-    pushImg("Live Selfie / Profile Photo", selfieUrl, true);
+    // Driver Profile personal verification checks the front ID photo against
+    // First Name, Last Name, and Date of Birth; selfie is verified when
+    // present rather than blocking front-ID-only submissions.
+    pushImg("Live Selfie / Profile Photo", selfieUrl, collection === "users");
     pushImg("Government ID / NIN / License Front", idFrontUrl, kind === "initial_kyc");
-    pushImg("Government ID Back", idBackUrl, false);
+    pushImg(
+      "Government ID Back",
+      idBackUrl,
+      collection === "drivers" &&
+        kind === "initial_kyc" &&
+        onboardingConfig.requireIdBackPhoto
+    );
 
     pushExp(
       "ID / Driver License Expiry",
@@ -415,15 +432,23 @@ export function detectPendingSubmission(
         pendingUpdatesObj?.driversLicenseBackUrl ??
         data.driversLicenseBackUrl ??
         data.driverLicenseBackUrl;
-      const hasLicenseInput = Boolean(
-        mergedFields.driversLicenseNumber ||
-          str(licenseFrontUrl) ||
-          str(licenseBackUrl)
-      );
+      const requireSeparateLicense =
+        onboardingConfig.requireSeparateDriverLicense &&
+        !isDriversLicenseIdType(mergedFields.idType);
+      const hasLicenseInput =
+        requireSeparateLicense &&
+        Boolean(
+          mergedFields.driversLicenseNumber ||
+            str(licenseFrontUrl) ||
+            str(licenseBackUrl) ||
+            kind === "initial_kyc"
+        );
       pushImg("Driver's License Front", licenseFrontUrl, hasLicenseInput);
       pushImg("Driver's License Back", licenseBackUrl, hasLicenseInput);
-      pushImg("Vehicle Front / Plate Photo", data.vehicleFrontPhotoUrl, false);
-      pushImg("Vehicle Back / Plate Photo", data.vehicleBackPhotoUrl, false);
+      if (vehicleDocs.length > 0 || str(data.vehicleFrontPhotoUrl) || str(data.vehicleBackPhotoUrl)) {
+        pushImg("Vehicle Front / Plate Photo", data.vehicleFrontPhotoUrl, false);
+        pushImg("Vehicle Back / Plate Photo", data.vehicleBackPhotoUrl, false);
+      }
       for (const veh of vehicleDocs) {
         const plate = str(veh.plateNumber ?? veh.licensePlate);
         if (!mergedFields.plateNumber && plate) mergedFields.plateNumber = plate;
@@ -473,7 +498,12 @@ export function detectPendingSubmission(
 
   const hasVehicleEvidence =
     collection === "drivers" &&
-    (vehicleDocs.length > 0 || Boolean(mergedFields.plateNumber));
+    (vehicleDocs.length > 0 ||
+      Boolean(str(data.vehicleFrontPhotoUrl)) ||
+      Boolean(str(data.vehicleBackPhotoUrl)));
+  const hasSelfieImage = imageEntries.some(
+    (e) => e.label === "Live Selfie / Profile Photo" && Boolean(e.url)
+  );
 
   return {
     kind,
@@ -484,6 +514,7 @@ export function detectPendingSubmission(
     imageEntries,
     submittedExpiryDates,
     hasVehicleEvidence,
+    hasSelfieImage,
     renewalKeys: pendingRenewalKeys,
   };
 }
@@ -501,6 +532,8 @@ export function enforceAiVerificationGuardrails(params: {
   submissionKind: SubmissionKind;
   isDriver: boolean;
   hasVehicleEvidence?: boolean;
+  hasSelfieImage?: boolean;
+  skipExpiryWhenNoneSubmitted?: boolean;
   modelOutput: AiModelRawOutput | null;
   missingOrUnreadableImages: string[];
   submittedExpiryDates: Array<{ label: string; isoDate: string }>;
@@ -513,6 +546,8 @@ export function enforceAiVerificationGuardrails(params: {
     submissionKind,
     isDriver,
     hasVehicleEvidence = true,
+    hasSelfieImage = true,
+    skipExpiryWhenNoneSubmitted = false,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates,
@@ -586,25 +621,19 @@ export function enforceAiVerificationGuardrails(params: {
     }
 
     // Determine which checks are mandatory for this submission type
+    const identityBase: Array<keyof Omit<AiVerificationChecks, "notExpired">> =
+      hasSelfieImage
+        ? ["faceMatch", "nameMatch", "dobAndNinMatch", "documentLegibilityAndAuthenticity"]
+        : ["nameMatch", "dobAndNinMatch", "documentLegibilityAndAuthenticity"];
+
     const requiredCheckKeys: Array<keyof Omit<AiVerificationChecks, "notExpired">> =
       submissionKind === "vehicle_registration"
         ? ["vehicleAndPlateMatch", "documentLegibilityAndAuthenticity"]
         : submissionKind === "document_renewal"
           ? ["documentLegibilityAndAuthenticity"]
           : isDriver && hasVehicleEvidence
-            ? [
-                "faceMatch",
-                "nameMatch",
-                "dobAndNinMatch",
-                "vehicleAndPlateMatch",
-                "documentLegibilityAndAuthenticity",
-              ]
-            : [
-                "faceMatch",
-                "nameMatch",
-                "dobAndNinMatch",
-                "documentLegibilityAndAuthenticity",
-              ];
+            ? [...identityBase, "vehicleAndPlateMatch"]
+            : identityBase;
 
     for (const key of requiredCheckKeys) {
       const item = checks[key];
@@ -621,8 +650,13 @@ export function enforceAiVerificationGuardrails(params: {
       }
     }
 
-    // Expiry check is always mandatory when documents are inspected
-    if (!checks.notExpired.passed) {
+    // Expiry check is mandatory unless this is a plate-photo-only vehicle
+    // registration with no expiring documents required or submitted.
+    const skipExpiryCheck =
+      skipExpiryWhenNoneSubmitted &&
+      submissionKind === "vehicle_registration" &&
+      submittedExpiryDates.length === 0;
+    if (!skipExpiryCheck && !checks.notExpired.passed) {
       reasons.push(
         checks.notExpired.note
           ? `Expiry check: ${checks.notExpired.note}`
@@ -1360,6 +1394,8 @@ async function callGeminiMultimodal(params: {
 
   const schemaContract = [
     `Today's UTC date is ${todayIso}.`,
+    "For driver profile verification (initial_kyc / profile_update): verify the uploaded Government ID front photo against submittedFields.firstName, submittedFields.lastName, and submittedFields.dateOfBirth. If no selfie is attached, set faceMatch.passed = true with confidence 1.0 and note 'Selfie not required'.",
+    "For vehicle_registration: read the vehicle license plate number from the uploaded vehicle photo(s) (Front/Back for cars, Back for motorcycles) and verify it matches submittedFields.licensePlate. If no expiring documents (Vehicle License / Insurance / Roadworthiness) are attached, set notExpired.passed = true with note 'No expiring documents required'.",
     "When Driver's License Front/Back photos or driversLicenseNumber are provided: verify image clarity and readability of BOTH sides, and verify that the license number, driver's full name, and date of birth match submittedFields. If either side is blurry, unreadable, missing when a license number was entered, or mismatched, NEVER reject or block — set decision to \"ESCALATE_TO_HUMAN\" and list the exact issue in humanReviewReasons.",
     "Return ONLY valid JSON matching this exact schema (no markdown fences):",
     JSON.stringify({
@@ -1905,7 +1941,8 @@ export function detectPendingVehicleSubmission(
   driverId: string,
   vehicleId: string,
   vehicleData: Record<string, unknown>,
-  driverData?: Record<string, unknown>
+  driverData?: Record<string, unknown>,
+  onboardingConfig: DriverOnboardingConfig = DEFAULT_DRIVER_ONBOARDING_CONFIG
 ): DetectedSubmission | null {
   if (!vehicleData || typeof vehicleData !== "object") return null;
 
@@ -1977,20 +2014,58 @@ export function detectPendingVehicleSubmission(
   if (extraPhoto && !imageEntries.some((e) => e.url === extraPhoto)) {
     imageEntries.push({ label: "Vehicle Photo", url: extraPhoto, required: false });
   }
+  const frontPhoto = str(vehicleData.frontPhotoUrl ?? vehicleData.vehicleFrontPhotoUrl);
+  if (frontPhoto && !imageEntries.some((e) => e.url === frontPhoto)) {
+    imageEntries.push({ label: "Vehicle Front Photo", url: frontPhoto, required: false });
+  }
+  const backPhoto = str(vehicleData.backPhotoUrl ?? vehicleData.vehicleBackPhotoUrl);
+  if (backPhoto && !imageEntries.some((e) => e.url === backPhoto)) {
+    imageEntries.push({ label: "Vehicle Back Photo", url: backPhoto, required: false });
+  }
 
-  // Motorized vehicles must include at least 2 uploads (documents + inspection photo)
+  // Dynamic photo/doc minimums driven by Hub compliance switches:
+  // - When requireFullInspectionPhotos is OFF:
+  //   - Motorcycle / Tricycle: Back Photo only (>= 1 photo)
+  //   - Car / Van / Truck: Front + Back Photos (>= 2 photos)
+  //   - Bicycle: 1 photo
+  // - When compliance doc switches are ON, require those documents too.
+  const isTwoOrThreeWheeler = category === "motorcycle" || category === "tricycle";
+  const minRequiredPhotos =
+    category === "bicycle"
+      ? 1
+      : isTwoOrThreeWheeler && !onboardingConfig.requireFullInspectionPhotos
+        ? 1
+        : 2;
+
   if (imageEntries.length === 0) {
     imageEntries.push({
-      label: "Vehicle Documents & Inspection Photos",
+      label: "Vehicle Plate / Inspection Photo",
       url: "",
       required: true,
     });
-  } else if (category !== "bicycle" && imageEntries.length < 2) {
+  } else if (imageEntries.length < minRequiredPhotos) {
     imageEntries.push({
-      label: "Additional Vehicle Document or Inspection Photo",
+      label: "Additional Vehicle Plate / Inspection Photo",
       url: "",
       required: true,
     });
+  }
+
+  const docKeysLower = Object.keys(rawDocs)
+    .filter((k) => Boolean(str(rawDocs[k])))
+    .map((k) => k.toLowerCase());
+  const hasDocMatching = (needle: string) =>
+    docKeysLower.some((k) => k.includes(needle));
+  if (category !== "bicycle") {
+    if (onboardingConfig.requireVehicleLicense && !hasDocMatching("license")) {
+      imageEntries.push({ label: "Vehicle License", url: "", required: true });
+    }
+    if (onboardingConfig.requireVehicleInsurance && !hasDocMatching("insurance")) {
+      imageEntries.push({ label: "Insurance Certificate", url: "", required: true });
+    }
+    if (onboardingConfig.requireRoadworthiness && !hasDocMatching("roadworth")) {
+      imageEntries.push({ label: "Roadworthiness Certificate", url: "", required: true });
+    }
   }
 
   const submittedExpiryDates: Array<{ label: string; isoDate: string }> = [];
@@ -2196,11 +2271,13 @@ async function handleVehicleVerificationWrite(
     driverData = undefined;
   }
 
+  const onboardingConfig = await getDriverOnboardingConfig();
   const submission = detectPendingVehicleSubmission(
     driverId,
     vehicleId,
     afterData,
-    driverData
+    driverData,
+    onboardingConfig
   );
   if (!submission) return;
 
@@ -2277,11 +2354,17 @@ async function handleVehicleVerificationWrite(
     missingOrUnreadableImages.push("At least one readable vehicle document or inspection photo");
   }
 
+  const skipExpiryWhenNoneSubmitted =
+    !onboardingConfig.requireVehicleLicense &&
+    !onboardingConfig.requireVehicleInsurance &&
+    !onboardingConfig.requireRoadworthiness;
+
   const report = enforceAiVerificationGuardrails({
     config,
     submissionKind: "vehicle_registration",
     isDriver: true,
     hasVehicleEvidence: true,
+    skipExpiryWhenNoneSubmitted,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates: submission.submittedExpiryDates,
@@ -2314,27 +2397,17 @@ async function handleVerificationWrite(
 ): Promise<AiReviewReport | null> {
   if (!afterData) return null;
 
-  // Fetch vehicle docs if driver so plate/vehicle checks have full context
-  let vehicleDocs: Array<Record<string, unknown>> = [];
-  if (collection === "drivers") {
-    try {
-      const vSnap = await db()
-        .collection("drivers")
-        .doc(uid)
-        .collection("vehicles")
-        .limit(5)
-        .get();
-      vehicleDocs = vSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    } catch {
-      vehicleDocs = [];
-    }
-  }
+  // Driver Profile verification is strictly personal identity (vehicles are
+  // verified independently by `onVehicleSubmittedRunAiCheck`).
+  const onboardingConfig = await getDriverOnboardingConfig();
+  const vehicleDocs: Array<Record<string, unknown>> = [];
 
   const submission = detectPendingSubmission(
     collection,
     uid,
     afterData,
-    vehicleDocs
+    vehicleDocs,
+    onboardingConfig
   );
   if (!submission) return null;
 
@@ -2419,6 +2492,7 @@ async function handleVerificationWrite(
     submissionKind: submission.kind,
     isDriver: collection === "drivers",
     hasVehicleEvidence: Boolean(submission.hasVehicleEvidence),
+    hasSelfieImage: submission.hasSelfieImage,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates: submission.submittedExpiryDates,

@@ -56,6 +56,63 @@ void main() {
       }
     });
 
+    test('DriverOnboardingConfig defaults (all OFF) require minimal plate photos only', () {
+      const cfg = DriverOnboardingConfig.defaults;
+      expect(cfg.requireIdBackPhoto, isFalse);
+      expect(cfg.requireSeparateDriverLicense, isFalse);
+      expect(cfg.requireVehicleLicense, isFalse);
+      expect(cfg.requireVehicleInsurance, isFalse);
+      expect(cfg.requireRoadworthiness, isFalse);
+      expect(cfg.requireFullInspectionPhotos, isFalse);
+
+      // Motorcycle: Back Photo only, no extra docs
+      final moto = VehicleDocumentRequirements.forCategory(
+        VehicleCategory.motorcycle,
+        onboardingConfig: cfg,
+      );
+      expect(moto.documents, isEmpty);
+      expect(moto.inspections.map((s) => s.key), ['inspection_rear_plate']);
+
+      // Car: Front + Back Photos only, no extra docs
+      final car = VehicleDocumentRequirements.forCategory(
+        VehicleCategory.car,
+        onboardingConfig: cfg,
+      );
+      expect(car.documents, isEmpty);
+      expect(
+        car.inspections.map((s) => s.key),
+        ['inspection_front', 'inspection_rear'],
+      );
+    });
+
+    test('toggling Hub switches ON immediately re-enables docs and full inspection photos', () {
+      const full = DriverOnboardingConfig.fullCompliance;
+      final car = VehicleDocumentRequirements.forCategory(
+        VehicleCategory.car,
+        onboardingConfig: full,
+      );
+      expect(
+        car.documents.map((s) => s.key),
+        ['vehicle_license', 'insurance_certificate', 'roadworthiness'],
+      );
+      expect(car.inspections, hasLength(5));
+
+      final moto = VehicleDocumentRequirements.forCategory(
+        VehicleCategory.motorcycle,
+        onboardingConfig: full,
+      );
+      expect(
+        moto.documents.map((s) => s.key),
+        ['vehicle_license', 'insurance_certificate', 'roadworthiness'],
+      );
+      expect(moto.inspections, hasLength(2));
+
+      // Duplicate Driver's License guard
+      expect(full.shouldAskSeparateDriverLicense('NIN'), isTrue);
+      expect(full.shouldAskSeparateDriverLicense("Driver's License"), isFalse);
+      expect(DriverOnboardingConfig.defaults.shouldAskSeparateDriverLicense('NIN'), isFalse);
+    });
+
     test('slot keys are stable identifiers shared with the hub desk', () {
       final car =
           VehicleDocumentRequirements.forCategory(VehicleCategory.car);

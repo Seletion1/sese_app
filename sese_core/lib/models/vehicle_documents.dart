@@ -1,3 +1,4 @@
+import 'driver_onboarding_config.dart';
 import 'vehicle_category.dart';
 
 /// Kind of a registration document slot.
@@ -63,23 +64,29 @@ class VehicleDocumentRequirements {
       .where((s) => s.kind == VehicleDocKind.inspection)
       .toList(growable: false);
 
-  static VehicleDocumentRequirements forCategory(VehicleCategory category) {
+  static VehicleDocumentRequirements forCategory(
+    VehicleCategory category, {
+    DriverOnboardingConfig? onboardingConfig,
+  }) {
+    final cfg = onboardingConfig;
     switch (category) {
       case VehicleCategory.bicycle:
-        return const VehicleDocumentRequirements(
+        return VehicleDocumentRequirements(
           requiresLicensePlate: false,
           slots: [
-            VehicleDocSlot(
-              key: 'purchase_receipt',
-              label: 'Purchase Receipt / Proof of Ownership',
-              kind: VehicleDocKind.document,
-            ),
-            VehicleDocSlot(
-              key: 'government_id',
-              label: 'Government ID',
-              kind: VehicleDocKind.document,
-            ),
-            VehicleDocSlot(
+            if (cfg == null || cfg.requireVehicleLicense)
+              const VehicleDocSlot(
+                key: 'purchase_receipt',
+                label: 'Purchase Receipt / Proof of Ownership',
+                kind: VehicleDocKind.document,
+              ),
+            if (cfg == null)
+              const VehicleDocSlot(
+                key: 'government_id',
+                label: 'Government ID',
+                kind: VehicleDocKind.document,
+              ),
+            const VehicleDocSlot(
               key: 'inspection_side_profile',
               label: 'Full Frame Side Profile',
               kind: VehicleDocKind.inspection,
@@ -90,31 +97,52 @@ class VehicleDocumentRequirements {
         );
       case VehicleCategory.motorcycle:
       case VehicleCategory.tricycle:
-        return const VehicleDocumentRequirements(
+        return VehicleDocumentRequirements(
           requiresLicensePlate: true,
           slots: [
-            VehicleDocSlot(
-              key: 'vehicle_license',
-              label: 'Vehicle License',
-              kind: VehicleDocKind.document,
-              requiresExpiry: true,
-            ),
-            VehicleDocSlot(
-              key: 'insurance_roadworthiness',
-              label: 'Insurance / Roadworthiness',
-              kind: VehicleDocKind.document,
-              requiresExpiry: true,
-            ),
-            VehicleDocSlot(
-              key: 'inspection_front_plate',
-              label: 'Front View (Plate Visible)',
-              kind: VehicleDocKind.inspection,
-              guide: 'Face the bike head-on: headlamp centered and the '
-                  'front plate number clearly readable.',
-            ),
+            if (cfg == null || cfg.requireVehicleLicense)
+              const VehicleDocSlot(
+                key: 'vehicle_license',
+                label: 'Vehicle License',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              ),
+            if (cfg == null)
+              const VehicleDocSlot(
+                key: 'insurance_roadworthiness',
+                label: 'Insurance / Roadworthiness',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              )
+            else ...[
+              if (cfg.requireVehicleInsurance)
+                const VehicleDocSlot(
+                  key: 'insurance_certificate',
+                  label: 'Insurance Certificate',
+                  kind: VehicleDocKind.document,
+                  requiresExpiry: true,
+                ),
+              if (cfg.requireRoadworthiness)
+                const VehicleDocSlot(
+                  key: 'roadworthiness',
+                  label: 'Roadworthiness Certificate',
+                  kind: VehicleDocKind.document,
+                  requiresExpiry: true,
+                ),
+            ],
+            if (cfg == null || cfg.requireFullInspectionPhotos)
+              const VehicleDocSlot(
+                key: 'inspection_front_plate',
+                label: 'Front View (Plate Visible)',
+                kind: VehicleDocKind.inspection,
+                guide: 'Face the bike head-on: headlamp centered and the '
+                    'front plate number clearly readable.',
+              ),
             VehicleDocSlot(
               key: 'inspection_rear_plate',
-              label: 'Rear View (Plate Visible)',
+              label: cfg == null
+                  ? 'Rear View (Plate Visible)'
+                  : 'Back Photo (Plate Visible)',
               kind: VehicleDocKind.inspection,
               guide: 'Stand directly behind: tail lamp centered and the '
                   'rear plate number clearly readable.',
@@ -124,56 +152,67 @@ class VehicleDocumentRequirements {
       case VehicleCategory.car:
       case VehicleCategory.van:
       case VehicleCategory.truck:
-        return const VehicleDocumentRequirements(
+        return VehicleDocumentRequirements(
           requiresLicensePlate: true,
           slots: [
-            VehicleDocSlot(
-              key: 'vehicle_license',
-              label: 'Vehicle License',
-              kind: VehicleDocKind.document,
-              requiresExpiry: true,
-            ),
-            VehicleDocSlot(
-              key: 'insurance_certificate',
-              label: 'Insurance Certificate',
-              kind: VehicleDocKind.document,
-              requiresExpiry: true,
-            ),
+            if (cfg == null || cfg.requireVehicleLicense)
+              const VehicleDocSlot(
+                key: 'vehicle_license',
+                label: 'Vehicle License',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              ),
+            if (cfg == null || cfg.requireVehicleInsurance)
+              const VehicleDocSlot(
+                key: 'insurance_certificate',
+                label: 'Insurance Certificate',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              ),
+            if (cfg != null && cfg.requireRoadworthiness)
+              const VehicleDocSlot(
+                key: 'roadworthiness',
+                label: 'Roadworthiness Certificate',
+                kind: VehicleDocKind.document,
+                requiresExpiry: true,
+              ),
             VehicleDocSlot(
               key: 'inspection_front',
-              label: 'Front View',
+              label: cfg == null ? 'Front View' : 'Front Photo (Plate Visible)',
               kind: VehicleDocKind.inspection,
               guide: 'Face the vehicle head-on: full width, headlamps and '
                   'plate clearly visible.',
             ),
             VehicleDocSlot(
               key: 'inspection_rear',
-              label: 'Rear View',
+              label: cfg == null ? 'Rear View' : 'Back Photo (Plate Visible)',
               kind: VehicleDocKind.inspection,
               guide: 'Stand directly behind: full width, tail lamps and '
                   'plate clearly visible.',
             ),
-            VehicleDocSlot(
-              key: 'inspection_driver_side',
-              label: 'Driver Side',
-              kind: VehicleDocKind.inspection,
-              guide: 'Full driver-side profile: both doors, mirrors, and '
-                  'wheels fully in frame.',
-            ),
-            VehicleDocSlot(
-              key: 'inspection_passenger_side',
-              label: 'Passenger Side',
-              kind: VehicleDocKind.inspection,
-              guide: 'Full passenger-side profile: both doors, mirrors, '
-                  'and wheels fully in frame.',
-            ),
-            VehicleDocSlot(
-              key: 'inspection_interior',
-              label: 'Interior / Dashboard',
-              kind: VehicleDocKind.inspection,
-              guide: 'From the driver door: steering wheel, dashboard, '
-                  'and front seats clearly visible.',
-            ),
+            if (cfg == null || cfg.requireFullInspectionPhotos) ...[
+              const VehicleDocSlot(
+                key: 'inspection_driver_side',
+                label: 'Driver Side',
+                kind: VehicleDocKind.inspection,
+                guide: 'Full driver-side profile: both doors, mirrors, and '
+                    'wheels fully in frame.',
+              ),
+              const VehicleDocSlot(
+                key: 'inspection_passenger_side',
+                label: 'Passenger Side',
+                kind: VehicleDocKind.inspection,
+                guide: 'Full passenger-side profile: both doors, mirrors, '
+                    'and wheels fully in frame.',
+              ),
+              const VehicleDocSlot(
+                key: 'inspection_interior',
+                label: 'Interior / Dashboard',
+                kind: VehicleDocKind.inspection,
+                guide: 'From the driver door: steering wheel, dashboard, '
+                    'and front seats clearly visible.',
+              ),
+            ],
           ],
         );
     }
