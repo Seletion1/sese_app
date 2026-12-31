@@ -2976,49 +2976,36 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen>
                 },
                 child: _buildActiveTripCard(active),
               ),
-            ] else if (_isOnline) ...[
+            ] else ...[
               Positioned(
                 left: 12,
                 right: 12,
                 bottom: 12,
-                child: AnimatedSlide(
-                  duration: const Duration(milliseconds: 300),
-                  curve: Curves.easeInOut,
-                  offset:
-                      _isMapInteracting ? const Offset(0, 0.3) : Offset.zero,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 250),
-                    opacity: _isMapInteracting ? 0.0 : 1.0,
-                    child: IgnorePointer(
-                      ignoring: _isMapInteracting,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (MapProviderPolicy.resolve(
-                                  MapContext.idlePositioning) !=
-                              MapProvider.googleMaps)
-                            const Align(
-                              alignment: Alignment.centerRight,
-                              child: _RasterCredit(),
-                            ),
-                          const SizedBox(height: 4),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              PoolBadge(
-                                streakService: _streaks,
-                                driverPosition: _driverPosition,
-                                driverId: widget.driverId,
-                                onTap: _openPoolSheet,
-                              ),
-                            ],
-                          ),
-                        ],
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (MapProviderPolicy.resolve(
+                            MapContext.idlePositioning) !=
+                        MapProvider.googleMaps)
+                      const Align(
+                        alignment: Alignment.centerRight,
+                        child: _RasterCredit(),
                       ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        PoolBadge(
+                          streakService: _streaks,
+                          driverPosition: _driverPosition,
+                          driverId: widget.driverId,
+                          onTap: _openPoolSheet,
+                        ),
+                      ],
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],

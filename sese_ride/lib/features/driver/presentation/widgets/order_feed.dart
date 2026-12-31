@@ -394,26 +394,23 @@ class _PoolBadgeState extends State<PoolBadge>
             .length;
         final active = count > 0;
 
-        // Gold gradient pill matching the brand "Quick Order" reference design.
+        final cs = Theme.of(context).colorScheme;
+        final bgColor = active ? cs.primary : cs.surfaceContainerHighest;
+        final fgColor = active ? cs.onPrimary : cs.onSurfaceVariant;
+
+        // Flat, borderless Quick Order pill strictly using semantic theme tokens.
         final badge = GestureDetector(
           onTap: widget.onTap,
           child: Container(
             key: const Key('pool_badge'),
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: active
-                    ? const [Color(0xFFE59400), Color(0xFFFFB800)]
-                    : const [Color(0xFF8A5C00), Color(0xFFAD7500)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
+              color: bgColor,
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
-                  // ignore: deprecated_member_use
-                  color: const Color(0xFFFFB800).withOpacity(active ? 0.40 : 0.15),
-                  blurRadius: 14,
+                  color: cs.shadow.withValues(alpha: active ? 0.22 : 0.12),
+                  blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
               ],
@@ -421,18 +418,18 @@ class _PoolBadgeState extends State<PoolBadge>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
+                Icon(
                   Icons.shopping_bag_rounded,
                   size: 20,
-                  color: Color(0xFF1A1200),
+                  color: fgColor,
                 ),
                 const SizedBox(width: 8),
                 Text(
                   count > 0 ? 'Quick Order ($count)' : 'Quick Order',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF1A1200),
+                    color: fgColor,
                     letterSpacing: 0.2,
                   ),
                 ),
