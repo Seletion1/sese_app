@@ -935,178 +935,284 @@ class _GuidedSamplePainter extends CustomPainter {
   }
 
   void _drawCarFront(Canvas canvas, Size size) {
-    final cx = size.width * 0.54;
+    final cx = size.width * 0.56;
     final stroke = Paint()
       ..color = inkColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final fill = Paint()..color = inkColor;
 
-    // Cabin roof & windshield
+    // 1. Windshield & cabin roof
     final cabin = Path()
-      ..moveTo(cx - 56, size.height * 0.46)
-      ..lineTo(cx - 42, size.height * 0.26)
-      ..lineTo(cx + 42, size.height * 0.26)
-      ..lineTo(cx + 56, size.height * 0.46)
+      ..moveTo(cx - 54, size.height * 0.45)
+      ..lineTo(cx - 40, size.height * 0.25)
+      ..lineTo(cx + 40, size.height * 0.25)
+      ..lineTo(cx + 54, size.height * 0.45)
       ..close();
     canvas.drawPath(cabin, Paint()..color = mutedFill);
     canvas.drawPath(cabin, stroke);
+    // Subtle windshield glare / wiper line
+    canvas.drawLine(
+      Offset(cx - 26, size.height * 0.42),
+      Offset(cx + 6, size.height * 0.30),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.25)
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round,
+    );
 
-    // Side mirrors
+    // 2. Side mirrors
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(
-          center: Offset(cx - 64, size.height * 0.44),
-          width: 14,
-          height: 9,
-        ),
-        const Radius.circular(3),
+        Rect.fromCenter(center: Offset(cx - 63, size.height * 0.42), width: 15, height: 9),
+        const Radius.circular(4),
       ),
       fill,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(
-          center: Offset(cx + 64, size.height * 0.44),
-          width: 14,
-          height: 9,
-        ),
-        const Radius.circular(3),
+        Rect.fromCenter(center: Offset(cx + 63, size.height * 0.42), width: 15, height: 9),
+        const Radius.circular(4),
       ),
       fill,
     );
 
-    // Main front bumper body
+    // 3. Sculpted hood & front body fascia
     final bodyRect = Rect.fromCenter(
       center: Offset(cx, size.height * 0.60),
-      width: 136,
-      height: 54,
+      width: 138,
+      height: 58,
     );
-    final bodyRRect =
-        RRect.fromRectAndRadius(bodyRect, const Radius.circular(14));
-    canvas.drawRRect(bodyRRect, fill);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(14)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(14)),
+      stroke,
+    );
+    // Hood crease lines converging toward grille
+    final hoodLine = Path()
+      ..moveTo(cx - 44, bodyRect.top + 2)
+      ..lineTo(cx - 24, bodyRect.top + 14)
+      ..moveTo(cx + 44, bodyRect.top + 2)
+      ..lineTo(cx + 24, bodyRect.top + 14);
+    canvas.drawPath(
+      hoodLine,
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round,
+    );
 
-    // Headlamps
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.left + 10, bodyRect.top + 10, 26, 12),
-        const Radius.circular(4),
-      ),
-      Paint()..color = surfaceColor,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.right - 36, bodyRect.top + 10, 26, 12),
-        const Radius.circular(4),
-      ),
-      Paint()..color = surfaceColor,
-    );
+    // 4. Angled / swept front headlamps
+    final leftLamp = Path()
+      ..moveTo(bodyRect.left + 8, bodyRect.top + 13)
+      ..lineTo(bodyRect.left + 36, bodyRect.top + 17)
+      ..lineTo(bodyRect.left + 32, bodyRect.top + 26)
+      ..lineTo(bodyRect.left + 8, bodyRect.top + 24)
+      ..close();
+    final rightLamp = Path()
+      ..moveTo(bodyRect.right - 8, bodyRect.top + 13)
+      ..lineTo(bodyRect.right - 36, bodyRect.top + 17)
+      ..lineTo(bodyRect.right - 32, bodyRect.top + 26)
+      ..lineTo(bodyRect.right - 8, bodyRect.top + 24)
+      ..close();
+    canvas.drawPath(leftLamp, Paint()..color = surfaceColor);
+    canvas.drawPath(leftLamp, stroke);
+    canvas.drawPath(rightLamp, Paint()..color = surfaceColor);
+    canvas.drawPath(rightLamp, stroke);
 
-    // Tires
+    // 5. Distinct front grille with horizontal slats
+    final grille = Path()
+      ..moveTo(cx - 24, bodyRect.top + 13)
+      ..lineTo(cx + 24, bodyRect.top + 13)
+      ..lineTo(cx + 19, bodyRect.top + 29)
+      ..lineTo(cx - 19, bodyRect.top + 29)
+      ..close();
+    canvas.drawPath(grille, fill);
+    for (final dy in [17.5, 21.5, 25.5]) {
+      canvas.drawLine(
+        Offset(cx - 16, bodyRect.top + dy),
+        Offset(cx + 16, bodyRect.top + dy),
+        Paint()
+          ..color = surfaceColor.withValues(alpha: 0.78)
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 6. Tires
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 4, 24, 22),
-        const Radius.circular(5),
+        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 3, 24, 21),
+        const Radius.circular(6),
       ),
       fill,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 4, 24, 22),
-        const Radius.circular(5),
+        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 3, 24, 21),
+        const Radius.circular(6),
       ),
       fill,
     );
 
-    // Highlighted Front License Plate
+    // 7. Highlighted Front License Plate + arrow
     final plateRect = Rect.fromCenter(
-      center: Offset(cx, bodyRect.bottom - 16),
+      center: Offset(cx, bodyRect.bottom - 14),
       width: 56,
       height: 20,
     );
     _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
-
     _drawAccentArrow(
       canvas,
-      Offset(size.width * 0.14, plateRect.center.dy),
+      Offset(size.width * 0.13, plateRect.center.dy),
       Offset(bodyRect.left - 8, plateRect.center.dy),
     );
   }
 
   void _drawCarRear(Canvas canvas, Size size) {
-    final cx = size.width * 0.54;
+    final cx = size.width * 0.56;
     final stroke = Paint()
       ..color = inkColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final fill = Paint()..color = inkColor;
 
-    // Rear window
-    final cabin = Path()
-      ..moveTo(cx - 54, size.height * 0.45)
-      ..lineTo(cx - 40, size.height * 0.27)
-      ..lineTo(cx + 40, size.height * 0.27)
-      ..lineTo(cx + 54, size.height * 0.45)
+    // 1. Rear glass with subtle defroster lines (no protruding side mirrors)
+    final rearGlass = Path()
+      ..moveTo(cx - 50, size.height * 0.44)
+      ..lineTo(cx - 38, size.height * 0.27)
+      ..lineTo(cx + 38, size.height * 0.27)
+      ..lineTo(cx + 50, size.height * 0.44)
       ..close();
-    canvas.drawPath(cabin, Paint()..color = mutedFill);
-    canvas.drawPath(cabin, stroke);
+    canvas.drawPath(rearGlass, fill);
+    for (final dy in [0.32, 0.36, 0.40]) {
+      canvas.drawLine(
+        Offset(cx - 30, size.height * dy),
+        Offset(cx + 30, size.height * dy),
+        Paint()
+          ..color = surfaceColor.withValues(alpha: 0.32)
+          ..strokeWidth = 1.4
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
-    // Trunk & rear bumper
+    // 2. Trunk / boot body & rear bumper
     final bodyRect = Rect.fromCenter(
-      center: Offset(cx, size.height * 0.59),
-      width: 136,
-      height: 56,
+      center: Offset(cx, size.height * 0.60),
+      width: 138,
+      height: 58,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(bodyRect, const Radius.circular(14)),
-      fill,
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(12)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bodyRect, const Radius.circular(12)),
+      stroke,
     );
 
-    // Tail lamps (wider rectangular rear lights)
+    // 3. Wide wrap-around horizontal rear tail lamps + sleek connecting bar
+    canvas.drawLine(
+      Offset(bodyRect.left + 8, bodyRect.top + 14),
+      Offset(bodyRect.right - 8, bodyRect.top + 14),
+      Paint()
+        ..color = inkColor
+        ..strokeWidth = 3.5,
+    );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.left + 8, bodyRect.top + 8, 30, 12),
-        const Radius.circular(3),
+        Rect.fromLTWH(bodyRect.left + 6, bodyRect.top + 8, 36, 13),
+        const Radius.circular(4),
+      ),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.right - 42, bodyRect.top + 8, 36, 13),
+        const Radius.circular(4),
+      ),
+      fill,
+    );
+    // Bright horizontal tail-lamp light strips
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(bodyRect.left + 10, bodyRect.top + 12, 28, 5),
+        const Radius.circular(2),
       ),
       Paint()..color = surfaceColor,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.right - 38, bodyRect.top + 8, 30, 12),
-        const Radius.circular(3),
+        Rect.fromLTWH(bodyRect.right - 38, bodyRect.top + 12, 28, 5),
+        const Radius.circular(2),
       ),
       Paint()..color = surfaceColor,
     );
 
-    // Tires
+    // 4. Trunk / boot panel seam & lower rear bumper line
+    final trunkSeam = Path()
+      ..moveTo(cx - 46, bodyRect.top + 22)
+      ..lineTo(cx - 40, bodyRect.bottom - 14)
+      ..lineTo(cx + 40, bodyRect.bottom - 14)
+      ..lineTo(cx + 46, bodyRect.top + 22);
+    canvas.drawPath(
+      trunkSeam,
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+    // Rear bumper lip + dual exhaust tips
+    canvas.drawLine(
+      Offset(bodyRect.left + 4, bodyRect.bottom - 11),
+      Offset(bodyRect.right - 4, bodyRect.bottom - 11),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.55)
+        ..strokeWidth = 2.0,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(bodyRect.left + 42, bodyRect.bottom - 4), width: 12, height: 6),
+      fill,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(bodyRect.right - 42, bodyRect.bottom - 4), width: 12, height: 6),
+      fill,
+    );
+
+    // 5. Tires
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 4, 24, 22),
-        const Radius.circular(5),
+        Rect.fromLTWH(bodyRect.left + 8, bodyRect.bottom - 3, 24, 21),
+        const Radius.circular(6),
       ),
       fill,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 4, 24, 22),
-        const Radius.circular(5),
+        Rect.fromLTWH(bodyRect.right - 32, bodyRect.bottom - 3, 24, 21),
+        const Radius.circular(6),
       ),
       fill,
     );
 
-    // Highlighted Rear License Plate
+    // 6. Highlighted Rear License Plate centered in trunk recess + arrow
     final plateRect = Rect.fromCenter(
-      center: Offset(cx, bodyRect.center.dy + 6),
+      center: Offset(cx, bodyRect.center.dy + 3),
       width: 56,
       height: 20,
     );
     _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
-
     _drawAccentArrow(
       canvas,
-      Offset(size.width * 0.14, plateRect.center.dy),
+      Offset(size.width * 0.13, plateRect.center.dy),
       Offset(bodyRect.left - 8, plateRect.center.dy),
     );
   }
