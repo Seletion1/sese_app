@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/services/user_session_state_service.dart';
 import '../../auth/login_page.dart';
 import '../../driver/presentation/driver_fleet_screen.dart';
+import '../../driver/presentation/widgets/driver_documents_submission_sheet.dart';
 import '../../driver/services/driver_fleet_service.dart';
 import '../../permissions/permission_onboarding_screen.dart';
 import '../../sos/emergency_safety_contacts_screen.dart';
@@ -48,23 +50,29 @@ class SettingsScreen extends StatelessWidget {
           if (isDriver) ...[
             const _SectionHeader('Verification & Fleet'),
             Card(
-              child: SettingsTile(
-                tileKey: const Key('settings_fleet_tile'),
-                leading: Icon(Icons.directions_car_filled,
-                    color: Theme.of(context).colorScheme.primary),
-                title: 'Manage Fleet',
-                infoDescription:
-                    'View registered vehicles, track verification status, and add new vehicles to your fleet.',
-                trailing: Icon(Icons.chevron_right,
-                    color: Theme.of(context).colorScheme.primary),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => DriverFleetScreen(
-                      fleetService: DriverFleetService(),
-                      driverId: user.uid,
+              child: Column(
+                children: [
+                  _DriverProfileVerificationTile(driverId: user.uid),
+                  const Divider(height: 1),
+                  SettingsTile(
+                    tileKey: const Key('settings_fleet_tile'),
+                    leading: Icon(Icons.directions_car_filled,
+                        color: Theme.of(context).colorScheme.primary),
+                    title: 'Manage Fleet',
+                    infoDescription:
+                        'View registered vehicles, track verification status, and add new vehicles to your fleet.',
+                    trailing: Icon(Icons.chevron_right,
+                        color: Theme.of(context).colorScheme.primary),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => DriverFleetScreen(
+                          fleetService: DriverFleetService(),
+                          driverId: user.uid,
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
             const SizedBox(height: 20),
@@ -1014,6 +1022,106 @@ class _AccountPasswordSheetState extends State<_AccountPasswordSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Live status row for **Driver Profile (Identity Verification)** inside
+/// Settings → Verification & Fleet. Opens the exact same guided wizard
+/// (`DriverDocumentsSubmissionSheet`) as Home → Complete Profile.
+class _DriverProfileVerificationTile extends StatelessWidget {
+  final String driverId;
+
+  const _DriverProfileVerificationTile({required this.driverId});
+
+  ({String label, Color bg, Color fg}) _statusBadge(
+    BuildContext context,
+    Map<String, dynamic> data,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final isVerified = data['isProfileVerified'] == true;
+    final raw = (data['verificationStatus'] ?? data['profileStatus'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (isVerified || raw == 'verified' || raw == 'approved') {
+      return (
+        label: 'Verified',
+        bg: cs.primaryContainer,
+        fg: cs.onPrimaryContainer,
+      );
+    }
+    if (raw == 'rejected' || raw == 'rejected_awaiting_approval') {
+      return (
+        label: 'Action Required',
+        bg: cs.errorContainer,
+        fg: cs.onErrorContainer,
+      );
+    }
+    if (raw == 'pending_review' ||
+        raw == 'pending_human_review' ||
+        raw == 'human_review_pending' ||
+        raw == 'under_review_grace') {
+      return (
+        label: 'Under Review',
+        bg: cs.secondaryContainer,
+        fg: cs.onSecondaryContainer,
+      );
+    }
+    return (
+      label: 'Pending',
+      bg: cs.surfaceContainerHighest,
+      fg: cs.onSurfaceVariant,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('drivers')
+          .doc(driverId)
+          .snapshots(),
+      builder: (context, snap) {
+        final data = snap.data?.data() ?? const <String, dynamic>{};
+        final badge = _statusBadge(context, data);
+        return SettingsTile(
+          tileKey: const Key('settings_driver_profile_tile'),
+          leading: Icon(Icons.badge_outlined, color: cs.primary),
+          title: 'Driver Profile',
+          infoDescription:
+              'Complete personal details, live selfie, and Government ID verification.',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badge.bg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  badge.label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: badge.fg,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.chevron_right, color: cs.primary),
+            ],
+          ),
+          onTap: () => DriverDocumentsSubmissionSheet.show(
+            context,
+            driverId: driverId,
+            initialDriverData: data,
+          ),
+        );
+      },
     );
   }
 }
