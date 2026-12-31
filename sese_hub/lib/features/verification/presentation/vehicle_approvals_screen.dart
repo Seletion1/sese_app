@@ -399,6 +399,62 @@ class _VehicleApprovalsScreenState extends State<VehicleApprovalsScreen> {
                       ),
                       const SizedBox(height: 8),
                     ],
+                    if ((veh.aiEscalationReason ?? '').trim().isNotEmpty ||
+                        (veh.aiReviewSummary ?? '').trim().isNotEmpty) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.auto_awesome_outlined,
+                              size: 18,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    veh.aiConfidence != null
+                                        ? 'AI Review (${(veh.aiConfidence! * 100).round()}% confidence)'
+                                        : 'AI Review Escalation',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    (veh.aiEscalationReason ?? '').trim().isNotEmpty
+                                        ? veh.aiEscalationReason!.trim()
+                                        : veh.aiReviewSummary!.trim(),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     _buildPlateCrossCheck(veh),
                     _buildCategoryDocuments(veh),
                     // Full operational actions: anyone who can see this desk

@@ -21,6 +21,10 @@ class VehicleModel {
   final bool isActiveSelected;
   final bool isDeletionRequested;
   final String? rejectionReason;
+  final String? verificationReasonCode;
+  final String? aiEscalationReason;
+  final String? aiReviewSummary;
+  final double? aiConfidence;
   final Map<String, FieldReviewStatus> fieldReviewStatus;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -42,6 +46,10 @@ class VehicleModel {
     this.isActiveSelected = false,
     this.isDeletionRequested = false,
     this.rejectionReason,
+    this.verificationReasonCode,
+    this.aiEscalationReason,
+    this.aiReviewSummary,
+    this.aiConfidence,
     this.fieldReviewStatus = const {},
     required this.createdAt,
     required this.updatedAt,
@@ -55,6 +63,56 @@ class VehicleModel {
   /// Returns true when this vehicle has been rejected by operations/hub.
   bool get isRejected =>
       verificationStatus == VehicleVerificationStatus.rejected;
+
+  /// Localized verification feedback for `en-US`, `en-GB`, and `fr-FR`.
+  static String localizedVerificationMessage(
+    String? reasonCode, {
+    String? fallback,
+    String languageCode = 'en',
+  }) {
+    final code = (reasonCode ?? '').trim().toLowerCase();
+    final isFr = languageCode.toLowerCase().startsWith('fr');
+    switch (code) {
+      case 'plate_mismatch':
+        return isFr
+            ? 'Le numéro de plaque sur la photo ne correspond pas à la plaque saisie.'
+            : 'Plate number on photo does not match entered plate.';
+      case 'identity_mismatch':
+        return isFr
+            ? 'Le nom, la date de naissance ou le numéro de pièce ne correspond pas à votre document.'
+            : 'Name, date of birth, or ID number does not match your ID.';
+      case 'selfie_mismatch':
+        return isFr
+            ? 'Le selfie ne correspond pas à la photo de votre pièce d’identité.'
+            : 'Selfie does not match ID photo.';
+      case 'unreadable_image':
+        return isFr
+            ? 'La photo est floue, coupée ou illisible — veuillez la reprendre dans un endroit bien éclairé.'
+            : 'Photo is blurry, cropped, or unreadable — please retake in good light.';
+      case 'duplicate_identifier':
+        return isFr
+            ? 'Cette pièce d’identité, ce numéro de téléphone ou cette plaque est déjà enregistré.'
+            : 'This ID, phone number, or plate number is already registered.';
+      case 'vehicle_category_mismatch':
+        return isFr
+            ? 'La photo du véhicule ne correspond pas à la catégorie sélectionnée.'
+            : 'Uploaded vehicle photo does not match the selected vehicle category.';
+      case 'manual_review':
+        return isFr
+            ? 'En cours de vérification manuelle par l’équipe SeSe Hub.'
+            : 'Under manual review by SeSe Hub verification team.';
+      case 'approved':
+        return isFr
+            ? 'Vérifié automatiquement.'
+            : 'Verified automatically.';
+      default:
+        final clean = (fallback ?? '').trim();
+        if (clean.isNotEmpty) return clean;
+        return isFr
+            ? 'Vérification en attente.'
+            : 'Pending verification.';
+    }
+  }
 
   /// User friendly vehicle summary, e.g. "2018 Toyota Corolla (ABC-123-XY)"
   String get displayTitle =>
@@ -80,6 +138,10 @@ class VehicleModel {
       'isActiveSelected': isActiveSelected,
       'is_deletion_requested': isDeletionRequested,
       if (rejectionReason != null) 'rejectionReason': rejectionReason,
+      if (verificationReasonCode != null)
+        'verificationReasonCode': verificationReasonCode,
+      if (aiEscalationReason != null) 'aiEscalationReason': aiEscalationReason,
+      if (aiReviewSummary != null) 'aiReviewSummary': aiReviewSummary,
       if (fieldReviewStatus.isNotEmpty)
         'fieldReviewStatus':
             fieldReviewStatus.map((k, v) => MapEntry(k, v.toMap())),
@@ -138,6 +200,13 @@ class VehicleModel {
       isActiveSelected: map['isActiveSelected'] == true,
       isDeletionRequested: map['is_deletion_requested'] == true,
       rejectionReason: map['rejectionReason']?.toString(),
+      verificationReasonCode: map['verificationReasonCode']?.toString(),
+      aiEscalationReason: map['aiEscalationReason']?.toString(),
+      aiReviewSummary: map['aiReviewSummary']?.toString(),
+      aiConfidence: map['aiReviewReport'] is Map
+          ? safeNum((map['aiReviewReport'] as Map)['overallConfidence'])
+              ?.toDouble()
+          : null,
       fieldReviewStatus: () {
         final raw = map['fieldReviewStatus'];
         if (raw is Map) {
@@ -191,6 +260,10 @@ class VehicleModel {
     bool? isActiveSelected,
     bool? isDeletionRequested,
     String? rejectionReason,
+    String? verificationReasonCode,
+    String? aiEscalationReason,
+    String? aiReviewSummary,
+    double? aiConfidence,
     Map<String, FieldReviewStatus>? fieldReviewStatus,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -212,6 +285,11 @@ class VehicleModel {
       isActiveSelected: isActiveSelected ?? this.isActiveSelected,
       isDeletionRequested: isDeletionRequested ?? this.isDeletionRequested,
       rejectionReason: rejectionReason ?? this.rejectionReason,
+      verificationReasonCode:
+          verificationReasonCode ?? this.verificationReasonCode,
+      aiEscalationReason: aiEscalationReason ?? this.aiEscalationReason,
+      aiReviewSummary: aiReviewSummary ?? this.aiReviewSummary,
+      aiConfidence: aiConfidence ?? this.aiConfidence,
       fieldReviewStatus: fieldReviewStatus ?? this.fieldReviewStatus,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,

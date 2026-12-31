@@ -311,8 +311,8 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
     );
   });
 
-  it("auto-approves Motorcycle with Back Photo only and Car with Front+Back Photos only when Hub switches are OFF", () => {
-    // Motorcycle: 1 back photo is sufficient when requireFullInspectionPhotos is false
+  it("auto-approves Motorcycle with Side+Rear Photos, Bicycle with 1 Side Profile (no plate OCR), and respects Hub switches", () => {
+    // Motorcycle: Side View + Rear Plate (2 photos) when requireFullInspectionPhotos is false
     const motoSub = detectPendingVehicleSubmission(
       "drv_1",
       "veh_moto",
@@ -322,9 +322,12 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
         model: "Boxer",
         year: 2024,
         color: "Black",
-        licensePlate: "LSD456XY",
+        licensePlate: "LSD-456 XY",
         verificationStatus: "PENDING",
-        documents: { "Back Photo (Plate Visible)": "https://example.com/moto_back.jpg" },
+        documents: {
+          inspection_side_view: "https://example.com/moto_side.jpg",
+          inspection_rear_plate: "https://example.com/moto_back.jpg",
+        },
       },
       undefined,
       DEFAULT_DRIVER_ONBOARDING_CONFIG
@@ -335,7 +338,15 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
       false
     );
 
-    const plateOnlyModel = makePassingModelOutput();
+    // Normalized plate comparison ("LSD-456 XY" vs OCR "lsd456xy") passes
+    const plateOnlyModel = makePassingModelOutput({
+      mismatchSeverity: "none",
+      extractedFields: {
+        plateNumber: "lsd456xy",
+        detectedVehicleCategory: "motorcycle",
+        imageQuality: "clear",
+      },
+    });
     plateOnlyModel.checks!.notExpired = { passed: false, note: "No expiry printed on plate" };
     const motoReport = enforceAiVerificationGuardrails({
       config: DEFAULT_AI_VERIFICATION_CONFIG,
@@ -343,6 +354,8 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
       isDriver: true,
       hasVehicleEvidence: true,
       skipExpiryWhenNoneSubmitted: true,
+      submittedFields: motoSub!.fields,
+      vehicleCategory: "motorcycle",
       modelOutput: plateOnlyModel,
       missingOrUnreadableImages: [],
       submittedExpiryDates: [],
@@ -350,6 +363,50 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
       submissionHash: motoSub!.submissionHash,
     });
     assert.equal(motoReport.decision, "AUTO_APPROVE");
+    assert.equal(motoReport.reasonCode, "approved");
+
+    // Bicycle: 1 Side Profile photo only, skips plate OCR
+    const bikeSub = detectPendingVehicleSubmission(
+      "drv_1",
+      "veh_bike",
+      {
+        category: "bicycle",
+        make: "Giant",
+        model: "Escape",
+        year: 2024,
+        color: "Blue",
+        licensePlate: "",
+        verificationStatus: "PENDING",
+        documents: {
+          inspection_side_profile: "https://example.com/bike_side.jpg",
+        },
+      },
+      undefined,
+      DEFAULT_DRIVER_ONBOARDING_CONFIG
+    );
+    assert.ok(bikeSub);
+    assert.equal(
+      bikeSub!.imageEntries.some((i) => i.required && !i.url),
+      false
+    );
+    const bikeReport = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "vehicle_registration",
+      isDriver: true,
+      hasVehicleEvidence: true,
+      skipExpiryWhenNoneSubmitted: true,
+      submittedFields: bikeSub!.fields,
+      vehicleCategory: "bicycle",
+      modelOutput: makePassingModelOutput({
+        mismatchSeverity: "none",
+        extractedFields: { detectedVehicleCategory: "bicycle", imageQuality: "clear" },
+      }),
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: bikeSub!.submissionHash,
+    });
+    assert.equal(bikeReport.decision, "AUTO_APPROVE");
 
     // Turning requireVehicleLicense ON flags missing Vehicle License
     const motoWithLicenseSwitch = detectPendingVehicleSubmission(
@@ -359,7 +416,10 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
         category: "motorcycle",
         licensePlate: "LSD456XY",
         verificationStatus: "PENDING",
-        documents: { "Back Photo (Plate Visible)": "https://example.com/moto_back.jpg" },
+        documents: {
+          inspection_side_view: "https://example.com/moto_side.jpg",
+          inspection_rear_plate: "https://example.com/moto_back.jpg",
+        },
       },
       undefined,
       { ...DEFAULT_DRIVER_ONBOARDING_CONFIG, requireVehicleLicense: true }
@@ -369,5 +429,84 @@ describe("AI First-Pass KYC Verification Pipeline (Approve-or-Escalate, Never Au
         (i) => i.label === "Vehicle License" && i.required && !i.url
       )
     );
+  });
+
+  it("rejects unambiguous plate mismatch, selfie mismatch, unreadable photo, and duplicate identifier with clear reason codes", () => {
+    // 1. Plate mismatch
+    const plateMismatch = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "vehicle_registration",
+      isDriver: true,
+      hasVehicleEvidence: true,
+      skipExpiryWhenNoneSubmitted: true,
+      submittedFields: { licensePlate: "LAG-123-AB" },
+      vehicleCategory: "car",
+      modelOutput: makePassingModelOutput({
+        mismatchSeverity: "clear_mismatch",
+        extractedFields: { plateNumber: "KJA999XX", imageQuality: "clear" },
+      }),
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: "hash_plate_mm",
+    });
+    assert.equal(plateMismatch.decision, "REJECTED");
+    assert.equal(plateMismatch.reasonCode, "plate_mismatch");
+    assert.ok(plateMismatch.rejectionReason?.includes("Plate number"));
+
+    // 2. Selfie mismatch
+    const selfieFailModel = makePassingModelOutput({ mismatchSeverity: "clear_mismatch" });
+    selfieFailModel.checks!.faceMatch = {
+      passed: false,
+      confidence: 0.96,
+      note: "Different person in selfie vs ID",
+    };
+    const selfieReject = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "initial_kyc",
+      isDriver: true,
+      hasVehicleEvidence: false,
+      hasSelfieImage: true,
+      modelOutput: selfieFailModel,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: "hash_selfie_mm",
+    });
+    assert.equal(selfieReject.decision, "REJECTED");
+    assert.equal(selfieReject.reasonCode, "selfie_mismatch");
+
+    // 3. Blurry / unreadable image
+    const blurryReject = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "initial_kyc",
+      isDriver: true,
+      hasVehicleEvidence: false,
+      modelOutput: makePassingModelOutput({
+        extractedFields: { imageQuality: "blurry" },
+      }),
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: "hash_blurry",
+    });
+    assert.equal(blurryReject.decision, "REJECTED");
+    assert.equal(blurryReject.reasonCode, "unreadable_image");
+
+    // 4. Duplicate identifier
+    const dupReject = enforceAiVerificationGuardrails({
+      config: DEFAULT_AI_VERIFICATION_CONFIG,
+      submissionKind: "vehicle_registration",
+      isDriver: true,
+      duplicateIdentifierMessage:
+        "This plate number is already registered to another driver account.",
+      modelOutput: null,
+      missingOrUnreadableImages: [],
+      submittedExpiryDates: [],
+      todayIso: "2026-12-31",
+      submissionHash: "hash_dup",
+    });
+    assert.equal(dupReject.decision, "REJECTED");
+    assert.equal(dupReject.reasonCode, "duplicate_identifier");
   });
 });

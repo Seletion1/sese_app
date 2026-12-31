@@ -1007,6 +1007,32 @@ export const submitDriverVerificationDocuments =
       const identifiers: IdentifierEntry[] = [idEntry];
       const oldIdentifiers: IdentifierEntry[] = oldIdEntry ? [oldIdEntry] : [];
 
+      const rawPhone = String(data.phoneNumber ?? "").trim();
+      const oldRawPhone = String(existing.phoneNumber ?? "").trim();
+      const normPhone = rawPhone ? normalizeIdentifier("phone", rawPhone) : "";
+      const oldNormPhone = oldRawPhone
+        ? normalizeIdentifier("phone", oldRawPhone)
+        : "";
+      if (normPhone) {
+        identifiers.push({ type: "phone", value: normPhone });
+        if (oldNormPhone && oldNormPhone !== normPhone) {
+          oldIdentifiers.push({ type: "phone", value: oldNormPhone });
+        }
+      }
+
+      const rawEmail = String(data.email ?? "").trim();
+      const oldRawEmail = String(existing.email ?? "").trim();
+      const normEmail = rawEmail ? normalizeIdentifier("email", rawEmail) : "";
+      const oldNormEmail = oldRawEmail
+        ? normalizeIdentifier("email", oldRawEmail)
+        : "";
+      if (normEmail) {
+        identifiers.push({ type: "email", value: normEmail });
+        if (oldNormEmail && oldNormEmail !== normEmail) {
+          oldIdentifiers.push({ type: "email", value: oldNormEmail });
+        }
+      }
+
       await assertAndReserveIdentifiersTx({
         tx,
         ownerUid: driverId,
@@ -1214,6 +1240,13 @@ export const submitDriverVerificationDocuments =
       success: true,
       decision: outcome?.decision ?? "ESCALATE_TO_HUMAN",
       verificationStatus: String(postData.verificationStatus ?? "human_review_pending"),
+      verificationReasonCode: String(
+        outcome?.reasonCode ?? postData.verificationReasonCode ?? ""
+      ),
+      rejectionReason: String(
+        outcome?.rejectionReason ?? postData.rejectionReason ?? ""
+      ),
+      aiEscalationReason: String(postData.aiEscalationReason ?? ""),
       reviewGraceGranted: postData.reviewGraceGranted === true,
       reviewGraceExpiresAt:
         parseServerTimestampMs(postData.reviewGraceExpiresAt),

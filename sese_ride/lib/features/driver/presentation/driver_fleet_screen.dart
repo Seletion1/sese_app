@@ -476,27 +476,76 @@ class _DriverFleetScreenState extends State<DriverFleetScreen> {
                 ),
               ],
             ),
-            if (isRejected && (vehicle.rejectionReason?.isNotEmpty == true)) ...[
+            if (isRejected &&
+                ((vehicle.rejectionReason?.isNotEmpty == true) ||
+                    (vehicle.verificationReasonCode?.isNotEmpty == true))) ...[
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.red.shade200),
+                  color: Theme.of(context).colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.error_outline,
-                        size: 16, color: Colors.red.shade700),
-                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.error_outline,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Rejection reason: ${vehicle.rejectionReason}',
+                        VehicleModel.localizedVerificationMessage(
+                          vehicle.verificationReasonCode,
+                          fallback: vehicle.rejectionReason,
+                          languageCode:
+                              Localizations.localeOf(context).languageCode,
+                        ),
                         style: TextStyle(
-                            fontSize: 12, color: Colors.red.shade900),
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (!isApproved &&
+                !isRejected &&
+                (vehicle.verificationReasonCode == 'manual_review' ||
+                    (vehicle.aiEscalationReason?.isNotEmpty == true))) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.hourglass_top_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        VehicleModel.localizedVerificationMessage(
+                          'manual_review',
+                          fallback: vehicle.aiEscalationReason,
+                          languageCode:
+                              Localizations.localeOf(context).languageCode,
+                        ),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],

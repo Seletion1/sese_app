@@ -14,6 +14,7 @@ import {
   getDriverOnboardingConfig,
   isDriversLicenseIdType,
 } from "./driverOnboardingConfig";
+import { hashIdentifier, normalizeIdentifier } from "./uniqueIdentifiers";
 
 const db = () => admin.firestore();
 
@@ -21,7 +22,19 @@ const db = () => admin.firestore();
 // TYPES & DEFAULTS
 // =============================================================================
 
-export type AiVerificationDecision = "AUTO_APPROVE" | "ESCALATE_TO_HUMAN";
+export type AiVerificationDecision =
+  | "AUTO_APPROVE"
+  | "ESCALATE_TO_HUMAN"
+  | "REJECTED";
+export type AiVerificationReasonCode =
+  | "approved"
+  | "manual_review"
+  | "plate_mismatch"
+  | "identity_mismatch"
+  | "selfie_mismatch"
+  | "unreadable_image"
+  | "duplicate_identifier"
+  | "vehicle_category_mismatch";
 export type SubmissionKind =
   | "initial_kyc"
   | "profile_update"
@@ -110,16 +123,31 @@ export interface AiVerificationChecks {
   notExpired: AiExpiryCheckItem;
 }
 
+export interface AiExtractedFields {
+  firstName?: string;
+  lastName?: string;
+  dateOfBirth?: string;
+  idNumber?: string;
+  plateNumber?: string;
+  detectedVehicleCategory?: string;
+  imageQuality?: "clear" | "blurry" | "glare" | "cropped" | "unreadable";
+}
+
 export interface AiModelRawOutput {
   decision?: string;
   overallConfidence?: number;
+  mismatchSeverity?: "none" | "borderline" | "clear_mismatch";
+  extractedFields?: AiExtractedFields;
   checks?: Partial<AiVerificationChecks>;
   humanReviewReasons?: unknown;
 }
 
 export interface AiReviewReport {
-  status: "auto_approved" | "needs_human_review";
+  status: "auto_approved" | "needs_human_review" | "rejected";
   decision: AiVerificationDecision;
+  reasonCode?: AiVerificationReasonCode;
+  rejectionReason?: string;
+  extractedFields?: AiExtractedFields;
   submissionKind: SubmissionKind;
   overallConfidence: number;
   checks: AiVerificationChecks;
@@ -147,9 +175,28 @@ export interface DetectedSubmission {
 const VEHICLE_SLOT_LABELS: Record<string, string> = {
   vehicle_license: "Vehicle License",
   insurance: "Insurance",
+  insurance_certificate: "Insurance Certificate",
   roadworthiness: "Roadworthiness",
   hackney_permit: "Hackney Permit",
+  purchase_receipt: "Purchase Receipt",
+  government_id: "Government ID",
+  inspection_side_view: "Side View Photo",
+  inspection_rear_plate: "Rear Plate Photo",
+  inspection_front_plate: "Front Plate Photo",
+  inspection_front: "Front Plate Photo",
+  inspection_rear: "Rear Plate Photo",
+  inspection_side_profile: "Side Profile Photo",
+  inspection_driver_side: "Driver Side Photo",
+  inspection_passenger_side: "Passenger Side Photo",
+  inspection_interior: "Interior Photo",
 };
+
+export function normalizeAlnumUpper(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
 
 // =============================================================================
 // PURE HELPERS & HARD SAFETY GUARDRAILS (UNIT-TESTABLE)
@@ -534,6 +581,9 @@ export function enforceAiVerificationGuardrails(params: {
   hasVehicleEvidence?: boolean;
   hasSelfieImage?: boolean;
   skipExpiryWhenNoneSubmitted?: boolean;
+  submittedFields?: Record<string, string>;
+  vehicleCategory?: string;
+  duplicateIdentifierMessage?: string;
   modelOutput: AiModelRawOutput | null;
   missingOrUnreadableImages: string[];
   submittedExpiryDates: Array<{ label: string; isoDate: string }>;
@@ -548,6 +598,9 @@ export function enforceAiVerificationGuardrails(params: {
     hasVehicleEvidence = true,
     hasSelfieImage = true,
     skipExpiryWhenNoneSubmitted = false,
+    submittedFields = {},
+    vehicleCategory = "",
+    duplicateIdentifierMessage,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates,
@@ -556,7 +609,35 @@ export function enforceAiVerificationGuardrails(params: {
     modelError,
   } = params;
 
+  const isBicycle = vehicleCategory.trim().toLowerCase() === "bicycle";
   const reasons: string[] = [];
+
+  if (duplicateIdentifierMessage && duplicateIdentifierMessage.trim()) {
+    const msg = duplicateIdentifierMessage.trim();
+    const emptyChecks: AiVerificationChecks = {
+      faceMatch: normalizeCheckItem(modelOutput?.checks?.faceMatch),
+      nameMatch: normalizeCheckItem(modelOutput?.checks?.nameMatch),
+      dobAndNinMatch: normalizeCheckItem(modelOutput?.checks?.dobAndNinMatch),
+      vehicleAndPlateMatch: normalizeCheckItem(modelOutput?.checks?.vehicleAndPlateMatch),
+      documentLegibilityAndAuthenticity: normalizeCheckItem(
+        modelOutput?.checks?.documentLegibilityAndAuthenticity
+      ),
+      notExpired: normalizeExpiryCheckItem(modelOutput?.checks?.notExpired),
+    };
+    return {
+      status: "rejected",
+      decision: "REJECTED",
+      reasonCode: "duplicate_identifier",
+      rejectionReason: msg,
+      submissionKind,
+      overallConfidence: 0,
+      checks: emptyChecks,
+      humanReviewReasons: [msg],
+      aiReviewSummary: `Rejected: ${msg}`,
+      model: config.model,
+      submissionHash,
+    };
+  }
 
   if (!config.autoApproveEnabled) {
     reasons.push("AI Auto-Approval is currently disabled in SeSe Hub settings.");
@@ -673,19 +754,134 @@ export function enforceAiVerificationGuardrails(params: {
     }
   }
 
+  // Deterministic server-side normalized comparisons on extracted OCR fields
+  const extracted = modelOutput?.extractedFields;
+  const mismatchSeverity = String(modelOutput?.mismatchSeverity ?? "none")
+    .trim()
+    .toLowerCase();
+  const imageQuality = String(extracted?.imageQuality ?? "clear")
+    .trim()
+    .toLowerCase();
+  let deterministicRejectCode: AiVerificationReasonCode | null = null;
+  let deterministicRejectMsg = "";
+
+  if (
+    imageQuality === "blurry" ||
+    imageQuality === "glare" ||
+    imageQuality === "cropped" ||
+    imageQuality === "unreadable"
+  ) {
+    const msg =
+      "Photo is blurry, cropped, or unreadable — please retake in good light.";
+    reasons.push(msg);
+    deterministicRejectCode = "unreadable_image";
+    deterministicRejectMsg = msg;
+  }
+
+  if (submissionKind === "vehicle_registration" && !isBicycle) {
+    const typedPlate = normalizeAlnumUpper(submittedFields.licensePlate);
+    const ocrPlate = normalizeAlnumUpper(extracted?.plateNumber);
+    if (typedPlate && ocrPlate && typedPlate !== ocrPlate) {
+      const msg = "Plate number on photo does not match entered plate.";
+      reasons.push(msg);
+      deterministicRejectCode = "plate_mismatch";
+      deterministicRejectMsg = msg;
+    }
+  }
+
+  if (submissionKind === "initial_kyc") {
+    const typedId = normalizeAlnumUpper(
+      submittedFields.nationalIdentificationNumber || submittedFields.idNumber
+    );
+    const ocrId = normalizeAlnumUpper(extracted?.idNumber);
+    if (typedId && ocrId && typedId !== ocrId) {
+      const msg = "Name, date of birth, or ID number does not match your ID.";
+      reasons.push(msg);
+      if (mismatchSeverity === "clear_mismatch" || !checks.dobAndNinMatch.passed) {
+        deterministicRejectCode = "identity_mismatch";
+        deterministicRejectMsg = msg;
+      }
+    }
+    const typedDob = normalizeIsoDate(submittedFields.dateOfBirth);
+    const ocrDob = normalizeIsoDate(extracted?.dateOfBirth);
+    if (typedDob && ocrDob && typedDob !== ocrDob) {
+      const msg = "Name, date of birth, or ID number does not match your ID.";
+      reasons.push(msg);
+      if (mismatchSeverity === "clear_mismatch" || !checks.dobAndNinMatch.passed) {
+        deterministicRejectCode = "identity_mismatch";
+        deterministicRejectMsg = msg;
+      }
+    }
+  }
+
+  // Classify unambiguous clear mismatches (only when explicitly flagged as
+  // clear_mismatch by the model with a failed check, or deterministic proof above).
+  if (!deterministicRejectCode && mismatchSeverity === "clear_mismatch" && config.autoApproveEnabled) {
+    if (submissionKind === "vehicle_registration") {
+      if (!checks.documentLegibilityAndAuthenticity.passed) {
+        deterministicRejectCode = "unreadable_image";
+        deterministicRejectMsg =
+          "Photo is blurry, cropped, or unreadable — please retake in good light.";
+      } else if (!checks.vehicleAndPlateMatch.passed) {
+        deterministicRejectCode = isBicycle
+          ? "vehicle_category_mismatch"
+          : "plate_mismatch";
+        deterministicRejectMsg = isBicycle
+          ? "Uploaded vehicle photo does not match the selected vehicle category."
+          : "Plate number on photo does not match entered plate.";
+      }
+    } else if (submissionKind === "initial_kyc") {
+      if (!checks.documentLegibilityAndAuthenticity.passed) {
+        deterministicRejectCode = "unreadable_image";
+        deterministicRejectMsg =
+          "Photo is blurry, cropped, or unreadable — please retake in good light.";
+      } else if (hasSelfieImage && !checks.faceMatch.passed) {
+        deterministicRejectCode = "selfie_mismatch";
+        deterministicRejectMsg = "Selfie does not match ID photo.";
+      } else if (!checks.nameMatch.passed || !checks.dobAndNinMatch.passed) {
+        deterministicRejectCode = "identity_mismatch";
+        deterministicRejectMsg =
+          "Name, date of birth, or ID number does not match your ID.";
+      }
+    }
+  }
+
   const dedupedReasons = Array.from(new Set(reasons.filter(Boolean)));
   const canAutoApprove = dedupedReasons.length === 0;
+  const shouldReject =
+    !canAutoApprove &&
+    config.autoApproveEnabled &&
+    !modelError &&
+    deterministicRejectCode !== null;
+
   const decision: AiVerificationDecision = canAutoApprove
     ? "AUTO_APPROVE"
-    : "ESCALATE_TO_HUMAN";
+    : shouldReject
+      ? "REJECTED"
+      : "ESCALATE_TO_HUMAN";
+  const reasonCode: AiVerificationReasonCode = canAutoApprove
+    ? "approved"
+    : shouldReject
+      ? deterministicRejectCode!
+      : "manual_review";
+  const rejectionReason = shouldReject ? deterministicRejectMsg : undefined;
 
   const aiReviewSummary = canAutoApprove
     ? `AI Auto-Approved (${Math.round(overallConfidence * 100)}% confidence): All identity and document checks passed.`
-    : `Flagged for Human Review: ${dedupedReasons.join(" | ")}`;
+    : shouldReject
+      ? `Rejected (${reasonCode}): ${deterministicRejectMsg}`
+      : `Flagged for Human Review: ${dedupedReasons.join(" | ")}`;
 
   return {
-    status: canAutoApprove ? "auto_approved" : "needs_human_review",
+    status: canAutoApprove
+      ? "auto_approved"
+      : shouldReject
+        ? "rejected"
+        : "needs_human_review",
     decision,
+    reasonCode,
+    ...(rejectionReason ? { rejectionReason } : {}),
+    ...(extracted ? { extractedFields: extracted } : {}),
     submissionKind,
     overallConfidence,
     checks,
@@ -1392,15 +1588,35 @@ async function callGeminiMultimodal(params: {
 }): Promise<AiModelRawOutput> {
   const { config, kycSystemPrompt, submission, images, todayIso } = params;
 
+  const vehicleCat = String(submission.fields.vehicleCategory ?? "").toLowerCase();
+  const vehicleRule =
+    vehicleCat === "bicycle"
+      ? "For vehicle_registration (bicycle): SKIP license plate OCR completely (bicycles have no plate). Inspect the Side Profile photo only to confirm it is a clear, real bicycle. Set vehicleAndPlateMatch.passed = true if it is clearly a bicycle, and leave extractedFields.plateNumber empty."
+      : vehicleCat === "motorcycle"
+        ? "For vehicle_registration (motorcycle): inspect the Side View Photo to confirm it is a motorcycle AND read the license plate number from the Rear Plate Photo. Compare the normalized plate (ignore spaces/hyphens/case) against submittedFields.licensePlate and populate extractedFields.plateNumber."
+        : "For vehicle_registration (tricycle/car/van/truck): inspect both Front Plate Photo and Rear Plate Photo to confirm the vehicle matches submittedFields.vehicleCategory AND extract the visible license plate number(s). Compare normalized plate (ignore spaces/hyphens/case) against submittedFields.licensePlate and populate extractedFields.plateNumber.";
+
   const schemaContract = [
     `Today's UTC date is ${todayIso}.`,
-    "For driver profile verification (initial_kyc / profile_update): verify the uploaded Government ID front photo against submittedFields.firstName, submittedFields.lastName, and submittedFields.dateOfBirth. If no selfie is attached, set faceMatch.passed = true with confidence 1.0 and note 'Selfie not required'.",
-    "For vehicle_registration: read the vehicle license plate number from the uploaded vehicle photo(s) (Front/Back for cars, Back for motorcycles) and verify it matches submittedFields.licensePlate. If no expiring documents (Vehicle License / Insurance / Roadworthiness) are attached, set notExpired.passed = true with note 'No expiring documents required'.",
-    "When Driver's License Front/Back photos or driversLicenseNumber are provided: verify image clarity and readability of BOTH sides, and verify that the license number, driver's full name, and date of birth match submittedFields. If either side is blurry, unreadable, missing when a license number was entered, or mismatched, NEVER reject or block — set decision to \"ESCALATE_TO_HUMAN\" and list the exact issue in humanReviewReasons.",
+    "For driver profile verification (initial_kyc / profile_update): extract details from the uploaded Government ID (NIN, Driver's License, Voter's Card, or International Passport) and verify normalized match against submittedFields.firstName, submittedFields.lastName, submittedFields.dateOfBirth, and submittedFields.nationalIdentificationNumber. When a Live Selfie is attached, compare the Live Selfie against the portrait photo on the Government ID to confirm it is the same person. Populate extractedFields with the values read from the ID.",
+    "Check image quality: set extractedFields.imageQuality to 'clear', 'blurry', 'glare', 'cropped', or 'unreadable'.",
+    vehicleRule,
+    "Set mismatchSeverity to 'none' when everything matches, 'borderline' for slight name-order/spelling differences or medium OCR/face confidence (route to human review), or 'clear_mismatch' ONLY for an unambiguous mismatch (clearly different plate number, clearly different person/face, clearly different name/DOB/ID number, wrong vehicle category, or completely unreadable/blurry image).",
+    "If no expiring documents (Vehicle License / Insurance / Roadworthiness) are attached for vehicle_registration, set notExpired.passed = true with note 'No expiring documents required'.",
     "Return ONLY valid JSON matching this exact schema (no markdown fences):",
     JSON.stringify({
       decision: "AUTO_APPROVE | ESCALATE_TO_HUMAN",
       overallConfidence: 0.95,
+      mismatchSeverity: "none | borderline | clear_mismatch",
+      extractedFields: {
+        firstName: "",
+        lastName: "",
+        dateOfBirth: "YYYY-MM-DD",
+        idNumber: "",
+        plateNumber: "",
+        detectedVehicleCategory: "",
+        imageQuality: "clear",
+      },
       checks: {
         faceMatch: { passed: true, confidence: 0.95, note: "" },
         nameMatch: { passed: true, confidence: 0.95, note: "" },
@@ -1889,6 +2105,7 @@ export async function applyHumanEscalation(params: {
           aiDetectedIssues: flaggedIssues,
           aiAttemptCount: prevAttempts + 1,
           aiEscalationReason: escalationReason,
+          verificationReasonCode: report.reasonCode ?? "manual_review",
           aiReviewReport: storedReport,
           aiReviewSummary: report.aiReviewSummary,
           aiCheckSubmissionHash: submissionHash,
@@ -1931,6 +2148,69 @@ export async function applyHumanEscalation(params: {
     targetDocId: uid,
     reason: escalationReason.slice(0, 300),
   });
+}
+
+export async function applyDriverRejection(params: {
+  submission: DetectedSubmission;
+  report: AiReviewReport;
+}): Promise<void> {
+  const { submission, report } = params;
+  const { collection, uid, submissionHash } = submission;
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+  const reason =
+    report.rejectionReason ||
+    report.humanReviewReasons[0] ||
+    "Submitted documents did not match your profile details. Please retake and resubmit.";
+  const reasonCode = report.reasonCode ?? "identity_mismatch";
+
+  await db()
+    .collection(collection)
+    .doc(uid)
+    .set(
+      {
+        verificationStatus:
+          collection === "drivers" ? "rejected_awaiting_approval" : "rejected",
+        profileStatus: "rejected",
+        isProfileVerified: false,
+        isPendingReview: false,
+        rejectionReason: reason,
+        verificationReasonCode: reasonCode,
+        aiEscalationReason: reason,
+        aiVerificationFlags: report.humanReviewReasons,
+        aiDetectedIssues: report.humanReviewReasons,
+        aiReviewReport: storedReport,
+        aiReviewSummary: report.aiReviewSummary,
+        aiCheckSubmissionHash: submissionHash,
+        aiCheckedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+  await writeOperationalAuditLog({
+    actorUid: "ai_gemini_3_5_flash_lite",
+    actorEmail: "ai_auto_verifier@sesetech.com",
+    action: "ai_rejected_clear_mismatch",
+    targetCollection: collection,
+    targetDocId: uid,
+    reason: `${reasonCode}: ${reason}`.slice(0, 300),
+  });
+
+  try {
+    await db().collection("notifications").add({
+      userId: uid,
+      recipientUid: uid,
+      title: "Verification Update Required",
+      body: reason,
+      type: "verification_rejected",
+      reasonCode,
+      read: false,
+      createdAt: now,
+    });
+  } catch (err) {
+    console.warn(`AI rejection notification write failed (${uid}):`, err);
+  }
 }
 
 // =============================================================================
@@ -2023,19 +2303,11 @@ export function detectPendingVehicleSubmission(
     imageEntries.push({ label: "Vehicle Back Photo", url: backPhoto, required: false });
   }
 
-  // Dynamic photo/doc minimums driven by Hub compliance switches:
-  // - When requireFullInspectionPhotos is OFF:
-  //   - Motorcycle / Tricycle: Back Photo only (>= 1 photo)
-  //   - Car / Van / Truck: Front + Back Photos (>= 2 photos)
-  //   - Bicycle: 1 photo
-  // - When compliance doc switches are ON, require those documents too.
-  const isTwoOrThreeWheeler = category === "motorcycle" || category === "tricycle";
-  const minRequiredPhotos =
-    category === "bicycle"
-      ? 1
-      : isTwoOrThreeWheeler && !onboardingConfig.requireFullInspectionPhotos
-        ? 1
-        : 2;
+  // Dynamic photo/doc minimums:
+  // - Bicycle: 1 photo (Side Profile; no license plate)
+  // - Motorcycle: 2 photos (Side View + Rear Plate)
+  // - Tricycle / Car / Van / Truck: 2 photos (Front Plate + Rear Plate)
+  const minRequiredPhotos = category === "bicycle" ? 1 : 2;
 
   if (imageEntries.length === 0) {
     imageEntries.push({
@@ -2126,6 +2398,7 @@ async function applyVehicleAutoApproval(params: {
       isVerified: true,
       status: "active",
       rejectionReason: "",
+      verificationReasonCode: "approved",
       aiEscalationReason: "",
       verifiedBy: verifierTag,
       reviewedBy: verifierTag,
@@ -2236,6 +2509,7 @@ async function applyVehicleHumanEscalation(params: {
         verificationStatus: "PENDING_HUMAN_REVIEW",
         isVerified: false,
         status: "pending_human_review",
+        verificationReasonCode: report.reasonCode ?? "manual_review",
         aiEscalationReason: escalationReason,
         aiReviewReport: storedReport,
         aiReviewSummary: report.aiReviewSummary,
@@ -2254,6 +2528,70 @@ async function applyVehicleHumanEscalation(params: {
     targetDocId: `${driverId}/${vehicleId}`,
     reason: escalationReason.slice(0, 300),
   });
+}
+
+async function applyVehicleRejection(params: {
+  driverId: string;
+  vehicleId: string;
+  vehicleData: Record<string, unknown>;
+  submission: DetectedSubmission;
+  report: AiReviewReport;
+}): Promise<void> {
+  const { driverId, vehicleId, submission, report } = params;
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  const storedReport: AiReviewReport = { ...report, analyzedAt: now };
+  const reason =
+    report.rejectionReason ||
+    report.humanReviewReasons[0] ||
+    "Vehicle verification failed. Please retake clear photos and resubmit.";
+  const reasonCode = report.reasonCode ?? "plate_mismatch";
+
+  await db()
+    .collection("drivers")
+    .doc(driverId)
+    .collection("vehicles")
+    .doc(vehicleId)
+    .set(
+      {
+        verificationStatus: "REJECTED",
+        isVerified: false,
+        status: "rejected",
+        rejectionReason: reason,
+        verificationReasonCode: reasonCode,
+        aiEscalationReason: reason,
+        aiReviewReport: storedReport,
+        aiReviewSummary: report.aiReviewSummary,
+        aiCheckSubmissionHash: submission.submissionHash,
+        aiCheckedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+  await writeOperationalAuditLog({
+    actorUid: "ai_gemini_3_5_flash_lite",
+    actorEmail: "ai_auto_verifier@sesetech.com",
+    action: "ai_rejected_clear_mismatch",
+    targetCollection: "vehicles",
+    targetDocId: `${driverId}/${vehicleId}`,
+    reason: `${reasonCode}: ${reason}`.slice(0, 300),
+  });
+
+  try {
+    await db().collection("notifications").add({
+      userId: driverId,
+      recipientUid: driverId,
+      title: "Vehicle Photo Update Required",
+      body: reason,
+      type: "vehicle_rejected",
+      vehicleId,
+      reasonCode,
+      read: false,
+      createdAt: now,
+    });
+  } catch (err) {
+    console.warn(`Vehicle AI rejection notification failed (${driverId}):`, err);
+  }
 }
 
 async function handleVehicleVerificationWrite(
@@ -2354,6 +2692,31 @@ async function handleVehicleVerificationWrite(
     missingOrUnreadableImages.push("At least one readable vehicle document or inspection photo");
   }
 
+  const vehicleCategory = String(submission.fields.vehicleCategory ?? "").toLowerCase();
+  let duplicatePlateMessage: string | undefined;
+  if (vehicleCategory !== "bicycle") {
+    const rawPlate = String(submission.fields.licensePlate ?? "").trim();
+    const normPlate = rawPlate ? normalizeIdentifier("plate_number", rawPlate) : "";
+    if (normPlate) {
+      try {
+        const plateHash = hashIdentifier("plate_number", normPlate);
+        const plateSnap = await db()
+          .collection("unique_identifiers")
+          .doc(plateHash)
+          .get();
+        if (plateSnap.exists) {
+          const ownerUid = String(plateSnap.data()?.ownerUid ?? "").trim();
+          if (ownerUid && ownerUid !== driverId) {
+            duplicatePlateMessage =
+              "This plate number is already registered to another driver account.";
+          }
+        }
+      } catch (err) {
+        console.warn(`Plate uniqueness check failed (${driverId}/${vehicleId}):`, err);
+      }
+    }
+  }
+
   const skipExpiryWhenNoneSubmitted =
     !onboardingConfig.requireVehicleLicense &&
     !onboardingConfig.requireVehicleInsurance &&
@@ -2365,6 +2728,9 @@ async function handleVehicleVerificationWrite(
     isDriver: true,
     hasVehicleEvidence: true,
     skipExpiryWhenNoneSubmitted,
+    submittedFields: submission.fields,
+    vehicleCategory,
+    duplicateIdentifierMessage: duplicatePlateMessage,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates: submission.submittedExpiryDates,
@@ -2375,6 +2741,14 @@ async function handleVehicleVerificationWrite(
 
   if (report.decision === "AUTO_APPROVE") {
     await applyVehicleAutoApproval({
+      driverId,
+      vehicleId,
+      vehicleData: afterData,
+      submission,
+      report,
+    });
+  } else if (report.decision === "REJECTED") {
+    await applyVehicleRejection({
       driverId,
       vehicleId,
       vehicleData: afterData,
@@ -2493,6 +2867,7 @@ async function handleVerificationWrite(
     isDriver: collection === "drivers",
     hasVehicleEvidence: Boolean(submission.hasVehicleEvidence),
     hasSelfieImage: submission.hasSelfieImage,
+    submittedFields: submission.fields,
     modelOutput,
     missingOrUnreadableImages,
     submittedExpiryDates: submission.submittedExpiryDates,
@@ -2503,6 +2878,8 @@ async function handleVerificationWrite(
 
   if (report.decision === "AUTO_APPROVE") {
     await applyAutoApproval({ submission, afterData, report });
+  } else if (report.decision === "REJECTED") {
+    await applyDriverRejection({ submission, report });
   } else {
     await applyHumanEscalation({ submission, report });
   }
