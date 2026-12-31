@@ -6,6 +6,7 @@ import 'package:sese_core/sese_core.dart';
 import '../../core/services/user_session_state_service.dart';
 import '../auth/login_page.dart';
 import '../driver/presentation/driver_dashboard_screen.dart';
+import '../driver/presentation/driver_fleet_screen.dart';
 import '../driver/presentation/driver_profile_screen.dart';
 import '../driver/services/driver_fleet_service.dart';
 import '../settings/screens/settings_screen.dart';
@@ -469,6 +470,26 @@ class _MenuTab extends StatelessWidget {
             ),
           ),
           SettingsTile(
+            tileKey: const Key('menu_manage_fleet_tile'),
+            tooltipId: 'menu_manage_fleet',
+            userId: user.uid,
+            leading: Icon(Icons.directions_car_filled_outlined,
+                color: Theme.of(context).colorScheme.primary),
+            title: 'Manage Fleet',
+            infoDescription:
+                'View registered vehicles, track verification status, and add new vehicles to your fleet.',
+            trailing: Icon(Icons.chevron_right,
+                color: Theme.of(context).colorScheme.primary),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => DriverFleetScreen(
+                  fleetService: DriverFleetService(),
+                  driverId: user.uid,
+                ),
+              ),
+            ),
+          ),
+          SettingsTile(
             tileKey: const Key('menu_referral_tile'),
             tooltipId: 'menu_referral',
             userId: user.uid,
@@ -558,7 +579,7 @@ class _MenuTab extends StatelessWidget {
             leading: const Icon(Icons.settings_outlined, color: AppColors.seseGold),
             title: 'Settings',
             infoDescription:
-                'Manage vehicles & fleet, order sound, theme, phone privacy, and account.',
+                'Order sound, auto online schedule, theme, phone privacy, and account.',
             trailing: const Icon(Icons.chevron_right, color: AppColors.seseGold),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(
