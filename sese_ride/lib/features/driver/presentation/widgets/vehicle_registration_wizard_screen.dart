@@ -208,6 +208,8 @@ class _VehicleRegistrationWizardScreenState
       return GuidedSampleKind.vehicleDocument;
     }
     switch (slot.key) {
+      case 'inspection_side_view':
+        return GuidedSampleKind.motorcycleSide;
       case 'inspection_rear_plate':
         return _category == VehicleCategory.tricycle
             ? GuidedSampleKind.tricycleRear
@@ -245,6 +247,8 @@ class _VehicleRegistrationWizardScreenState
 
   String _stepTitleFor(VehicleDocSlot slot) {
     switch (slot.key) {
+      case 'inspection_side_view':
+        return 'Side View Photo';
       case 'inspection_rear_plate':
       case 'inspection_rear':
         return 'Rear Plate Photo';
@@ -258,6 +262,8 @@ class _VehicleRegistrationWizardScreenState
 
   String _shortCaptionFor(VehicleDocSlot slot) {
     switch (slot.key) {
+      case 'inspection_side_view':
+        return 'Side Photo';
       case 'inspection_rear_plate':
       case 'inspection_rear':
         return 'Rear Photo';
@@ -278,6 +284,9 @@ class _VehicleRegistrationWizardScreenState
   }
 
   String _tipFor(VehicleDocSlot slot) {
+    if (slot.key == 'inspection_side_view') {
+      return 'Take a clear photo of the full side of your motorcycle.';
+    }
     if (slot.key == 'inspection_rear_plate') {
       return 'Take a clear photo of the back of your ${_category.displayName.toLowerCase()}. Make sure the plate number is clearly visible.';
     }

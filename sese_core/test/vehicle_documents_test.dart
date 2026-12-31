@@ -22,15 +22,27 @@ void main() {
       expect(req.inspections.first.label, 'Full Frame Side Profile');
     });
 
-    test('motorcycle/keke need plate docs + 2 plate-visible photos', () {
-      for (final cat in [VehicleCategory.motorcycle, VehicleCategory.tricycle]) {
-        final req = VehicleDocumentRequirements.forCategory(cat);
-        expect(req.requiresLicensePlate, isTrue);
-        expect(req.documents.map((s) => s.label),
-            containsAll(['Vehicle License', 'Insurance / Roadworthiness']));
-        expect(req.inspections.map((s) => s.label),
-            ['Front View (Plate Visible)', 'Rear View (Plate Visible)']);
-      }
+    test('motorcycle/keke need plate docs + required inspection photos', () {
+      final moto =
+          VehicleDocumentRequirements.forCategory(VehicleCategory.motorcycle);
+      expect(moto.requiresLicensePlate, isTrue);
+      expect(moto.documents.map((s) => s.label),
+          containsAll(['Vehicle License', 'Insurance / Roadworthiness']));
+      expect(moto.inspections.map((s) => s.key), [
+        'inspection_side_view',
+        'inspection_rear_plate',
+        'inspection_front_plate',
+      ]);
+
+      final keke =
+          VehicleDocumentRequirements.forCategory(VehicleCategory.tricycle);
+      expect(keke.requiresLicensePlate, isTrue);
+      expect(keke.documents.map((s) => s.label),
+          containsAll(['Vehicle License', 'Insurance / Roadworthiness']));
+      expect(keke.inspections.map((s) => s.key), [
+        'inspection_front_plate',
+        'inspection_rear_plate',
+      ]);
     });
 
     test('car/van/truck need plate docs + 5 photos', () {
@@ -65,13 +77,16 @@ void main() {
       expect(cfg.requireRoadworthiness, isFalse);
       expect(cfg.requireFullInspectionPhotos, isFalse);
 
-      // Motorcycle: Back Photo only, no extra docs
+      // Motorcycle: Side View + Rear Plate photos, no extra docs
       final moto = VehicleDocumentRequirements.forCategory(
         VehicleCategory.motorcycle,
         onboardingConfig: cfg,
       );
       expect(moto.documents, isEmpty);
-      expect(moto.inspections.map((s) => s.key), ['inspection_rear_plate']);
+      expect(
+        moto.inspections.map((s) => s.key),
+        ['inspection_side_view', 'inspection_rear_plate'],
+      );
 
       // Car: Front + Back Photos only, no extra docs
       final car = VehicleDocumentRequirements.forCategory(
@@ -105,7 +120,7 @@ void main() {
         moto.documents.map((s) => s.key),
         ['vehicle_license', 'insurance_certificate', 'roadworthiness'],
       );
-      expect(moto.inspections, hasLength(2));
+      expect(moto.inspections, hasLength(3));
 
       // Duplicate Driver's License guard
       expect(full.shouldAskSeparateDriverLicense('NIN'), isTrue);

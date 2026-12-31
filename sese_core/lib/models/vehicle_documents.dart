@@ -129,6 +129,19 @@ class VehicleDocumentRequirements {
                   requiresExpiry: true,
                 ),
             ],
+            const VehicleDocSlot(
+              key: 'inspection_side_view',
+              label: 'Side View Photo',
+              kind: VehicleDocKind.inspection,
+              guide: 'Take a clear photo of the full side of your motorcycle.',
+            ),
+            const VehicleDocSlot(
+              key: 'inspection_rear_plate',
+              label: 'Rear Plate Photo',
+              kind: VehicleDocKind.inspection,
+              guide: 'Take a clear photo of the back of your motorcycle. '
+                  'Make sure the plate number is clearly visible.',
+            ),
             if (cfg == null || cfg.requireFullInspectionPhotos)
               const VehicleDocSlot(
                 key: 'inspection_front_plate',
@@ -137,15 +150,6 @@ class VehicleDocumentRequirements {
                 guide: 'Face the bike head-on: headlamp centered and the '
                     'front plate number clearly readable.',
               ),
-            VehicleDocSlot(
-              key: 'inspection_rear_plate',
-              label: cfg == null
-                  ? 'Rear View (Plate Visible)'
-                  : 'Back Photo (Plate Visible)',
-              kind: VehicleDocKind.inspection,
-              guide: 'Stand directly behind: tail lamp centered and the '
-                  'rear plate number clearly readable.',
-            ),
           ],
         );
       case VehicleCategory.tricycle:
