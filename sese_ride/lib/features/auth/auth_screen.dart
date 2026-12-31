@@ -154,24 +154,36 @@ class _AuthScreenState extends State<AuthScreen> {
           if (!mounted) return;
         }
 
-        unawaited(RoleController.instance.activateMode(appUser.uid, appUser.role));
+        final intendedRole = _controller.selectedRole;
+        final routedUser = (intendedRole == UserRole.driver &&
+                appUser.role != UserRole.driver)
+            ? appUser.copyWith(
+                role: UserRole.driver,
+                isActive: false,
+                verificationStatus: DriverVerification.pendingOnboarding,
+              )
+            : appUser;
+
+        await RoleController.instance
+            .activateMode(routedUser.uid, routedUser.role);
 
         if (!mounted) return;
 
-        if (appUser.role == UserRole.driver) {
-          if (appUser.isPendingOnboarding) {
+        if (routedUser.role == UserRole.driver) {
+          if (routedUser.isPendingOnboarding) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: const Text(
-                  'Welcome! Proceed to Step 2: Personal Information to complete onboarding.',
+                  'No driver profile found yet — complete setup to start earning.',
                 ),
-                backgroundColor: Colors.green.shade800,
+                backgroundColor: Theme.of(context).colorScheme.primary,
                 behavior: SnackBarBehavior.floating,
               ),
             );
             Navigator.of(context).pushAndRemoveUntil(
               MaterialPageRoute(
-                builder: (_) => DriverOnboardingScreen(user: appUser, auth: _auth),
+                builder: (_) =>
+                    DriverOnboardingScreen(user: routedUser, auth: _auth),
               ),
               (route) => false,
             );
@@ -179,10 +191,10 @@ class _AuthScreenState extends State<AuthScreen> {
             Navigator.of(context).pushAndRemoveUntil(
               MaterialPageRoute(
                 builder: (_) => PermissionOnboardingGate.wrap(
-                  user: appUser,
+                  user: routedUser,
                   role: UserRole.driver,
                   auth: _auth,
-                  child: DriverHomeShell(user: appUser, auth: _auth),
+                  child: DriverHomeShell(user: routedUser, auth: _auth),
                 ),
               ),
               (route) => false,
@@ -193,19 +205,19 @@ class _AuthScreenState extends State<AuthScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'Welcome, ${appUser.fullName.isNotEmpty ? appUser.fullName : appUser.email}!',
+                'Welcome, ${routedUser.fullName.isNotEmpty ? routedUser.fullName : routedUser.email}!',
               ),
-              backgroundColor: Colors.green.shade800,
+              backgroundColor: Theme.of(context).colorScheme.primary,
               behavior: SnackBarBehavior.floating,
             ),
           );
           Navigator.of(context).pushAndRemoveUntil(
             MaterialPageRoute(
               builder: (_) => PermissionOnboardingGate.wrap(
-                user: appUser,
-                role: appUser.role,
+                user: routedUser,
+                role: routedUser.role,
                 auth: _auth,
-                child: CustomerHomeShell(user: appUser, auth: _auth),
+                child: CustomerHomeShell(user: routedUser, auth: _auth),
               ),
             ),
             (route) => false,
@@ -297,7 +309,7 @@ class _AuthScreenState extends State<AuthScreen> {
             'photoURL': firebaseUser.photoURL ?? '',
             'photoUrl': firebaseUser.photoURL ?? '',
             'role': 'driver',
-            'verificationStatus': existingData?['verificationStatus'] ?? DriverVerification.pendingOnboarding,
+            'profileStatus': existingData?['profileStatus'] ?? DriverVerification.pendingOnboarding,
             'isProfileVerified': existingData?['isProfileVerified'] ?? false,
             'isVehicleVerified': existingData?['isVehicleVerified'] ?? false,
             'canGoOnline': existingData?['canGoOnline'] ?? false,
@@ -380,12 +392,26 @@ class _AuthScreenState extends State<AuthScreen> {
       } else if (e.code != 'google-sign-in-cancelled' && e.code != 'canceled') {
         _showError(_mapAuthError(e.code, message: e.message));
       }
+    } on FirebaseException catch (e) {
+      debugPrint('AuthScreen._handleOAuth FirebaseException(${e.code}): ${e.message}');
+      _showError(_mapAuthError(e.code, message: e.message));
     } on PlatformException catch (e) {
+      debugPrint('AuthScreen._handleOAuth PlatformException(${e.code}): ${e.message}');
       if (e.code != 'sign_in_canceled' && e.code != 'canceled') {
         _showError(_mapAuthError(e.code, message: e.message));
       }
     } catch (e) {
-      _showError('Authentication failed. Please check your connection and try again.');
+      debugPrint('AuthScreen._handleOAuth unexpected error: $e');
+      final lower = e.toString().toLowerCase();
+      final isNetwork = lower.contains('socketexception') ||
+          lower.contains('network') ||
+          lower.contains('timeout') ||
+          lower.contains('failed host lookup');
+      _showError(
+        isNetwork
+            ? 'Network connection error. Please check your internet connection and try again.'
+            : 'Unable to complete sign-in right now. Please try again.',
+      );
     } finally {
       if (mounted) _controller.setLoading(false);
     }
@@ -580,19 +606,38 @@ class _AuthScreenState extends State<AuthScreen> {
     } on PlatformException catch (e) {
       _showError(_mapAuthError(e.code, message: e.message));
     } catch (e) {
-      _showError('Authentication failed. Please check your internet connection and try again.');
+      debugPrint('AuthScreen._submitEmailPassword unexpected error: $e');
+      final lower = e.toString().toLowerCase();
+      final isNetwork = lower.contains('socketexception') ||
+          lower.contains('network') ||
+          lower.contains('timeout') ||
+          lower.contains('failed host lookup');
+      _showError(
+        isNetwork
+            ? 'Network connection error. Please check your internet connection and try again.'
+            : 'Unable to complete sign-in right now. Please try again.',
+      );
     } finally {
       if (mounted) _controller.setLoading(false);
     }
   }
 
   void _routeToHome(AppUser user) {
-    unawaited(RoleController.instance.activateMode(user.uid, user.role));
-    if (user.role == UserRole.driver) {
-      if (user.isPendingOnboarding) {
+    final intendedRole = _controller.selectedRole;
+    final routedUser = (intendedRole == UserRole.driver &&
+            user.role != UserRole.driver)
+        ? user.copyWith(
+            role: UserRole.driver,
+            isActive: false,
+            verificationStatus: DriverVerification.pendingOnboarding,
+          )
+        : user;
+    unawaited(RoleController.instance.activateMode(routedUser.uid, routedUser.role));
+    if (routedUser.role == UserRole.driver) {
+      if (routedUser.isPendingOnboarding) {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(
-            builder: (_) => DriverOnboardingScreen(user: user, auth: _auth),
+            builder: (_) => DriverOnboardingScreen(user: routedUser, auth: _auth),
           ),
           (route) => false,
         );
@@ -601,10 +646,10 @@ class _AuthScreenState extends State<AuthScreen> {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
           builder: (_) => PermissionOnboardingGate.wrap(
-            user: user,
+            user: routedUser,
             role: UserRole.driver,
             auth: _auth,
-            child: DriverHomeShell(user: user, auth: _auth),
+            child: DriverHomeShell(user: routedUser, auth: _auth),
           ),
         ),
         (route) => false,
@@ -613,10 +658,10 @@ class _AuthScreenState extends State<AuthScreen> {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
           builder: (_) => PermissionOnboardingGate.wrap(
-            user: user,
-            role: user.role,
+            user: routedUser,
+            role: routedUser.role,
             auth: _auth,
-            child: CustomerHomeShell(user: user, auth: _auth),
+            child: CustomerHomeShell(user: routedUser, auth: _auth),
           ),
         ),
         (route) => false,

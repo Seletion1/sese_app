@@ -69,7 +69,7 @@ void main() {
     });
   });
 
-  group('DriverOnboardingScreen navigation and exit controls', () {
+  group('DriverOnboardingScreen unified guided wizard', () {
     final testUser = AppUser(
       uid: 'u1',
       fullName: 'Test Driver',
@@ -80,37 +80,50 @@ void main() {
       createdAt: DateTime(2026, 1, 1),
     );
 
-    testWidgets('renders Quick Driver Setup header and back arrow', (tester) async {
-      final stubAuth = StubAuthRepository();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: DriverOnboardingScreen(
-            user: testUser,
-            auth: stubAuth,
+    testWidgets(
+      'launches unified step-by-step Driver Profile wizard (no stacked Quick Driver Setup)',
+      (tester) async {
+        final stubAuth = StubAuthRepository();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: DriverOnboardingScreen(
+              user: testUser,
+              auth: stubAuth,
+              onboardingConfig: DriverOnboardingConfig.defaults,
+            ),
           ),
-        ),
-      );
+        );
 
-      expect(find.text('Quick Driver Setup'), findsOneWidget);
-      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
-    });
+        expect(find.text('Quick Driver Setup'), findsNothing);
+        expect(find.text('Basic information'), findsOneWidget);
+        expect(find.text('Step 1 of 7'), findsOneWidget);
+        expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
+        expect(find.text('Plate Number'), findsNothing);
+      },
+    );
 
-    testWidgets('tapping back arrow opens exit options bottom sheet', (tester) async {
-      final stubAuth = StubAuthRepository();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: DriverOnboardingScreen(
-            user: testUser,
-            auth: stubAuth,
+    testWidgets(
+      'enables extra steps inline when Hub switches are ON without duplicating fields',
+      (tester) async {
+        final stubAuth = StubAuthRepository();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: DriverOnboardingScreen(
+              user: testUser,
+              auth: stubAuth,
+              onboardingConfig: const DriverOnboardingConfig(
+                requireIdBackPhoto: true,
+                requireSeparateDriverLicense: true,
+              ),
+            ),
           ),
-        ),
-      );
+        );
 
-      await tester.tap(find.byIcon(Icons.arrow_back));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Switch to Customer Mode'), findsOneWidget);
-      expect(find.text('Sign Out'), findsOneWidget);
-    });
+        // 7 base steps + ID Back + Separate Driver's License = 9 steps (for default NIN)
+        expect(find.text('Step 1 of 9'), findsOneWidget);
+        expect(find.text('Basic information'), findsOneWidget);
+      },
+    );
   });
 }

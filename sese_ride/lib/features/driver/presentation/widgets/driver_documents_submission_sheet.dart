@@ -14,6 +14,7 @@ import 'roadside_grace_helpers.dart';
 enum _ProfileWizardStep {
   basicInfo,
   contactAddress,
+  liveSelfie,
   selectIdType,
   enterIdNumber,
   idFrontPhoto,
@@ -36,11 +37,25 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
   /// Optional test seam overriding the live Hub onboarding config stream.
   final DriverOnboardingConfig? onboardingConfig;
 
+  /// Optional test seam for camera capture.
+  final ImagePicker? imagePicker;
+
+  /// Optional callback invoked when the driver taps Done after submission.
+  /// Defaults to popping the wizard route.
+  final VoidCallback? onCompleted;
+
+  /// Optional callback invoked when the driver taps Close or Back on step 1.
+  /// Defaults to popping the wizard route.
+  final VoidCallback? onClose;
+
   const DriverDocumentsSubmissionSheet({
     super.key,
     required this.driverId,
     required this.initialDriverData,
     this.onboardingConfig,
+    this.imagePicker,
+    this.onCompleted,
+    this.onClose,
   });
 
   /// Opens the wizard as a full-screen route (clean on phones, tablets, and iPad).
@@ -80,7 +95,7 @@ class DriverDocumentsSubmissionSheet extends StatefulWidget {
 
 class _DriverDocumentsSubmissionSheetState
     extends State<DriverDocumentsSubmissionSheet> {
-  final _picker = ImagePicker();
+  late final ImagePicker _picker;
 
   late final TextEditingController _firstNameCtrl;
   late final TextEditingController _lastNameCtrl;
@@ -92,6 +107,8 @@ class _DriverDocumentsSubmissionSheetState
   late final TextEditingController _licenseNoCtrl;
 
   String _idType = 'NIN';
+  String? _selfieUrl;
+  String? _selfieLocalPath;
   String? _idFrontUrl;
   String? _idFrontLocalPath;
   String? _idBackUrl;
@@ -140,6 +157,7 @@ class _DriverDocumentsSubmissionSheetState
   @override
   void initState() {
     super.initState();
+    _picker = widget.imagePicker ?? ImagePicker();
     final d = widget.initialDriverData;
     _firstNameCtrl = TextEditingController(
       text: (d['firstName'] ?? '').toString().trim(),
@@ -173,6 +191,7 @@ class _DriverDocumentsSubmissionSheetState
     );
     final rawIdType = (d['idType'] ?? '').toString().trim();
     if (rawIdType.isNotEmpty) _idType = rawIdType;
+    _selfieUrl = _nonEmptyStr(d['selfieUrl'] ?? d['photoUrl']);
     _idFrontUrl = _nonEmptyStr(d['idFrontUrl']);
     _idBackUrl = _nonEmptyStr(d['idBackUrl']);
     _driversLicenseFrontUrl = _nonEmptyStr(
@@ -206,6 +225,7 @@ class _DriverDocumentsSubmissionSheetState
   List<_ProfileWizardStep> _stepsFor(DriverOnboardingConfig cfg) => [
         _ProfileWizardStep.basicInfo,
         _ProfileWizardStep.contactAddress,
+        _ProfileWizardStep.liveSelfie,
         _ProfileWizardStep.selectIdType,
         _ProfileWizardStep.enterIdNumber,
         _ProfileWizardStep.idFrontPhoto,
@@ -238,11 +258,13 @@ class _DriverDocumentsSubmissionSheetState
     required String slotKey,
     required void Function(String url, String localPath) onUploaded,
     ImageSource source = ImageSource.camera,
+    CameraDevice preferredCameraDevice = CameraDevice.rear,
   }) async {
     if (_uploading || _submitting) return;
     try {
       final picked = await _picker.pickImage(
         source: source,
+        preferredCameraDevice: preferredCameraDevice,
         imageQuality: 85,
         maxWidth: 1600,
       );
@@ -251,18 +273,34 @@ class _DriverDocumentsSubmissionSheetState
         _uploading = true;
         _error = null;
       });
-      final Uint8List bytes = await picked.readAsBytes();
-      final ts = DateTime.now().millisecondsSinceEpoch;
-      final ref = FirebaseStorage.instance.ref(
-        'driver_documents/${widget.driverId}/${slotKey}_$ts.jpg',
+      final Uint8List rawBytes = await picked.readAsBytes();
+      final Uint8List bytes = await ImageCompressionService.compressBytes(
+        rawBytes,
       );
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final path = 'driver_documents/${widget.driverId}/${slotKey}_$ts.jpg';
+      final ref = FirebaseStorage.instance.ref(path);
       await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
       final url = await ref.getDownloadURL();
       if (!mounted) return;
       setState(() => onUploaded(url, picked.path));
-    } catch (_) {
+    } on FirebaseException catch (e, st) {
+      debugPrint(
+        'DriverDocumentsSubmissionSheet._captureAndUpload($slotKey) '
+        'FirebaseException(${e.code}): ${e.message}\n$st',
+      );
       if (!mounted) return;
-      setState(() => _error = 'Failed to upload image. Please try again.');
+      setState(() {
+        _error = e.code == 'unauthorized' || e.code == 'permission-denied'
+            ? 'Upload permission error. Please sign out and back in, then try again.'
+            : 'Could not upload photo (${e.code}). Please try again.';
+      });
+    } catch (e, st) {
+      debugPrint(
+        'DriverDocumentsSubmissionSheet._captureAndUpload($slotKey) error: $e\n$st',
+      );
+      if (!mounted) return;
+      setState(() => _error = 'Failed to capture or upload image. Please try again.');
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -285,6 +323,11 @@ class _DriverDocumentsSubmissionSheetState
         }
         if (_addressCtrl.text.trim().isEmpty) {
           return 'Please enter your Home / Residential Address.';
+        }
+        return null;
+      case _ProfileWizardStep.liveSelfie:
+        if (_selfieUrl == null || _selfieUrl!.isEmpty) {
+          return 'Please take a clear live selfie using your camera.';
         }
         return null;
       case _ProfileWizardStep.selectIdType:
@@ -338,6 +381,8 @@ class _DriverDocumentsSubmissionSheetState
         if (_emailCtrl.text.trim().isNotEmpty) 'email': _emailCtrl.text.trim(),
         if (_addressCtrl.text.trim().isNotEmpty)
           'homeAddress': _addressCtrl.text.trim(),
+        if (_selfieUrl != null && _selfieUrl!.isNotEmpty)
+          'selfieUrl': _selfieUrl,
         'idType': _idType,
         'nationalIdentificationNumber': _idNumberCtrl.text.trim(),
         'idNumber': _idNumberCtrl.text.trim(),
@@ -408,6 +453,8 @@ class _DriverDocumentsSubmissionSheetState
       setState(() => _error = null);
       if (idx > 0) {
         setState(() => _stepIndex = idx - 1);
+      } else if (widget.onClose != null) {
+        widget.onClose!();
       } else {
         Navigator.of(context).pop();
       }
@@ -415,6 +462,18 @@ class _DriverDocumentsSubmissionSheetState
 
     Future<void> onPrimaryPressed() async {
       // Photo guide steps open the camera directly when no photo is captured yet
+      if (step == _ProfileWizardStep.liveSelfie &&
+          (_selfieUrl == null || _selfieUrl!.isEmpty)) {
+        await _captureAndUpload(
+          slotKey: 'selfie',
+          preferredCameraDevice: CameraDevice.front,
+          onUploaded: (u, p) {
+            _selfieUrl = u;
+            _selfieLocalPath = p;
+          },
+        );
+        return;
+      }
       if (step == _ProfileWizardStep.idFrontPhoto &&
           (_idFrontUrl == null || _idFrontUrl!.isEmpty)) {
         await _captureAndUpload(
@@ -456,8 +515,8 @@ class _DriverDocumentsSubmissionSheetState
     final String primaryLabel;
     if (step == _ProfileWizardStep.reviewSubmit) {
       primaryLabel = _submitting ? 'Verifying…' : 'Submit for Verification';
-    } else if ((step == _ProfileWizardStep.idFrontPhoto &&
-            _idFrontUrl != null) ||
+    } else if ((step == _ProfileWizardStep.liveSelfie && _selfieUrl != null) ||
+        (step == _ProfileWizardStep.idFrontPhoto && _idFrontUrl != null) ||
         (step == _ProfileWizardStep.idBackPhoto && _idBackUrl != null)) {
       primaryLabel = 'Use Photo';
     } else {
@@ -497,7 +556,13 @@ class _DriverDocumentsSubmissionSheetState
                         key: const Key('profile_wizard_close_btn'),
                         onPressed: _submitting
                             ? null
-                            : () => Navigator.of(context).pop(),
+                            : () {
+                                if (widget.onClose != null) {
+                                  widget.onClose!();
+                                } else {
+                                  Navigator.of(context).pop();
+                                }
+                              },
                         child: const Text('Close'),
                       ),
                     ],
@@ -657,6 +722,26 @@ class _DriverDocumentsSubmissionSheetState
               ),
             ),
           ],
+        );
+
+      case _ProfileWizardStep.liveSelfie:
+        return _buildPhotoGuideStep(
+          context,
+          title: 'Live selfie',
+          tip:
+              'Hold your phone at eye level in good light with your full face clearly visible.',
+          kind: GuidedSampleKind.liveSelfie,
+          uploadedUrl: _selfieUrl,
+          localPath: _selfieLocalPath,
+          onRetakeCamera: () => _captureAndUpload(
+            slotKey: 'selfie',
+            preferredCameraDevice: CameraDevice.front,
+            onUploaded: (u, p) {
+              _selfieUrl = u;
+              _selfieLocalPath = p;
+            },
+          ),
+          onGallery: null,
         );
 
       case _ProfileWizardStep.selectIdType:
@@ -866,6 +951,11 @@ class _DriverDocumentsSubmissionSheetState
               spacing: 12,
               runSpacing: 12,
               children: [
+                if (_selfieUrl != null)
+                  _ThumbnailBadge(
+                    label: 'Live Selfie',
+                    localPath: _selfieLocalPath,
+                  ),
                 if (_idFrontUrl != null)
                   _ThumbnailBadge(
                     label: '$_idType Front',
@@ -891,7 +981,7 @@ class _DriverDocumentsSubmissionSheetState
     required String? uploadedUrl,
     required String? localPath,
     required VoidCallback onRetakeCamera,
-    required VoidCallback onGallery,
+    VoidCallback? onGallery,
   }) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
@@ -954,13 +1044,15 @@ class _DriverDocumentsSubmissionSheetState
           ),
         ] else ...[
           GuidedPhotoSampleIllustration(kind: kind, height: 250),
-          const SizedBox(height: 12),
-          Center(
-            child: TextButton(
-              onPressed: _uploading ? null : onGallery,
-              child: const Text('Or choose from gallery'),
+          if (onGallery != null) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: TextButton(
+                onPressed: _uploading ? null : onGallery,
+                child: const Text('Or choose from gallery'),
+              ),
             ),
-          ),
+          ],
         ],
       ],
     );
@@ -1070,7 +1162,13 @@ class _DriverDocumentsSubmissionSheetState
                 ],
                 const SizedBox(height: 24),
                 FilledButton(
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: () {
+                    if (widget.onCompleted != null) {
+                      widget.onCompleted!();
+                    } else {
+                      Navigator.of(context).pop();
+                    }
+                  },
                   child: const Text('Done'),
                 ),
               ],

@@ -167,6 +167,7 @@ class AppUser {
               '')
           .toString(),
       verificationStatus: (map['verificationStatus'] ??
+              map['profileStatus'] ??
               map['customerVerificationStatus'] ??
               (map['isVerifiedCustomer'] == true || map['isProfileVerified'] == true
                   ? 'verified'

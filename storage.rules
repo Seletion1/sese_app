@@ -75,6 +75,22 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // ── Driver identity, live selfie, vehicle & face-check documents ─────────
+    // Used by guided Driver Profile Wizard, Manage Fleet Wizard, and Risk-Based
+    // Quick Face Check across Flutter (sese_ride) and native Swift (seseRide).
+    // Allow up to 5MB as defense-in-depth (clients compress to ~150-300KB JPEG).
+    match /driver_documents/{userId}/{allPaths=**} {
+      allow read: if request.auth != null
+                  && (request.auth.uid == userId
+                      || isHubStaffClaim());
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && (isImage() || isPdf())
+                    && request.resource.size > 0
+                    && request.resource.size < 5 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
     // ── Customer verification documents (legacy path) ─────────────────────────
     match /customer_verification/{userId}/{allPaths=**} {
       allow read: if request.auth != null

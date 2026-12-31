@@ -917,11 +917,9 @@ export const submitDriverVerificationDocuments =
     // 1. Transactional validation, identifier reservation, and staging
     await db().runTransaction(async (tx) => {
       const driverSnap = await tx.get(driverRef);
-      if (!driverSnap.exists) {
-        throw new HttpsError("not-found", "Driver profile not found.");
-      }
-      const existing = driverSnap.data() ?? {};
-      if (isDriverVerifiedRecord(existing)) {
+      const isNewDriverDoc = !driverSnap.exists;
+      const existing = driverSnap.exists ? (driverSnap.data() ?? {}) : {};
+      if (driverSnap.exists && isDriverVerifiedRecord(existing)) {
         throw new HttpsError(
           "failed-precondition",
           "Driver account is already verified."
@@ -1119,6 +1117,17 @@ export const submitDriverVerificationDocuments =
       const emailStr = String(data.email ?? "").trim();
 
       const driverUpdate: Record<string, unknown> = {
+        ...(isNewDriverDoc
+          ? {
+              uid: driverId,
+              role: "driver",
+              isActive: false,
+              canGoOnline: false,
+              isProfileVerified: false,
+              isVehicleVerified: false,
+              createdAt: nowTs,
+            }
+          : {}),
         firstName,
         lastName,
         ...(fullName ? { fullName } : {}),

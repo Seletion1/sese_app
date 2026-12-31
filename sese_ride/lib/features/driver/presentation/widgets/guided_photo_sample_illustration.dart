@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 /// Drawn purely with native [CustomPainter] vector paths using theme tokens
 /// (zero PNG assets, zero hardcoded colors).
 enum GuidedSampleKind {
+  liveSelfie,
   idFront,
   idBack,
   driversLicense,
@@ -76,6 +77,8 @@ class _GuidedSamplePainter extends CustomPainter {
     _drawCornerBrackets(canvas, size);
 
     switch (kind) {
+      case GuidedSampleKind.liveSelfie:
+        _drawLiveSelfie(canvas, size);
       case GuidedSampleKind.idFront:
       case GuidedSampleKind.driversLicense:
         _drawIdCard(canvas, size, isBack: false);
@@ -762,6 +765,49 @@ class _GuidedSamplePainter extends CustomPainter {
       8,
       Paint()..color = accentColor,
     );
+  }
+
+  void _drawLiveSelfie(Canvas canvas, Size size) {
+    final cx = size.width * 0.50;
+    final cy = size.height * 0.48;
+
+    // Accent face framing oval
+    final ovalRect = Rect.fromCenter(
+      center: Offset(cx, cy),
+      width: size.width * 0.44,
+      height: size.height * 0.58,
+    );
+    canvas.drawOval(ovalRect, Paint()..color = mutedFill);
+    canvas.drawOval(
+      ovalRect,
+      Paint()
+        ..color = accentColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.0,
+    );
+
+    // Head silhouette
+    final headR = size.width * 0.105;
+    canvas.drawCircle(
+      Offset(cx, cy - size.height * 0.08),
+      headR,
+      Paint()..color = inkColor,
+    );
+
+    // Shoulders arc clipped neatly inside oval
+    final shoulderPath = Path()
+      ..moveTo(cx - size.width * 0.17, cy + size.height * 0.20)
+      ..quadraticBezierTo(
+        cx,
+        cy + size.height * 0.02,
+        cx + size.width * 0.17,
+        cy + size.height * 0.20,
+      )
+      ..close();
+    canvas.save();
+    canvas.clipPath(Path()..addOval(ovalRect));
+    canvas.drawPath(shoulderPath, Paint()..color = inkColor);
+    canvas.restore();
   }
 
   void _drawDocumentSheet(Canvas canvas, Size size) {

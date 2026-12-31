@@ -242,10 +242,16 @@ class FirebaseAuthRepository implements AuthRepository {
     }
 
     final now = DateTime.now();
+    final rawEmail = (firebaseUser.email ?? '').trim();
+    final displayName = (firebaseUser.displayName ?? '').trim();
+    final parts =
+        displayName.isNotEmpty ? displayName.split(RegExp(r'\s+')) : <String>[];
+    final firstName = parts.isNotEmpty ? parts.first : '';
+    final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : '';
     final appUser = AppUser(
       uid: firebaseUser.uid,
-      fullName: firebaseUser.displayName ?? firebaseUser.email ?? '',
-      email: firebaseUser.email ?? '',
+      fullName: displayName.isNotEmpty ? displayName : rawEmail,
+      email: rawEmail,
       phoneNumber: firebaseUser.phoneNumber ?? '',
       role: UserRole.driver,
       isActive: false,
@@ -253,18 +259,72 @@ class FirebaseAuthRepository implements AuthRepository {
       photoUrl: firebaseUser.photoURL ?? '',
       verificationStatus: DriverVerification.pendingOnboarding,
     );
-    await firestore.collection('drivers').doc(firebaseUser.uid).set({
-      ...appUser.toMap(),
-      DriverVerification.fieldStatus: DriverVerification.pendingOnboarding,
-      DriverVerification.fieldProfileVerified: false,
-      DriverVerification.fieldVehicleVerified: false,
-      DriverVerification.fieldCanGoOnline: false,
-    });
+    final driverDoc = _buildSafeNewDriverDoc(
+      uid: firebaseUser.uid,
+      email: rawEmail,
+      fullName: displayName.isNotEmpty ? displayName : rawEmail,
+      firstName: firstName,
+      lastName: lastName,
+      phoneNumber: (firebaseUser.phoneNumber ?? '').trim(),
+      photoUrl: (firebaseUser.photoURL ?? '').trim(),
+      authProviders: const ['google.com'],
+    );
+    await firestore
+        .collection('drivers')
+        .doc(firebaseUser.uid)
+        .set(driverDoc, SetOptions(merge: true));
     // Synchronize the OAuth provider record (profile fallback for later
     // email/password linkage and cross-surface method display).
     // ignore: discarded_futures
     _recordAuthProvider(firebaseUser.uid, UserRole.driver, 'google.com');
     return appUser;
+  }
+
+  /// Builds a `drivers/{uid}` creation payload that strictly respects
+  /// `firestore.rules` `allow create` (omitting server-managed keys like
+  /// `verificationStatus`, `averageRating`, `totalRatingSum`, `totalRatingCount`).
+  Map<String, dynamic> _buildSafeNewDriverDoc({
+    required String uid,
+    required String email,
+    required String fullName,
+    required String firstName,
+    required String lastName,
+    String middleName = '',
+    String phoneNumber = '',
+    String photoUrl = '',
+    List<String> authProviders = const [],
+    String? initialVehicleType,
+    String? licenseNo,
+  }) {
+    final trimmedEmail = email.trim();
+    final trimmedPhone = phoneNumber.trim();
+    return <String, dynamic>{
+      'uid': uid,
+      'email': trimmedEmail,
+      'normalizedEmail': UniquenessService.normalizeEmail(trimmedEmail),
+      'displayName': fullName.trim(),
+      'fullName': fullName.trim().isNotEmpty ? fullName.trim() : trimmedEmail,
+      'firstName': firstName.trim(),
+      'middleName': middleName.trim(),
+      'lastName': lastName.trim(),
+      'photoUrl': photoUrl.trim(),
+      'role': 'driver',
+      if (authProviders.isNotEmpty) 'authProviders': authProviders,
+      'profileStatus': DriverVerification.pendingOnboarding,
+      'isPendingReview': false,
+      DriverVerification.fieldProfileVerified: false,
+      DriverVerification.fieldVehicleVerified: false,
+      DriverVerification.fieldCanGoOnline: false,
+      'isActive': false,
+      if (trimmedPhone.isNotEmpty) 'phoneNumber': trimmedPhone,
+      if (trimmedPhone.isNotEmpty) 'phoneNumberE164': trimmedPhone,
+      if (initialVehicleType != null && initialVehicleType.trim().isNotEmpty)
+        'initialVehicleType': initialVehicleType.trim(),
+      if (licenseNo != null && licenseNo.trim().isNotEmpty)
+        'licenseNo': licenseNo.trim(),
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
   }
 
   @override
@@ -307,36 +367,102 @@ class FirebaseAuthRepository implements AuthRepository {
         if (!docExists &&
             firebaseUser.email != null &&
             firebaseUser.email!.trim().isNotEmpty) {
-          final normEmail =
-              UniquenessService.normalizeEmail(firebaseUser.email!.trim());
-          final rawEmail = firebaseUser.email!.trim();
-          final dQuery = await firestore
-              .collection('drivers')
-              .where('normalizedEmail', isEqualTo: normEmail)
-              .limit(1)
-              .get();
-          final uQuery = await firestore
-              .collection('users')
-              .where('normalizedEmail', isEqualTo: normEmail)
-              .limit(1)
-              .get();
-          docExists = dQuery.docs.isNotEmpty || uQuery.docs.isNotEmpty;
-          if (!docExists) {
-            final dRaw = await firestore
+          try {
+            final normEmail =
+                UniquenessService.normalizeEmail(firebaseUser.email!.trim());
+            final rawEmail = firebaseUser.email!.trim();
+            final dQuery = await firestore
                 .collection('drivers')
-                .where('email', isEqualTo: rawEmail)
+                .where('normalizedEmail', isEqualTo: normEmail)
                 .limit(1)
                 .get();
-            final uRaw = await firestore
+            final uQuery = await firestore
                 .collection('users')
-                .where('email', isEqualTo: rawEmail)
+                .where('normalizedEmail', isEqualTo: normEmail)
                 .limit(1)
                 .get();
-            docExists = dRaw.docs.isNotEmpty || uRaw.docs.isNotEmpty;
+            docExists = dQuery.docs.isNotEmpty || uQuery.docs.isNotEmpty;
+            if (!docExists) {
+              final dRaw = await firestore
+                  .collection('drivers')
+                  .where('email', isEqualTo: rawEmail)
+                  .limit(1)
+                  .get();
+              final uRaw = await firestore
+                  .collection('users')
+                  .where('email', isEqualTo: rawEmail)
+                  .limit(1)
+                  .get();
+              docExists = dRaw.docs.isNotEmpty || uRaw.docs.isNotEmpty;
+            }
+          } catch (e) {
+            debugPrint(
+              'FirebaseAuthRepository.continueWithGoogle email lookup skipped: $e',
+            );
           }
         }
 
         if (docExists || existingAppUser.uid != firebaseUser.uid) {
+          // Preserve driver entry intent: if user chose Driver mode but only a
+          // Customer profile existed, bootstrap a rules-compliant driver doc
+          // and return a driver user in pending_onboarding so they are routed
+          // smoothly into guided Driver Onboarding instead of Customer Mode.
+          if (isDriver && existingAppUser.role != UserRole.driver) {
+            final fullName = existingAppUser.fullName.trim().isNotEmpty
+                ? existingAppUser.fullName.trim()
+                : (firebaseUser.displayName ?? firebaseUser.email ?? '').trim();
+            final nameParts = fullName.isNotEmpty
+                ? fullName.split(RegExp(r'\s+'))
+                : <String>[];
+            final fName = nameParts.isNotEmpty ? nameParts.first : '';
+            final lName =
+                nameParts.length > 1 ? nameParts.sublist(1).join(' ') : '';
+            final driverDocData = _buildSafeNewDriverDoc(
+              uid: firebaseUser.uid,
+              email: firebaseUser.email ?? existingAppUser.email,
+              fullName: fullName,
+              firstName: fName,
+              lastName: lName,
+              phoneNumber: existingAppUser.phoneNumber.isNotEmpty
+                  ? existingAppUser.phoneNumber
+                  : (firebaseUser.phoneNumber ?? ''),
+              photoUrl: existingAppUser.photoUrl.isNotEmpty
+                  ? existingAppUser.photoUrl
+                  : (firebaseUser.photoURL ?? ''),
+              authProviders: const ['google.com'],
+            );
+            try {
+              await firestore
+                  .collection('drivers')
+                  .doc(firebaseUser.uid)
+                  .set(driverDocData, SetOptions(merge: true));
+            } catch (e) {
+              debugPrint(
+                'FirebaseAuthRepository.continueWithGoogle driver bootstrap error: $e',
+              );
+            }
+            final promotedDriver = AppUser(
+              uid: firebaseUser.uid,
+              fullName: fullName,
+              email: firebaseUser.email ?? existingAppUser.email,
+              phoneNumber: existingAppUser.phoneNumber.isNotEmpty
+                  ? existingAppUser.phoneNumber
+                  : (firebaseUser.phoneNumber ?? ''),
+              role: UserRole.driver,
+              isActive: false,
+              createdAt: existingAppUser.createdAt,
+              photoUrl: existingAppUser.photoUrl.isNotEmpty
+                  ? existingAppUser.photoUrl
+                  : (firebaseUser.photoURL ?? ''),
+              verificationStatus: DriverVerification.pendingOnboarding,
+            );
+            LocalCacheService.instance.setJsonMap(
+              'cached_app_user_${firebaseUser.uid}',
+              promotedDriver.toMap(),
+            );
+            return promotedDriver;
+          }
+
           debugPrint(
             'FirebaseAuthRepository.continueWithGoogle: Existing registered account '
             'recognized for ${firebaseUser.email} (role=${existingAppUser.role.name}, '
@@ -397,31 +523,26 @@ class FirebaseAuthRepository implements AuthRepository {
         isNewDriver = !existingDoc.exists;
         final existingData = existingDoc.data();
 
-        final driverData = <String, dynamic>{
-          'uid': firebaseUser.uid,
-          'email': rawEmail,
-          'normalizedEmail': normEmail,
-          'firstName': firstName,
-          'middleName': existingData?['middleName'] ?? '',
-          'lastName': lastName,
-          'fullName': displayName.isNotEmpty ? displayName : rawEmail,
-          'photoUrl': firebaseUser.photoURL ?? '',
-          'role': 'driver',
-          'authProviders': FieldValue.arrayUnion(['google.com']),
-          'verificationStatus': existingData?['verificationStatus'] ??
-              DriverVerification.pendingOnboarding,
-          'isPendingReview': existingData?['isPendingReview'] ?? false,
-          'isProfileVerified': existingData?['isProfileVerified'] ?? false,
-          'isVehicleVerified': existingData?['isVehicleVerified'] ?? false,
-          'canGoOnline': existingData?['canGoOnline'] ?? false,
-          'isActive': existingData?['isActive'] ?? false,
-          'createdAt':
-              existingData?['createdAt'] ?? FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        };
-        if (extractedPhone.isNotEmpty) {
-          driverData['phoneNumber'] = extractedPhone;
-          driverData['phoneNumberE164'] = extractedPhone;
+        final driverData = _buildSafeNewDriverDoc(
+          uid: firebaseUser.uid,
+          email: rawEmail,
+          fullName: displayName.isNotEmpty ? displayName : rawEmail,
+          firstName: firstName,
+          middleName: (existingData?['middleName'] ?? '').toString(),
+          lastName: lastName,
+          phoneNumber: extractedPhone,
+          photoUrl: firebaseUser.photoURL ?? '',
+          authProviders: const ['google.com'],
+        );
+        if (existingDoc.exists) {
+          driverData.remove('createdAt');
+          driverData.remove('profileStatus');
+          driverData.remove('isPendingReview');
+          driverData.remove(DriverVerification.fieldProfileVerified);
+          driverData.remove(DriverVerification.fieldVehicleVerified);
+          driverData.remove(DriverVerification.fieldCanGoOnline);
+          driverData.remove('isActive');
+          driverData['authProviders'] = FieldValue.arrayUnion(['google.com']);
         }
         await driverDocRef.set(driverData, SetOptions(merge: true));
       }
@@ -867,24 +988,17 @@ class FirebaseAuthRepository implements AuthRepository {
         nameParts.length > 1 ? nameParts.sublist(1).join(' ') : '';
 
     if (isDriver) {
-      final data = {
-        ...appUser.toMap(),
-        'displayName': fullName.trim(),
-        'firstName': firstName,
-        'lastName': lastName,
-        'normalizedEmail': UniquenessService.normalizeEmail(trimmedEmail),
-        'authProviders': ['password'],
-        'profileStatus': DriverVerification.pendingOnboarding,
-        'isPendingReview': false,
-        DriverVerification.fieldStatus:
-            DriverVerification.pendingOnboarding,
-        DriverVerification.fieldProfileVerified: false,
-        DriverVerification.fieldVehicleVerified: false,
-        DriverVerification.fieldCanGoOnline: false,
-        'initialVehicleType': vehicleType,
-        'licenseNo': licenseNo,
-        'updatedAt': FieldValue.serverTimestamp(),
-      };
+      final data = _buildSafeNewDriverDoc(
+        uid: firebaseUser.uid,
+        email: trimmedEmail,
+        fullName: fullName.trim(),
+        firstName: firstName,
+        lastName: lastName,
+        phoneNumber: phoneNumber.trim(),
+        authProviders: const ['password'],
+        initialVehicleType: vehicleType,
+        licenseNo: licenseNo,
+      );
       await firestore
           .collection('drivers')
           .doc(firebaseUser.uid)
@@ -1551,35 +1665,32 @@ class FirebaseAuthRepository implements AuthRepository {
           if (selectedRole == UserRole.driver && !isHubApp) {
             final now = DateTime.now();
             final rawEmail = (firebaseUser.email ?? data['email'] ?? '').toString().trim();
-            final normEmail = UniquenessService.normalizeEmail(rawEmail);
             final displayName = (data['fullName'] ?? data['displayName'] ?? firebaseUser.displayName ?? '').toString().trim();
             final phone = (data['phoneNumber'] ?? data['phoneNumberE164'] ?? firebaseUser.phoneNumber ?? '').toString().trim();
             final photo = (data['photoUrl'] ?? data['photoURL'] ?? firebaseUser.photoURL ?? '').toString().trim();
 
-            final driverData = <String, dynamic>{
-              'uid': firebaseUser.uid,
-              'email': rawEmail,
-              'normalizedEmail': normEmail,
-              'displayName': displayName,
-              'fullName': displayName.isNotEmpty ? displayName : rawEmail,
-              'firstName': data['firstName'] ?? '',
-              'lastName': data['lastName'] ?? '',
-              'phoneNumber': phone,
-              if (phone.isNotEmpty) 'phoneNumberE164': phone,
-              'photoUrl': photo,
-              'role': 'driver',
-              'authProviders': data['authProviders'] ?? ['google.com', 'password'],
-              'profileStatus': DriverVerification.pendingOnboarding,
-              'verificationStatus': DriverVerification.pendingOnboarding,
-              'isPendingReview': false,
-              'isProfileVerified': false,
-              'isVehicleVerified': false,
-              'canGoOnline': false,
-              'isActive': false,
-              'createdAt': FieldValue.serverTimestamp(),
-              'updatedAt': FieldValue.serverTimestamp(),
-            };
-            await firestore.collection('drivers').doc(firebaseUser.uid).set(driverData, SetOptions(merge: true));
+            final driverData = _buildSafeNewDriverDoc(
+              uid: firebaseUser.uid,
+              email: rawEmail,
+              fullName: displayName.isNotEmpty ? displayName : rawEmail,
+              firstName: (data['firstName'] ?? '').toString(),
+              lastName: (data['lastName'] ?? '').toString(),
+              phoneNumber: phone,
+              photoUrl: photo,
+              authProviders: (data['authProviders'] is List)
+                  ? List<String>.from((data['authProviders'] as List).map((e) => e.toString()))
+                  : const ['google.com', 'password'],
+            );
+            try {
+              await firestore
+                  .collection('drivers')
+                  .doc(firebaseUser.uid)
+                  .set(driverData, SetOptions(merge: true));
+            } catch (e) {
+              debugPrint(
+                'FirebaseAuthRepository._fetchAppUser driver bootstrap error: $e',
+              );
+            }
             final driverUser = AppUser(
               uid: firebaseUser.uid,
               fullName: displayName.isNotEmpty ? displayName : rawEmail,
@@ -1824,7 +1935,6 @@ class FirebaseAuthRepository implements AuthRepository {
       final firstName = parts.isNotEmpty ? parts.first : '';
       final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : '';
       final rawEmail = (firebaseUser.email ?? '').trim();
-      final normEmail = UniquenessService.normalizeEmail(rawEmail);
 
       final appUser = AppUser(
         uid: firebaseUser.uid,
@@ -1840,24 +1950,20 @@ class FirebaseAuthRepository implements AuthRepository {
 
       if (firestore != null) {
         try {
-          await firestore.collection('drivers').doc(firebaseUser.uid).set({
-            ...appUser.toMap(),
-            'displayName': displayName,
-            'fullName': displayName.isNotEmpty ? displayName : rawEmail,
-            'firstName': firstName,
-            'lastName': lastName,
-            'normalizedEmail': normEmail,
-            'authProviders': FieldValue.arrayUnion(['google.com', 'password']),
-            'profileStatus': DriverVerification.pendingOnboarding,
-            'verificationStatus': DriverVerification.pendingOnboarding,
-            'isPendingReview': false,
-            'isProfileVerified': false,
-            'isVehicleVerified': false,
-            'canGoOnline': false,
-            'isActive': false,
-            'createdAt': FieldValue.serverTimestamp(),
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+          final safeDoc = _buildSafeNewDriverDoc(
+            uid: firebaseUser.uid,
+            email: rawEmail,
+            fullName: displayName.isNotEmpty ? displayName : rawEmail,
+            firstName: firstName,
+            lastName: lastName,
+            phoneNumber: firebaseUser.phoneNumber ?? '',
+            photoUrl: firebaseUser.photoURL ?? '',
+            authProviders: const ['google.com', 'password'],
+          );
+          await firestore
+              .collection('drivers')
+              .doc(firebaseUser.uid)
+              .set(safeDoc, SetOptions(merge: true));
         } catch (e) {
           debugPrint('FirebaseAuthRepository._fetchAppUser create driver error: $e');
         }
