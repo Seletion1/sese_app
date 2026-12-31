@@ -888,6 +888,23 @@
       "callableTrigger": {},
       "entryPoint": "verifyDriverFaceCheck"
     },
+    "claimWelcomeBonus": {
+      "platform": "gcfv2",
+      "availableMemoryMb": 256,
+      "timeoutSeconds": 30,
+      "minInstances": 0,
+      "maxInstances": 40,
+      "ingressSettings": null,
+      "concurrency": null,
+      "serviceAccountEmail": null,
+      "vpc": null,
+      "region": [
+        "us-central1"
+      ],
+      "labels": {},
+      "callableTrigger": {},
+      "entryPoint": "claimWelcomeBonus"
+    },
     "startDriverReadinessRide": {
       "platform": "gcfv2",
       "availableMemoryMb": 256,

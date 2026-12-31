@@ -429,14 +429,15 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
         if (!mounted) return;
         final data = snap.data();
         if (data != null) {
-          final referralCredits =
-              (data['referralBalance'] as num?)?.toDouble() ?? 0.0;
           final operationalCredits =
               (data['seseCredits'] as num?)?.toDouble() ?? 0.0;
           final negDebt =
               operationalCredits < 0 ? operationalCredits.abs() : 0.0;
           setState(() {
-            _availableSeseCredits = referralCredits;
+            // Strictly non-withdrawable Sese Credits (welcome / instant referral
+            // bonuses). Withdrawable Referral Credits stay separate on sesetech.com.
+            _availableSeseCredits =
+                operationalCredits > 0 ? operationalCredits : 0.0;
             _outstandingNegativeBalance = negDebt;
           });
         }
@@ -4858,62 +4859,99 @@ class _CustomerDispatchScreenState extends State<CustomerDispatchScreen> {
 
   Widget _buildSeseCreditsDiscountCard() {
     if (_availableSeseCredits <= 0) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final totalFare = _currentEstimatedFare;
     final discount = math.min(_availableSeseCredits, totalFare);
     final netFare = math.max(0.0, totalFare - discount);
+    String fmt(double naira) =>
+        SeseCurrencyFormatter.format(naira, currencyCode: 'NGN');
 
-    return Card(
+    return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      color: Colors.amber.shade50.withOpacity(0.8),
-      shape: RoundedRectangleBorder(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.amber.shade400, width: 1),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.card_giftcard, color: Colors.amber, size: 20),
-                const SizedBox(width: 8),
-                const Text(
-                  'Referral Balance Trip Discount',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black87),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.card_giftcard_outlined, color: cs.primary, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Welcome / Credit Discount',
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const Spacer(),
+              ),
+              Text(
+                '-${fmt(discount)}',
+                style: tt.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: cs.primary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Your non-withdrawable Sese Credits (${fmt(_availableSeseCredits)}) apply automatically at checkout.',
+            style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+          ),
+          if (discount > 0) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
                 Text(
-                  '-₦${discount.toStringAsFixed(2)}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.green),
+                  'Original Fare',
+                  style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                ),
+                Text(
+                  fmt(totalFare),
+                  style: tt.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    decoration: TextDecoration.lineThrough,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Welcome/Credit Discount',
+                  style: tt.bodySmall?.copyWith(color: cs.primary),
+                ),
+                Text(
+                  '-${fmt(discount)}',
+                  style: tt.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: cs.primary,
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            Text(
-              'Your available Referral Balance (₦${_availableSeseCredits.toStringAsFixed(2)}) will automatically apply as a Trip Discount at checkout.',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'To Pay',
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  fmt(netFare),
+                  style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ],
             ),
-            if (discount > 0) ...[
-              const Divider(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Estimated Fare:', style: TextStyle(fontSize: 12, color: Colors.black54)),
-                  Text('₦${totalFare.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Colors.black54, decoration: TextDecoration.lineThrough)),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Net Payable Fare:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.black87)),
-                  Text('₦${netFare.toStringAsFixed(2)}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87)),
-                ],
-              ),
-            ],
           ],
-        ),
+        ],
       ),
     );
   }

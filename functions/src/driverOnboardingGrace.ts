@@ -14,6 +14,7 @@ import {
   getDriverOnboardingConfig,
   isDriversLicenseIdType,
 } from "./driverOnboardingConfig";
+import { grantSignupBonusesIfEligible } from "./welcomeBonuses";
 
 const db = () => admin.firestore();
 
@@ -815,6 +816,21 @@ export const completeRoadsideDriverSignup = guardedOnCall<CompleteRoadsideDriver
         { merge: true }
       );
     });
+
+    // Idempotently credit first-time welcome / instant referral bonus to non-withdrawable Sese Credits.
+    try {
+      const userSnap = await db().collection("users").doc(driverId).get();
+      const referrerUid = String(
+        userSnap.data()?.referredBy ?? userSnap.data()?.referrerUid ?? ""
+      ).trim();
+      await grantSignupBonusesIfEligible({
+        uid: driverId,
+        role: "driver",
+        referrerUid: referrerUid || null,
+      });
+    } catch (e) {
+      console.warn(`completeRoadsideDriverSignup[${driverId}] welcome bonus grant skipped:`, e);
+    }
 
     return {
       success: true,

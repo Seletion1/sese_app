@@ -201,7 +201,13 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _mapboxWebTokenCtrl = TextEditingController();
 
   // Financial System Parameters Controllers (/system_configs/financials)
-  final _minWalletBalanceToOnlineCtrl = TextEditingController(text: '1.0');
+  final _minWalletBalanceToOnlineCtrl = TextEditingController(text: '0.00');
+  final _welcomeBonusDriverCtrl = TextEditingController(text: '1000.00');
+  final _welcomeBonusCustomerCtrl = TextEditingController(text: '500.00');
+  final _referralInstantBonusReferrerCtrl = TextEditingController(text: '500.00');
+  final _referralInstantBonusCustomerCtrl = TextEditingController(text: '500.00');
+  final _referralInstantBonusDriverCtrl = TextEditingController(text: '500.00');
+  bool _referralBonusReplacesWelcome = true;
   final _minTopUpAmountCtrl = TextEditingController(text: '1300');
   final _maxTopUpAmountCtrl = TextEditingController(text: '20000');
   final _maxDailyTopUpsCtrl = TextEditingController(text: '3');
@@ -325,6 +331,11 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _dispatchStandardReferralDurationDaysCtrl.dispose();
     _dispatchAdminReferralDurationDaysCtrl.dispose();
     _minWalletBalanceToOnlineCtrl.dispose();
+    _welcomeBonusDriverCtrl.dispose();
+    _welcomeBonusCustomerCtrl.dispose();
+    _referralInstantBonusReferrerCtrl.dispose();
+    _referralInstantBonusCustomerCtrl.dispose();
+    _referralInstantBonusDriverCtrl.dispose();
     _minTopUpAmountCtrl.dispose();
     _maxTopUpAmountCtrl.dispose();
     _maxDailyTopUpsCtrl.dispose();
@@ -620,6 +631,12 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       _motorcycleMinCtrl.text =
           vehicleRec.motorcycleMinDistanceKm.toString();
       _minWalletBalanceToOnlineCtrl.text = finConfig.minWalletBalanceToOnline.toStringAsFixed(2);
+      _welcomeBonusDriverCtrl.text = finConfig.welcomeBonusDriver.toStringAsFixed(2);
+      _welcomeBonusCustomerCtrl.text = finConfig.welcomeBonusCustomer.toStringAsFixed(2);
+      _referralInstantBonusReferrerCtrl.text = finConfig.referralInstantBonusReferrer.toStringAsFixed(2);
+      _referralInstantBonusCustomerCtrl.text = finConfig.referralInstantBonusCustomer.toStringAsFixed(2);
+      _referralInstantBonusDriverCtrl.text = finConfig.referralInstantBonusDriver.toStringAsFixed(2);
+      _referralBonusReplacesWelcome = finConfig.referralBonusReplacesWelcome;
       _minTopUpAmountCtrl.text = finConfig.minTopUpAmount.toStringAsFixed(0);
       _maxTopUpAmountCtrl.text = finConfig.maxTopUpAmount.toStringAsFixed(0);
       _maxDailyTopUpsCtrl.text = finConfig.maxDailyTopUps.toString();
@@ -865,7 +882,18 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       await const FinancialConfigService().saveConfig(
         FinancialConfig(
           minWalletBalanceToOnline:
-              double.tryParse(_minWalletBalanceToOnlineCtrl.text.trim()) ?? 1.0,
+              double.tryParse(_minWalletBalanceToOnlineCtrl.text.trim()) ?? 0.0,
+          welcomeBonusDriver:
+              double.tryParse(_welcomeBonusDriverCtrl.text.trim()) ?? 1000.0,
+          welcomeBonusCustomer:
+              double.tryParse(_welcomeBonusCustomerCtrl.text.trim()) ?? 500.0,
+          referralInstantBonusReferrer:
+              double.tryParse(_referralInstantBonusReferrerCtrl.text.trim()) ?? 500.0,
+          referralInstantBonusCustomer:
+              double.tryParse(_referralInstantBonusCustomerCtrl.text.trim()) ?? 500.0,
+          referralInstantBonusDriver:
+              double.tryParse(_referralInstantBonusDriverCtrl.text.trim()) ?? 500.0,
+          referralBonusReplacesWelcome: _referralBonusReplacesWelcome,
           minTopUpAmount: parsedMinTopUp,
           maxTopUpAmount: parsedMaxTopUp,
           maxDailyTopUps: parsedMaxDailyTopUps,
@@ -2032,6 +2060,80 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     value: _enforceTopUpFrequencyLimits,
                     onChanged: (val) {
                       setState(() => _enforceTopUpFrequencyLimits = val);
+                    },
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _welcomeBonusDriverCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Welcome Bonus (Driver)',
+                      prefixText: '₦ ',
+                      helperText: 'Non-withdrawable Sese Credits (default ₦1,000)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _welcomeBonusCustomerCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Welcome Bonus (Customer)',
+                      prefixText: '₦ ',
+                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _referralInstantBonusReferrerCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Instant Referral (Referrer)',
+                      prefixText: '₦ ',
+                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _referralInstantBonusCustomerCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Instant Referral (Customer)',
+                      prefixText: '₦ ',
+                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 220,
+                  child: TextFormField(
+                    controller: _referralInstantBonusDriverCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Instant Referral (Driver)',
+                      prefixText: '₦ ',
+                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 320,
+                  child: SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Referral Bonus Replaces Welcome Bonus'),
+                    subtitle: const Text(
+                      'When ON (default), referred drivers receive Instant Referral Bonus instead of double-stacking with Welcome Bonus',
+                    ),
+                    value: _referralBonusReplacesWelcome,
+                    onChanged: (val) {
+                      setState(() => _referralBonusReplacesWelcome = val);
                     },
                   ),
                 ),

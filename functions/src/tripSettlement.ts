@@ -8,6 +8,28 @@ export function nairaToKobo(naira: number): number {
   return Math.round(naira * 100);
 }
 
+/**
+ * Pure, server-authoritative customer Sese Credits discount calculator.
+ * Never trusts client-sent discount amounts: caps discount at min(baseFare, availableSeseCredits).
+ *
+ * Example: Trip Fare = ₦2,500, Bonus Credits = ₦500 ->
+ *   originalFare = 2500, discountAmount = 500, amountToPay = 2000.
+ */
+export function computeCustomerCreditDiscount(params: {
+  baseFare: number;
+  availableSeseCredits: number;
+  applyCredits: boolean;
+}): { originalFare: number; discountAmount: number; amountToPay: number } {
+  const originalFare = Math.max(0, Number(params.baseFare.toFixed(2)));
+  if (!params.applyCredits || originalFare <= 0) {
+    return { originalFare, discountAmount: 0, amountToPay: originalFare };
+  }
+  const usableCredits = Math.max(0, Number(params.availableSeseCredits.toFixed(2)));
+  const discountAmount = Number(Math.min(originalFare, usableCredits).toFixed(2));
+  const amountToPay = Number(Math.max(0, originalFare - discountAmount).toFixed(2));
+  return { originalFare, discountAmount, amountToPay };
+}
+
 export interface FinancialMutationLog {
   tripId?: string;
   type: string;
@@ -346,6 +368,107 @@ export async function handleTripCompletion(
         amountKobo: -commissionDebitKobo,
         currency: "NGN",
         note: `Platform commission fee for trip ${tripId}`,
+        timestamp: Date.now(),
+        stage: "completion",
+      });
+    }
+
+    // 2b. Platform Discount Reimbursement to Driver (Atomic, Idempotent)
+    // When a customer applied non-withdrawable Sese Credits (e.g. ₦500 off a ₦2,500 trip),
+    // the customer pays ₦2,000 and the platform credits the ₦500 difference into the
+    // driver's Sese Credits in this same atomic transaction so the driver receives full ₦2,500 value.
+    const creditDiscountApplied = Math.max(
+      0,
+      Number(
+        liveTrip.creditDiscountApplied ??
+          liveTrip.seseCreditsDiscount ??
+          after["creditDiscountApplied"] ??
+          after["seseCreditsDiscount"] ??
+          0
+      )
+    );
+    const discountReimburseKobo = nairaToKobo(creditDiscountApplied);
+    if (discountReimburseKobo > 0) {
+      // Atomic debit of customer's non-withdrawable Sese Credits (idempotent per tripId)
+      if (custWalletRef && custWalletSnap) {
+        const custDebitTxRef = custWalletRef
+          .collection("transactions")
+          .doc(`${tripId}_welcome_bonus_discount`);
+        const liveCustCredits =
+          typeof custWalletSnap.data()?.seseCredits === "number"
+            ? (custWalletSnap.data()!.seseCredits as number)
+            : 0;
+        const actualCustDebit = Math.min(
+          creditDiscountApplied,
+          Math.max(0, liveCustCredits)
+        );
+        if (actualCustDebit > 0) {
+          tx.set(
+            custWalletRef,
+            {
+              userId: customerId,
+              seseCredits: admin.firestore.FieldValue.increment(-actualCustDebit),
+              currency: "NGN",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          const custDebitKobo = nairaToKobo(actualCustDebit);
+          tx.set(custDebitTxRef, {
+            type: "welcome_bonus_discount",
+            role: "customer",
+            uid: customerId,
+            userId: customerId,
+            amount: -custDebitKobo,
+            amountKobo: -custDebitKobo,
+            amountNaira: -actualCustDebit,
+            tripId,
+            ...(orderCode ? { orderCode, displayOrderId: orderCode } : {}),
+            currency: "NGN",
+            note: `Sese Credits discount applied to trip ${orderDisplayLabel}`,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+      }
+      tx.set(
+        driverWalletRef,
+        {
+          userId: driverId,
+          seseCredits: admin.firestore.FieldValue.increment(creditDiscountApplied),
+          currency: "NGN",
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      const driverSeqId = (driverData.sequentialId as string | undefined) || null;
+      const reimburseTxRef = driverWalletRef
+        .collection("transactions")
+        .doc(`${tripId}_platform_discount_reimbursement`);
+      tx.set(reimburseTxRef, {
+        type: "platform_discount_reimbursement",
+        role: "driver",
+        sequentialId: driverSeqId,
+        userId: driverSeqId || driverId,
+        uid: driverId,
+        amount: discountReimburseKobo,
+        amountKobo: discountReimburseKobo,
+        amountNaira: creditDiscountApplied,
+        tripId,
+        ...(orderCode ? { orderCode, displayOrderId: orderCode } : {}),
+        currency: "NGN",
+        note: `Platform reimbursement for customer credit discount on trip ${orderDisplayLabel}`,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      persistFinancialAuditLogInTx(tx, {
+        tripId,
+        type: "platform_discount_reimbursement",
+        accountId: driverId,
+        amountNaira: creditDiscountApplied,
+        amountKobo: discountReimburseKobo,
+        currency: "NGN",
+        note: `Platform reimbursement for ₦${creditDiscountApplied} customer credit discount on trip ${tripId}`,
         timestamp: Date.now(),
         stage: "completion",
       });

@@ -113,6 +113,8 @@ export {
   verifyDriverFaceCheck,
 } from "./riskFaceCheck";
 
+export { claimWelcomeBonus } from "./welcomeBonuses";
+
 export {
   startDriverReadinessRide,
   saveDriverReadinessPreflight,

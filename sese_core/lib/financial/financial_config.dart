@@ -10,8 +10,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 /// and zero transfers.
 class FinancialConfig {
   /// Minimum dispatch credit balance required for a driver to go ONLINE
-  /// and receive dispatches. Default ₦1.00.
-  /// Minimum Sese Credits required for a driver to go online and receive offers.
+  /// and receive dispatches. Default ₦0.00 (Hub-configurable; below 0 blocks dispatch).
   final double minWalletBalanceToOnline;
 
   /// Alias for non-financial credit terminology.
@@ -50,8 +49,27 @@ class FinancialConfig {
   /// Maximum daily referral cash-out limit. Default ₦20,000.00.
   final double maxDailyReferralCashOutNaira;
 
+  /// First-time direct signup welcome bonus for Drivers (NGN base, non-withdrawable Sese Credits). Default ₦1,000.
+  final double welcomeBonusDriver;
+
+  /// First-time direct signup welcome bonus for Customers (NGN base, non-withdrawable Sese Credits). Default ₦500.
+  final double welcomeBonusCustomer;
+
+  /// Instant referral bonus credited to the Referrer (NGN base, non-withdrawable Sese Credits). Default ₦500.
+  final double referralInstantBonusReferrer;
+
+  /// Instant referral bonus credited to the referred Customer (NGN base, non-withdrawable Sese Credits). Default ₦500.
+  final double referralInstantBonusCustomer;
+
+  /// Instant referral bonus credited to the referred Driver (NGN base, non-withdrawable Sese Credits). Default ₦500.
+  final double referralInstantBonusDriver;
+
+  /// When true (default), a referred driver receives `referralInstantBonusDriver`
+  /// instead of stacking with `welcomeBonusDriver`.
+  final bool referralBonusReplacesWelcome;
+
   const FinancialConfig({
-    this.minWalletBalanceToOnline = 1.0,
+    this.minWalletBalanceToOnline = 0.0,
     this.minTopUpAmount = 1300.0,
     this.maxTopUpAmount = 20000.0,
     this.maxDailyTopUps = 3,
@@ -63,6 +81,12 @@ class FinancialConfig {
     this.agentReferralDurationDays = 547,
     this.minReferralCashOutNaira = 5000.0,
     this.maxDailyReferralCashOutNaira = 20000.0,
+    this.welcomeBonusDriver = 1000.0,
+    this.welcomeBonusCustomer = 500.0,
+    this.referralInstantBonusReferrer = 500.0,
+    this.referralInstantBonusCustomer = 500.0,
+    this.referralInstantBonusDriver = 500.0,
+    this.referralBonusReplacesWelcome = true,
   });
 
   factory FinancialConfig.fromMap(Map<String, dynamic>? map) {
@@ -79,7 +103,7 @@ class FinancialConfig {
     return FinancialConfig(
       minWalletBalanceToOnline: (map['minCreditUnitsToOnline'] is num)
           ? (map['minCreditUnitsToOnline'] as num).toDouble()
-          : d('minWalletBalanceToOnline', 1.0),
+          : d('minWalletBalanceToOnline', 0.0),
       minTopUpAmount: minTopUp,
       maxTopUpAmount: maxTopUp,
       maxDailyTopUps: i('maxDailyTopUps', 3).clamp(0, 100),
@@ -91,6 +115,20 @@ class FinancialConfig {
       agentReferralDurationDays: i('agentReferralDurationDays', 547),
       minReferralCashOutNaira: d('minReferralCashOutNaira', 5000.0),
       maxDailyReferralCashOutNaira: d('maxDailyReferralCashOutNaira', 20000.0),
+      welcomeBonusDriver:
+          d('welcomeBonusDriver', 1000.0).clamp(0.0, 1000000.0).toDouble(),
+      welcomeBonusCustomer:
+          d('welcomeBonusCustomer', 500.0).clamp(0.0, 1000000.0).toDouble(),
+      referralInstantBonusReferrer: d('referralInstantBonusReferrer', 500.0)
+          .clamp(0.0, 1000000.0)
+          .toDouble(),
+      referralInstantBonusCustomer: d('referralInstantBonusCustomer', 500.0)
+          .clamp(0.0, 1000000.0)
+          .toDouble(),
+      referralInstantBonusDriver: d('referralInstantBonusDriver', 500.0)
+          .clamp(0.0, 1000000.0)
+          .toDouble(),
+      referralBonusReplacesWelcome: b('referralBonusReplacesWelcome', true),
     );
   }
 
@@ -108,6 +146,12 @@ class FinancialConfig {
         'agentReferralDurationDays': agentReferralDurationDays,
         'minReferralCashOutNaira': minReferralCashOutNaira,
         'maxDailyReferralCashOutNaira': maxDailyReferralCashOutNaira,
+        'welcomeBonusDriver': welcomeBonusDriver,
+        'welcomeBonusCustomer': welcomeBonusCustomer,
+        'referralInstantBonusReferrer': referralInstantBonusReferrer,
+        'referralInstantBonusCustomer': referralInstantBonusCustomer,
+        'referralInstantBonusDriver': referralInstantBonusDriver,
+        'referralBonusReplacesWelcome': referralBonusReplacesWelcome,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
@@ -124,6 +168,12 @@ class FinancialConfig {
     int? agentReferralDurationDays,
     double? minReferralCashOutNaira,
     double? maxDailyReferralCashOutNaira,
+    double? welcomeBonusDriver,
+    double? welcomeBonusCustomer,
+    double? referralInstantBonusReferrer,
+    double? referralInstantBonusCustomer,
+    double? referralInstantBonusDriver,
+    bool? referralBonusReplacesWelcome,
   }) {
     return FinancialConfig(
       minWalletBalanceToOnline:
@@ -146,6 +196,16 @@ class FinancialConfig {
           minReferralCashOutNaira ?? this.minReferralCashOutNaira,
       maxDailyReferralCashOutNaira:
           maxDailyReferralCashOutNaira ?? this.maxDailyReferralCashOutNaira,
+      welcomeBonusDriver: welcomeBonusDriver ?? this.welcomeBonusDriver,
+      welcomeBonusCustomer: welcomeBonusCustomer ?? this.welcomeBonusCustomer,
+      referralInstantBonusReferrer:
+          referralInstantBonusReferrer ?? this.referralInstantBonusReferrer,
+      referralInstantBonusCustomer:
+          referralInstantBonusCustomer ?? this.referralInstantBonusCustomer,
+      referralInstantBonusDriver:
+          referralInstantBonusDriver ?? this.referralInstantBonusDriver,
+      referralBonusReplacesWelcome:
+          referralBonusReplacesWelcome ?? this.referralBonusReplacesWelcome,
     );
   }
 }

@@ -103,10 +103,10 @@ class DriverReadinessService {
           : 0.0;
       final rawMin =
           fData['minCreditUnitsToOnline'] ?? fData['minWalletBalanceToOnline'];
-      final minBal = rawMin is num ? rawMin.toDouble() : 1.0;
+      final minBal = rawMin is num ? rawMin.toDouble() : 0.0;
       return (ok: balance >= minBal, balance: balance, minBalance: minBal);
     } catch (_) {
-      return (ok: false, balance: 0.0, minBalance: 1.0);
+      return (ok: false, balance: 0.0, minBalance: 0.0);
     }
   }
 

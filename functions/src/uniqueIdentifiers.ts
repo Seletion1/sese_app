@@ -31,6 +31,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { requireAccountActive, guardedOnCall, hubAdminOnCall } from "./accountGuard";
 import { assertHubStaffOrAdmin } from "./verification";
 import { writeOperationalAuditLog } from "./auditLogs";
+import { grantSignupBonusesIfEligible } from "./welcomeBonuses";
 
 const db = () => admin.firestore();
 
@@ -640,6 +641,22 @@ export const registerUser = guardedOnCall<RegisterUserData>(async (request) => {
       );
     }
   });
+
+  if (!reserveOnly) {
+    try {
+      const userSnap = await db().collection("users").doc(uid).get();
+      const referrerUid = String(
+        userSnap.data()?.referredBy ?? userSnap.data()?.referrerUid ?? ""
+      ).trim();
+      await grantSignupBonusesIfEligible({
+        uid,
+        role: role === "driver" ? "driver" : "customer",
+        referrerUid: referrerUid || null,
+      });
+    } catch (e) {
+      console.warn(`registerUser[${uid}] welcome bonus grant skipped:`, e);
+    }
+  }
 
   return {
     success: true,

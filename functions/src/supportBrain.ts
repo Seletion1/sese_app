@@ -32,7 +32,7 @@ export const DEFAULT_MAX_DAILY_TOPUPS = 3;
 export const DEFAULT_TOPUP_COOLDOWN_MINUTES = 60;
 
 /** Driver online minimum balance rule (overridden live by system_configs/financials). */
-export const MIN_WALLET_TO_ONLINE = 1.0; // ₦1.00
+export const MIN_WALLET_TO_ONLINE = 0.0; // ₦0.00
 
 export interface LiveHubPolicySnapshot {
   minTopUpAmount: number;

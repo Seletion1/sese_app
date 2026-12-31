@@ -1295,41 +1295,37 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     }
   }
 
-  // Lookup available referralBalance for automatic Trip Discount
+  // Lookup available non-withdrawable Sese Credits (welcome / instant referral bonuses)
+  // for automatic checkout discount. Never touches withdrawable `referralBalance`.
   let availableSeseCredits = 0;
   try {
     const custWalletSnap = await custWalletRef.get();
     if (custWalletSnap.exists) {
       const wData = custWalletSnap.data()!;
-      if (typeof wData.referralBalance === "number" && wData.referralBalance > 0) {
-        availableSeseCredits = wData.referralBalance;
-      }
-    }
-    if (availableSeseCredits <= 0) {
-      const custUserSnap = await db().collection("users").doc(customerId).get();
-      if (custUserSnap.exists) {
-        const uData = custUserSnap.data()!;
-        if (typeof uData.referralBalance === "number" && uData.referralBalance > 0) {
-          availableSeseCredits = uData.referralBalance;
-        }
+      if (typeof wData.seseCredits === "number" && wData.seseCredits > 0) {
+        availableSeseCredits = wData.seseCredits;
       }
     }
   } catch (e) {
-    console.warn(`createTrip: referralBalance lookup warning: ${e}`);
+    console.warn(`createTrip: seseCredits lookup warning: ${e}`);
   }
 
-  const applySeseCredits = (d as any).useSeseCredits !== false && (d as any).applySeseCredits !== false;
+  const applySeseCredits =
+    (d as any).useSeseCredits !== false &&
+    (d as any).applySeseCredits !== false &&
+    (d as any).applyCredits !== false;
   let seseCreditsDiscount = 0;
-  if (applySeseCredits && availableSeseCredits > 0) {
+  if (applySeseCredits && availableSeseCredits > 0 && paymentMode !== "receiver_pays") {
     seseCreditsDiscount = Number(Math.min(availableSeseCredits, totalFare).toFixed(2));
   }
+  const fareAfterDiscount = Number(Math.max(0, totalFare - seseCreditsDiscount).toFixed(2));
 
   if (seseCreditsDiscount > 0) {
     if (cashToCollect > 0) {
-      cashToCollect = Math.max(0, cashToCollect - seseCreditsDiscount);
+      cashToCollect = Math.max(0, Number((cashToCollect - seseCreditsDiscount).toFixed(2)));
     }
     if (senderCashToCollect > 0) {
-      senderCashToCollect = Math.max(0, senderCashToCollect - seseCreditsDiscount);
+      senderCashToCollect = Math.max(0, Number((senderCashToCollect - seseCreditsDiscount).toFixed(2)));
     }
   }
 
@@ -1537,6 +1533,9 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     paymentMethod,
     paymentMode,
     walletCoverageAmount,
+    originalFare: totalFare,
+    creditDiscountApplied: seseCreditsDiscount,
+    fareAfterDiscount,
     seseCreditsDiscount,
     referralDiscount: seseCreditsDiscount,
     cashToCollect,
@@ -1836,7 +1835,7 @@ async function getMinWalletBalanceToOnline(): Promise<number> {
     const raw = snap.data()?.minCreditUnitsToOnline ?? snap.data()?.minWalletBalanceToOnline;
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   } catch (_) {}
-  return 1.00;
+  return 0.00;
 }
 
 async function findNearestDrivers(

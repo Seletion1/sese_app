@@ -131,7 +131,7 @@ async function getMinWalletBalanceToOnline(): Promise<number> {
       snap.data()?.minWalletBalanceToOnline;
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   } catch (_) {}
-  return 1.0;
+  return 0.0;
 }
 
 function isDriverApproved(driverData: Record<string, unknown>): boolean {
