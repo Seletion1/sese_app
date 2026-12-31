@@ -278,13 +278,32 @@ export const evaluateDriverFaceCheck = guardedOnCall<{
       : null;
 
   const driverRef = db().collection("drivers").doc(uid);
+  const userRef = db().collection("users").doc(uid);
   const walletRef = db().collection("wallets").doc(uid);
 
-  const [config, driverSnap, walletSnap] = await Promise.all([
+  const [config, driverSnap, userSnap, walletSnap] = await Promise.all([
     getDriverOnboardingConfig(),
     driverRef.get(),
+    userRef.get(),
     walletRef.get(),
   ]);
+
+  const u = (userSnap.exists ? (userSnap.data() ?? {}) : {}) as Record<string, unknown>;
+  const d = (driverSnap.exists ? (driverSnap.data() ?? {}) : {}) as Record<string, unknown>;
+
+  // Server-only review/test account exemption (non-writable by clients in firestore.rules)
+  if (d.exemptFromFaceCheck === true || u.exemptFromFaceCheck === true) {
+    return {
+      required: false,
+      exempt: true,
+      escalated: false,
+      triggerCode: null,
+      reasonMessage: "",
+      cooldownActive: false,
+      failedAttempts: 0,
+      maxRetries: MAX_RETRIES_BEFORE_ESCALATION,
+    };
+  }
 
   if (!driverSnap.exists) {
     return {
@@ -298,7 +317,6 @@ export const evaluateDriverFaceCheck = guardedOnCall<{
     };
   }
 
-  const d = (driverSnap.data() ?? {}) as Record<string, unknown>;
   const w = (walletSnap.data() ?? {}) as Record<string, unknown>;
 
   // Only trigger face checks for drivers who already have a reference photo on file
@@ -527,6 +545,23 @@ export const verifyDriverFaceCheck = guardedOnCall<{
   const uid = request.auth.uid;
   await requireAccountActive(uid, "driver");
 
+  const driverRef = db().collection("drivers").doc(uid);
+  const userRef = db().collection("users").doc(uid);
+  const [snap, userSnap] = await Promise.all([driverRef.get(), userRef.get()]);
+  const d = (snap.exists ? (snap.data() ?? {}) : {}) as Record<string, unknown>;
+  const u = (userSnap.exists ? (userSnap.data() ?? {}) : {}) as Record<string, unknown>;
+
+  if (d.exemptFromFaceCheck === true || u.exemptFromFaceCheck === true) {
+    return {
+      required: false,
+      exempt: true,
+      passed: true,
+      escalated: false,
+      remainingRetries: MAX_RETRIES_BEFORE_ESCALATION,
+      message: "Account is exempt from face verification.",
+    };
+  }
+
   const data = request.data ?? ({} as { livePhotoUrl: string });
   const livePhotoUrl = String(data.livePhotoUrl ?? "").trim();
   if (!livePhotoUrl.startsWith("https://") && !livePhotoUrl.startsWith("gs://")) {
@@ -537,12 +572,9 @@ export const verifyDriverFaceCheck = guardedOnCall<{
   const triggerReason =
     String(data.triggerReason ?? data.triggerCode ?? "Risk check").trim().slice(0, 160);
 
-  const driverRef = db().collection("drivers").doc(uid);
-  const snap = await driverRef.get();
   if (!snap.exists) {
     throw new HttpsError("not-found", "Driver profile not found.");
   }
-  const d = (snap.data() ?? {}) as Record<string, unknown>;
   const referenceUrl = String(
     d.selfieUrl ?? d.photoUrl ?? d.idFrontUrl ?? ""
   ).trim();

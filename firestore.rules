@@ -900,7 +900,9 @@ service cloud.firestore {
               'readinessCompleted', 'readinessCompletedAt', 'readinessCompletedBy',
               'readinessAttempts', 'readinessRejections', 'readinessActiveRideId',
               'readinessRetryAvailableAt', 'readinessPreflight',
-              'readinessConsecutiveMisses', 'readinessPaused'
+              'readinessConsecutiveMisses', 'readinessPaused',
+              // Server-only face-check exemption flag (set exclusively via Admin SDK)
+              'exemptFromFaceCheck'
             ]);
       }
 
@@ -952,7 +954,8 @@ service cloud.firestore {
           'readinessCompleted', 'readinessCompletedAt', 'readinessCompletedBy',
           'readinessAttempts', 'readinessRejections', 'readinessActiveRideId',
           'readinessRetryAvailableAt', 'readinessPreflight',
-          'readinessConsecutiveMisses', 'readinessPaused'
+          'readinessConsecutiveMisses', 'readinessPaused',
+          'exemptFromFaceCheck'
         ]));
       // Owner may update their profile, but cannot self-approve verification, alter safety/ratings, or write underage driver records
       allow update: if request.resource.data.get('isMinor', false) != true &&
@@ -1328,7 +1331,9 @@ service cloud.firestore {
               // Emergency contacts are server-managed via Cloud Functions
               // (`upsertEmergencyContact`, `deleteEmergencyContact`,
               // `respondEmergencyContactRequest`) to prevent client spoofing.
-              'sosEmergencyContacts'
+              'sosEmergencyContacts',
+              // Server-only face-check exemption flag (set exclusively via Admin SDK)
+              'exemptFromFaceCheck'
             ]);
       }
 
@@ -1365,7 +1370,8 @@ service cloud.firestore {
         (!request.resource.data.keys().hasAny([
           'referralBalance', 'lockedReferralBalance', 'splitStats', 'pinLock',
           'complianceBlocked', 'complianceBlockedReason', 'isHubStaff', 'status',
-          'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode'
+          'linkedUid', 'paystackAuthorizationCode', 'paystackAuthCode',
+          'exemptFromFaceCheck'
         ]));
       // Owner may update their profile, but cannot wipe debt, self-unsuspend, alter completed trips, or violate role-based age rules
       allow update: if isNotUnderageDriverOrCommercial(request.resource.data) &&
