@@ -191,11 +191,12 @@ class ReferralHubScreen extends StatelessWidget {
                       cfg.enabled &&
                       credits >= cfg.minAmount;
                   final remaining = (cfg.minAmount - credits).clamp(0.0, cfg.minAmount);
+                  final cs = Theme.of(context).colorScheme;
                   return Card(
-                    color: Colors.amber.shade50.withValues(alpha: 0.9),
+                    elevation: 0,
+                    color: cs.primaryContainer,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: Colors.amber.shade300, width: 1),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -207,32 +208,37 @@ class ReferralHubScreen extends StatelessWidget {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: Colors.amber.shade100,
+                                  color: cs.primary.withValues(alpha: 0.16),
                                   shape: BoxShape.circle,
                                 ),
-                                child: const Icon(Icons.card_giftcard,
-                                    color: Colors.amber, size: 28),
+                                child: Icon(Icons.card_giftcard,
+                                    color: cs.primary, size: 28),
                               ),
                               const SizedBox(width: 16),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text(
-                                      'Available Referral Balance',
+                                    Text(
+                                      Localizations.localeOf(context)
+                                              .languageCode
+                                              .startsWith('fr')
+                                          ? 'Solde Parrainage / Bonus'
+                                          : 'Referral / Bonus Balance',
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w500,
-                                        color: Colors.black54,
+                                        color: cs.onPrimaryContainer
+                                            .withValues(alpha: 0.78),
                                       ),
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
                                       '₦${credits.toStringAsFixed(2)}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 26,
                                         fontWeight: FontWeight.bold,
-                                        color: Colors.black87,
+                                        color: cs.onPrimaryContainer,
                                       ),
                                     ),
                                   ],

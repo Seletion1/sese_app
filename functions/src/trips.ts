@@ -1295,19 +1295,19 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
     }
   }
 
-  // Lookup available non-withdrawable Sese Credits (welcome / instant referral bonuses)
-  // for automatic checkout discount. Never touches withdrawable `referralBalance`.
+  // Lookup available Referral / Bonus Balance (unified referral commissions
+  // and welcome/instant bonuses) for automatic checkout discount.
   let availableSeseCredits = 0;
   try {
     const custWalletSnap = await custWalletRef.get();
     if (custWalletSnap.exists) {
       const wData = custWalletSnap.data()!;
-      if (typeof wData.seseCredits === "number" && wData.seseCredits > 0) {
-        availableSeseCredits = wData.seseCredits;
+      if (typeof wData.referralBalance === "number" && wData.referralBalance > 0) {
+        availableSeseCredits = wData.referralBalance;
       }
     }
   } catch (e) {
-    console.warn(`createTrip: seseCredits lookup warning: ${e}`);
+    console.warn(`createTrip: referralBalance lookup warning: ${e}`);
   }
 
   const applySeseCredits =
@@ -1711,7 +1711,7 @@ export const createTrip = guardedOnCall<CreateTripData>(async (request) => {
         orderCode: allocatedOrderCode,
         displayOrderId: allocatedOrderCode,
         currency: "NGN",
-        note: `Referral Balance applied as Trip Discount on trip ${allocatedOrderCode}`,
+        note: `Referral / Bonus Balance applied as Trip Discount on trip ${allocatedOrderCode}`,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
@@ -2851,12 +2851,21 @@ export const acceptTrip = guardedOnCall(async (request) => {
       }
     }
 
-    // Low balance guard: Drivers with seseCredits below minWalletBalanceToOnline (< 1.00) cannot accept trips.
+    // Low balance guard: Allow accepting trips whenever referralBonusBalance > 0
+    // (even if seseCredits < 0). Block only when referralBonusBalance <= 0 AND seseCredits < minBalance.
     const walletDoc = await tx.get(db().collection("wallets").doc(driverId));
+    const userBalDoc = await tx.get(db().collection("users").doc(driverId));
     const wData = walletDoc.exists ? (walletDoc.data() ?? {}) : {};
+    const uBalData = userBalDoc.exists ? (userBalDoc.data() ?? {}) : {};
     const driverCredits = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
+    const driverReferralBonus =
+      typeof wData.referralBalance === "number"
+        ? wData.referralBalance
+        : typeof uBalData.referralBalance === "number"
+          ? uBalData.referralBalance
+          : 0;
     const minBalance = await getMinWalletBalanceToOnline();
-    if (driverCredits < minBalance) {
+    if (driverReferralBonus <= 0 && driverCredits < minBalance) {
       throw new HttpsError(
         "failed-precondition",
         "Your balance is low. Please top up to accept trips."
@@ -4587,12 +4596,23 @@ export const submitBid = guardedOnCall(async (request) => {
     );
   }
 
-  // Low balance guard: Drivers with seseCredits below minWalletBalanceToOnline (< 1.00) cannot submit bids.
-  const walletDoc = await db().collection("wallets").doc(driverId).get();
+  // Low balance guard: Allow bidding whenever referralBonusBalance > 0 (even if seseCredits < 0).
+  // Block only when referralBonusBalance <= 0 AND seseCredits < minBalance.
+  const [walletDoc, userBalDoc] = await Promise.all([
+    db().collection("wallets").doc(driverId).get(),
+    db().collection("users").doc(driverId).get(),
+  ]);
   const wData = walletDoc.exists ? (walletDoc.data() ?? {}) : {};
+  const uBalData = userBalDoc.exists ? (userBalDoc.data() ?? {}) : {};
   const driverCredits = typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
+  const driverReferralBonus =
+    typeof wData.referralBalance === "number"
+      ? wData.referralBalance
+      : typeof uBalData.referralBalance === "number"
+        ? uBalData.referralBalance
+        : 0;
   const minBalance = await getMinWalletBalanceToOnline();
-  if (driverCredits < minBalance) {
+  if (driverReferralBonus <= 0 && driverCredits < minBalance) {
     throw new HttpsError(
       "failed-precondition",
       "Your balance is low. Please top up to accept trips."

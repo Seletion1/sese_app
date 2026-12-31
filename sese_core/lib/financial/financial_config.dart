@@ -68,6 +68,16 @@ class FinancialConfig {
   /// instead of stacking with `welcomeBonusDriver`.
   final bool referralBonusReplacesWelcome;
 
+  /// Percentage (0–100) of driver trip commission deducted from
+  /// `Referral / Bonus Balance` (default 50%). The remainder (`100 - P`) is
+  /// deducted from `Sese Credits`.
+  final double bonusReferralCommissionSplitPercent;
+
+  /// Computed percentage (0–100) of driver trip commission deducted from
+  /// `Sese Credits` (`100 - bonusReferralCommissionSplitPercent`, default 50%).
+  double get seseCreditCommissionSplitPercent =>
+      (100.0 - bonusReferralCommissionSplitPercent).clamp(0.0, 100.0).toDouble();
+
   const FinancialConfig({
     this.minWalletBalanceToOnline = 0.0,
     this.minTopUpAmount = 1300.0,
@@ -87,6 +97,7 @@ class FinancialConfig {
     this.referralInstantBonusCustomer = 500.0,
     this.referralInstantBonusDriver = 500.0,
     this.referralBonusReplacesWelcome = true,
+    this.bonusReferralCommissionSplitPercent = 50.0,
   });
 
   factory FinancialConfig.fromMap(Map<String, dynamic>? map) {
@@ -129,6 +140,10 @@ class FinancialConfig {
           .clamp(0.0, 1000000.0)
           .toDouble(),
       referralBonusReplacesWelcome: b('referralBonusReplacesWelcome', true),
+      bonusReferralCommissionSplitPercent:
+          d('bonusReferralCommissionSplitPercent', 50.0)
+              .clamp(0.0, 100.0)
+              .toDouble(),
     );
   }
 
@@ -152,6 +167,9 @@ class FinancialConfig {
         'referralInstantBonusCustomer': referralInstantBonusCustomer,
         'referralInstantBonusDriver': referralInstantBonusDriver,
         'referralBonusReplacesWelcome': referralBonusReplacesWelcome,
+        'bonusReferralCommissionSplitPercent':
+            bonusReferralCommissionSplitPercent,
+        'seseCreditCommissionSplitPercent': seseCreditCommissionSplitPercent,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
@@ -174,6 +192,7 @@ class FinancialConfig {
     double? referralInstantBonusCustomer,
     double? referralInstantBonusDriver,
     bool? referralBonusReplacesWelcome,
+    double? bonusReferralCommissionSplitPercent,
   }) {
     return FinancialConfig(
       minWalletBalanceToOnline:
@@ -206,6 +225,9 @@ class FinancialConfig {
           referralInstantBonusDriver ?? this.referralInstantBonusDriver,
       referralBonusReplacesWelcome:
           referralBonusReplacesWelcome ?? this.referralBonusReplacesWelcome,
+      bonusReferralCommissionSplitPercent:
+          bonusReferralCommissionSplitPercent ??
+              this.bonusReferralCommissionSplitPercent,
     );
   }
 }

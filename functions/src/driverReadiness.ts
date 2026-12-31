@@ -370,9 +370,16 @@ export const startDriverReadinessRide = guardedOnCall(async (request) => {
     // and reset consecutive misses so driver can top up and continue immediately.
     if (config.requireWalletCheck) {
       const wData = walletSnap.exists ? (walletSnap.data() ?? {}) : {};
+      const uData = userSnap.exists ? (userSnap.data() ?? {}) : {};
       const driverCredits =
         typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
-      if (driverCredits < minBalance) {
+      const driverReferralBonus =
+        typeof wData.referralBalance === "number"
+          ? wData.referralBalance
+          : typeof uData.referralBalance === "number"
+            ? uData.referralBalance
+            : 0;
+      if (driverReferralBonus <= 0 && driverCredits < minBalance) {
         tx.set(
           driverRef,
           {
@@ -843,9 +850,16 @@ export const advanceDriverReadinessRide = guardedOnCall(async (request) => {
 
       if (config.requireWalletCheck) {
         const wData = walletSnap.exists ? (walletSnap.data() ?? {}) : {};
+        const uData = userSnap.exists ? (userSnap.data() ?? {}) : {};
         const driverCredits =
           typeof wData.seseCredits === "number" ? wData.seseCredits : 0;
-        if (driverCredits < minBalance) {
+        const driverReferralBonus =
+          typeof wData.referralBalance === "number"
+            ? wData.referralBalance
+            : typeof uData.referralBalance === "number"
+              ? uData.referralBalance
+              : 0;
+        if (driverReferralBonus <= 0 && driverCredits < minBalance) {
           // ZERO-PENALTY RULE: Close pending ride as cancelled_ineligible,
           // do NOT increment readinessRejections, do NOT set cooldown,
           // reset consecutive misses so driver can top up and retry immediately.

@@ -183,6 +183,90 @@ export interface CancellationSettlementResult {
   cashSettlementPending?: boolean;
 }
 
+export interface CommissionSplitResult {
+  commissionAmount: number;
+  bonusReferralSplitPercent: number;
+  seseCreditSplitPercent: number;
+  bonusShare: number;
+  creditShare: number;
+  newReferralBonusBalance: number;
+  newSeseCredits: number;
+  spilloverOccurred: boolean;
+}
+
+/**
+ * Pure server-side commission split calculator (unit-tested):
+ * - Rule A (referralBonusBalance >= targetBonusShare): deduct exact targetBonusShare
+ *   from Referral/Bonus and remaining (C - bonusShare) from Sese Credits (even if 0 or negative).
+ * - Rule B (0 < referralBonusBalance < targetBonusShare): drain Referral/Bonus to 0
+ *   (never negative) and spill the shortfall onto Sese Credits.
+ * - Rule C (referralBonusBalance <= 0): deduct 100% from Sese Credits.
+ */
+export function computeCommissionSplit(params: {
+  commissionAmount: number;
+  referralBonusBalance: number;
+  seseCredits: number;
+  bonusReferralCommissionSplitPercent: number;
+}): CommissionSplitResult {
+  const C = Math.max(0, Number(params.commissionAmount.toFixed(2)));
+  const P = Math.max(
+    0,
+    Math.min(100, Number(params.bonusReferralCommissionSplitPercent))
+  );
+  const availBonus = Math.max(
+    0,
+    Number(params.referralBonusBalance.toFixed(2))
+  );
+  const curCredits = Number(params.seseCredits.toFixed(2));
+
+  const targetBonusShare = Number(((C * P) / 100).toFixed(2));
+  let bonusShare = 0;
+  let spilloverOccurred = false;
+
+  if (availBonus <= 0 || targetBonusShare <= 0) {
+    bonusShare = 0;
+  } else if (availBonus >= targetBonusShare) {
+    bonusShare = targetBonusShare;
+  } else {
+    bonusShare = availBonus;
+    spilloverOccurred = true;
+  }
+
+  const creditShare = Number((C - bonusShare).toFixed(2));
+  const newReferralBonusBalance = Number((availBonus - bonusShare).toFixed(2));
+  const newSeseCredits = Number((curCredits - creditShare).toFixed(2));
+
+  return {
+    commissionAmount: C,
+    bonusReferralSplitPercent: P,
+    seseCreditSplitPercent: Number((100 - P).toFixed(2)),
+    bonusShare,
+    creditShare,
+    newReferralBonusBalance,
+    newSeseCredits,
+    spilloverOccurred,
+  };
+}
+
+/**
+ * Driver trip acceptance balance gate:
+ * - Allow accepting trips whenever `referralBonusBalance > 0`, even if `seseCredits < 0`.
+ * - Block only when `referralBonusBalance <= 0` AND `seseCredits < minWalletBalanceToOnline` (default 0).
+ */
+export function canDriverAcceptTripsByBalance(params: {
+  seseCredits: number;
+  referralBonusBalance: number;
+  minWalletBalanceToOnline?: number;
+}): boolean {
+  const minBal =
+    typeof params.minWalletBalanceToOnline === "number" &&
+    Number.isFinite(params.minWalletBalanceToOnline)
+      ? params.minWalletBalanceToOnline
+      : 0;
+  if (params.referralBonusBalance > 0) return true;
+  return params.seseCredits >= minBal;
+}
+
 /**
  * Server-authoritative trip completion settlement.
  * Computes flat platform commission, debits commission from driver Sese Credits,
@@ -244,22 +328,31 @@ export async function handleTripCompletion(
   const driverSnap = await db().collection("drivers").doc(driverId).get();
   const driverData = driverSnap.exists ? driverSnap.data()! : {};
 
-  // Resolve platform base commission rate from sese_hub single source of truth:
-  // 1) system_configs/global_default.dailyStreakConfig.baseCommissionRate (0-1 fraction)
-  // 2) system_config/referral_settings.platformBaseCommissionRate (percentage e.g. 20 -> 0.20)
-  // 3) system_settings/dispatch.baseCommissionRate (legacy fallback)
+  // Resolve platform base commission rate & Hub-configurable commission split:
   let baseCommissionRate = 0.20;
+  let bonusReferralCommissionSplitPercent = 50;
   try {
-    const [globalSnap, refSnap, dispatchSnap] = await Promise.all([
+    const [globalSnap, refSnap, dispatchSnap, finSnap, platFinSnap] = await Promise.all([
       db().collection("system_configs").doc("global_default").get().catch(() => null),
       db().collection("system_config").doc("referral_settings").get().catch(() => null),
       db().collection("system_settings").doc("dispatch").get().catch(() => null),
+      db().collection("system_configs").doc("financials").get().catch(() => null),
+      db().collection("platformConfig").doc("financials").get().catch(() => null),
     ]);
     const streakCfg = (globalSnap?.exists
       ? (globalSnap.data()?.dailyStreakConfig as Record<string, unknown> | undefined)
       : undefined) ?? {};
     const refData = (refSnap?.exists ? refSnap.data() : {}) as Record<string, unknown>;
     const dData = (dispatchSnap?.exists ? dispatchSnap.data() : {}) as Record<string, unknown>;
+    const finData = (finSnap?.exists ? finSnap.data() : {}) as Record<string, unknown>;
+    const platFinData = (platFinSnap?.exists ? platFinSnap.data() : {}) as Record<string, unknown>;
+
+    const rawSplit =
+      finData["bonusReferralCommissionSplitPercent"] ??
+      platFinData["bonusReferralCommissionSplitPercent"];
+    if (typeof rawSplit === "number" && Number.isFinite(rawSplit)) {
+      bonusReferralCommissionSplitPercent = Math.max(0, Math.min(100, rawSplit));
+    }
 
     if (typeof streakCfg["baseCommissionRate"] === "number" && Number.isFinite(streakCfg["baseCommissionRate"] as number)) {
       const r = streakCfg["baseCommissionRate"] as number;
@@ -325,52 +418,135 @@ export async function handleTripCompletion(
     }
 
     const custWalletSnap = custWalletRef ? await tx.get(custWalletRef) : null;
-    await tx.get(driverWalletRef);
+    const driverWalletSnap = await tx.get(driverWalletRef);
+    const driverUserSnap = await tx.get(driverUserRef);
 
-    // 2. Platform Commission Debit from driver Sese Credits
+    // 2. Platform Commission Split Debit (Referral / Bonus Balance + Sese Credits)
+    const driverWalletData = driverWalletSnap.exists
+      ? (driverWalletSnap.data() ?? {})
+      : {};
+    const driverUserData = driverUserSnap.exists
+      ? (driverUserSnap.data() ?? {})
+      : {};
+    const currentReferralBonus =
+      typeof driverWalletData.referralBalance === "number"
+        ? driverWalletData.referralBalance
+        : typeof driverUserData.referralBalance === "number"
+          ? driverUserData.referralBalance
+          : 0;
+    const currentSeseCredits =
+      typeof driverWalletData.seseCredits === "number"
+        ? driverWalletData.seseCredits
+        : 0;
+
+    const commissionSplit = computeCommissionSplit({
+      commissionAmount,
+      referralBonusBalance: currentReferralBonus,
+      seseCredits: currentSeseCredits,
+      bonusReferralCommissionSplitPercent,
+    });
+
     if (commissionDebitKobo > 0) {
-      tx.set(
-        driverWalletRef,
-        {
-          userId: driverId,
-          seseCredits: admin.firestore.FieldValue.increment(-commissionAmount),
-          currency: "NGN",
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const walletDelta: Record<string, unknown> = {
+        userId: driverId,
+        currency: "NGN",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      if (commissionSplit.bonusShare > 0) {
+        walletDelta.referralBalance = commissionSplit.newReferralBonusBalance;
+      }
+      if (commissionSplit.creditShare > 0) {
+        walletDelta.seseCredits = admin.firestore.FieldValue.increment(
+          -commissionSplit.creditShare
+        );
+      }
+      tx.set(driverWalletRef, walletDelta, { merge: true });
+
+      if (commissionSplit.bonusShare > 0) {
+        tx.set(
+          driverUserRef,
+          {
+            referralBalance: commissionSplit.newReferralBonusBalance,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
 
       const driverSeqId = (driverData.sequentialId as string | undefined) || null;
-      const commTxRef = driverWalletRef
-        .collection("transactions")
-        .doc(`${tripId}_commission`);
-      tx.set(commTxRef, {
-        type: "platform_commission",
-        role: "driver",
-        sequentialId: driverSeqId,
-        userId: driverSeqId || driverId,
-        uid: driverId,
-        amount: -commissionDebitKobo,
-        amountKobo: -commissionDebitKobo,
-        amountNaira: -commissionAmount,
-        tripId,
-        ...(orderCode ? { orderCode, displayOrderId: orderCode } : {}),
-        currency: "NGN",
-        note: `Platform commission fee for trip ${orderDisplayLabel}`,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      const nowServerTs = admin.firestore.FieldValue.serverTimestamp();
+      const nowAuditMs = Date.now();
 
-      persistFinancialAuditLogInTx(tx, {
-        tripId,
-        type: "commission",
-        accountId: driverId,
-        amountNaira: -commissionAmount,
-        amountKobo: -commissionDebitKobo,
-        currency: "NGN",
-        note: `Platform commission fee for trip ${tripId}`,
-        timestamp: Date.now(),
-        stage: "completion",
-      });
+      if (commissionSplit.bonusShare > 0) {
+        const bonusKobo = nairaToKobo(commissionSplit.bonusShare);
+        const bonusNote = `Commission split (₦${commissionSplit.bonusShare.toFixed(0)} Referral/Bonus) for trip ${orderDisplayLabel}`;
+        tx.set(
+          driverWalletRef.collection("transactions").doc(`${tripId}_commission_bonus`),
+          {
+            type: "platform_commission_bonus",
+            role: "driver",
+            sequentialId: driverSeqId,
+            userId: driverSeqId || driverId,
+            uid: driverId,
+            amount: -bonusKobo,
+            amountKobo: -bonusKobo,
+            amountNaira: -commissionSplit.bonusShare,
+            tripId,
+            ...(orderCode ? { orderCode, displayOrderId: orderCode } : {}),
+            currency: "NGN",
+            note: bonusNote,
+            createdAt: nowServerTs,
+          }
+        );
+        persistFinancialAuditLogInTx(tx, {
+          tripId,
+          type: "commission_referral_bonus",
+          accountId: driverId,
+          amountNaira: -commissionSplit.bonusShare,
+          amountKobo: -bonusKobo,
+          currency: "NGN",
+          note: bonusNote,
+          timestamp: nowAuditMs,
+          stage: "completion",
+        });
+      }
+
+      if (commissionSplit.creditShare > 0) {
+        const creditKobo = nairaToKobo(commissionSplit.creditShare);
+        const creditNote =
+          commissionSplit.bonusShare > 0
+            ? `Commission split (₦${commissionSplit.creditShare.toFixed(0)} Sese Credits) for trip ${orderDisplayLabel}`
+            : `Platform commission (₦${commissionSplit.creditShare.toFixed(0)} Sese Credits) for trip ${orderDisplayLabel}`;
+        tx.set(
+          driverWalletRef.collection("transactions").doc(`${tripId}_commission`),
+          {
+            type: "platform_commission",
+            role: "driver",
+            sequentialId: driverSeqId,
+            userId: driverSeqId || driverId,
+            uid: driverId,
+            amount: -creditKobo,
+            amountKobo: -creditKobo,
+            amountNaira: -commissionSplit.creditShare,
+            tripId,
+            ...(orderCode ? { orderCode, displayOrderId: orderCode } : {}),
+            currency: "NGN",
+            note: creditNote,
+            createdAt: nowServerTs,
+          }
+        );
+        persistFinancialAuditLogInTx(tx, {
+          tripId,
+          type: "commission",
+          accountId: driverId,
+          amountNaira: -commissionSplit.creditShare,
+          amountKobo: -creditKobo,
+          currency: "NGN",
+          note: creditNote,
+          timestamp: nowAuditMs,
+          stage: "completion",
+        });
+      }
     }
 
     // 2b. Platform Discount Reimbursement to Driver (Atomic, Idempotent)
@@ -676,6 +852,11 @@ export async function handleTripCompletion(
       "settlement.settled": true,
       "settlement.commissionRate": baseCommissionRate,
       "settlement.commissionAmount": commissionAmount,
+      "settlement.commissionBonusShare": commissionSplit.bonusShare,
+      "settlement.commissionCreditShare": commissionSplit.creditShare,
+      "settlement.commissionSplitPercent":
+        commissionSplit.bonusReferralSplitPercent,
+      "settlement.commissionSpillover": commissionSplit.spilloverOccurred,
       "settlement.commissionSettled": true,
       "settlement.commissionSettledAt": admin.firestore.FieldValue.serverTimestamp(),
       "settlement.settledAt": admin.firestore.FieldValue.serverTimestamp(),
@@ -696,6 +877,10 @@ export async function handleTripCompletion(
       baseFare,
       commissionAmount,
       commissionDebitKobo,
+      commissionBonusShare: commissionSplit.bonusShare,
+      commissionCreditShare: commissionSplit.creditShare,
+      commissionSplitPercent: commissionSplit.bonusReferralSplitPercent,
+      commissionSpillover: commissionSplit.spilloverOccurred,
       recoveredDebt,
       paymentMethod,
       settledAt: admin.firestore.FieldValue.serverTimestamp(),

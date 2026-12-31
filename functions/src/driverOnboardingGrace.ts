@@ -817,7 +817,7 @@ export const completeRoadsideDriverSignup = guardedOnCall<CompleteRoadsideDriver
       );
     });
 
-    // Idempotently credit first-time welcome / instant referral bonus to non-withdrawable Sese Credits.
+    // Idempotently credit first-time welcome / instant referral bonus to Referral / Bonus Balance.
     try {
       const userSnap = await db().collection("users").doc(driverId).get();
       const referrerUid = String(

@@ -113,7 +113,7 @@ export function computeSignupBonusAmounts(params: {
 
 /**
  * Atomically & idempotently credits first-time signup / instant referral
- * bonuses strictly into non-withdrawable `wallets/{uid}.seseCredits`.
+ * bonuses strictly into the unified `Referral / Bonus Balance` (`referralBalance`).
  *
  * Anti-abuse:
  * - Deterministic idempotency doc `bonus_grants/{uid}_signup_bonus` guarantees
@@ -179,17 +179,27 @@ export async function grantSignupBonusesIfEligible(params: {
       createdAt: nowTs,
     });
 
-    // Credit recipient Sese Credits (non-withdrawable)
+    // Credit recipient Referral / Bonus Balance (unified balance on Refer & Earn)
     if (computed.recipientAmountNaira > 0) {
       const kobo = nairaToKobo(computed.recipientAmountNaira);
       tx.set(
         walletRef,
         {
           userId: uid,
-          seseCredits: admin.firestore.FieldValue.increment(
+          referralBalance: admin.firestore.FieldValue.increment(
             computed.recipientAmountNaira
           ),
           currency: (walletSnap.data()?.currency as string | undefined) || "NGN",
+          updatedAt: nowTs,
+        },
+        { merge: true }
+      );
+      tx.set(
+        db().collection("users").doc(uid),
+        {
+          referralBalance: admin.firestore.FieldValue.increment(
+            computed.recipientAmountNaira
+          ),
           updatedAt: nowTs,
         },
         { merge: true }
@@ -205,11 +215,10 @@ export async function grantSignupBonusesIfEligible(params: {
           amountKobo: kobo,
           amountNaira: computed.recipientAmountNaira,
           currency: "NGN",
-          nonWithdrawable: true,
           note:
             computed.recipientType === "referral_instant_bonus"
-              ? "Welcome referral bonus (non-withdrawable Sese Credits)"
-              : "First-time welcome bonus (non-withdrawable Sese Credits)",
+              ? "Welcome referral bonus (Referral / Bonus Balance)"
+              : "First-time welcome bonus (Referral / Bonus Balance)",
           createdAt: nowTs,
         }
       );
@@ -220,12 +229,12 @@ export async function grantSignupBonusesIfEligible(params: {
         amountNaira: computed.recipientAmountNaira,
         amountKobo: kobo,
         currency: "NGN",
-        note: "First-time signup bonus credited to non-withdrawable Sese Credits",
+        note: "First-time signup bonus credited to Referral / Bonus Balance",
         timestamp: nowMs,
       });
     }
 
-    // Credit referrer Sese Credits (non-withdrawable instant bonus)
+    // Credit referrer Referral / Bonus Balance
     if (
       validReferrerUid &&
       referrerWalletRef &&
@@ -236,11 +245,21 @@ export async function grantSignupBonusesIfEligible(params: {
         referrerWalletRef,
         {
           userId: validReferrerUid,
-          seseCredits: admin.firestore.FieldValue.increment(
+          referralBalance: admin.firestore.FieldValue.increment(
             computed.referrerAmountNaira
           ),
           currency:
             (refWalletSnap?.data()?.currency as string | undefined) || "NGN",
+          updatedAt: nowTs,
+        },
+        { merge: true }
+      );
+      tx.set(
+        db().collection("users").doc(validReferrerUid),
+        {
+          referralBalance: admin.firestore.FieldValue.increment(
+            computed.referrerAmountNaira
+          ),
           updatedAt: nowTs,
         },
         { merge: true }
@@ -258,8 +277,7 @@ export async function grantSignupBonusesIfEligible(params: {
           amountKobo: refKobo,
           amountNaira: computed.referrerAmountNaira,
           currency: "NGN",
-          nonWithdrawable: true,
-          note: "Instant referral bonus (non-withdrawable Sese Credits)",
+          note: "Instant referral bonus (Referral / Bonus Balance)",
           createdAt: nowTs,
         }
       );

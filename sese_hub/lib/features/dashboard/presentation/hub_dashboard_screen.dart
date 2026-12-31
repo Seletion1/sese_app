@@ -1949,7 +1949,7 @@ class _AdminReferralCreditsWidget extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Accumulated Referral Balance',
+                      'Referral / Bonus Balance',
                       style: TextStyle(fontSize: 11, color: Colors.black54, fontWeight: FontWeight.w500),
                     ),
                     Text(

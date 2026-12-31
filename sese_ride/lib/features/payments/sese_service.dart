@@ -443,7 +443,8 @@ class SeseService {
   /// Checks whether [driverId] holds at least the minimum wallet balance
   /// threshold configured in the Hub (defaulting to ₦1.00 if unconfigured).
   ///
-  /// Returns `true` if balance is sufficient (>= min threshold), `false` if low.
+  /// Returns `true` if the driver has `referralBalance > 0` (even when
+  /// `seseCredits < 0`) OR `seseCredits >= min threshold`.
   Future<bool> hasSufficientDriverBalance(
     String driverId, {
     double? overrideMinNaira,
@@ -451,6 +452,27 @@ class SeseService {
     if (driverId.isEmpty) return true;
     final config = await const FinancialConfigService().getConfig();
     final minNaira = overrideMinNaira ?? config.minWalletBalanceToOnline;
+    final db = _db;
+    if (db != null) {
+      try {
+        final results = await Future.wait([
+          db.collection('wallets').doc(driverId).get(),
+          db.collection('users').doc(driverId).get(),
+        ]);
+        final wData = results[0].data() ?? const <String, dynamic>{};
+        final uData = results[1].data() ?? const <String, dynamic>{};
+        final referralBonus = (wData['referralBalance'] is num)
+            ? (wData['referralBalance'] as num).toDouble()
+            : (uData['referralBalance'] is num)
+                ? (uData['referralBalance'] as num).toDouble()
+                : 0.0;
+        if (referralBonus > 0) return true;
+        final credits = (wData['seseCredits'] is num)
+            ? (wData['seseCredits'] as num).toDouble()
+            : 0.0;
+        return credits >= minNaira;
+      } catch (_) {}
+    }
     final balKobo = await fetchWalletBalanceKobo(driverId);
     return (balKobo / 100.0) >= minNaira;
   }

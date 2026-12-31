@@ -208,6 +208,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
   final _referralInstantBonusCustomerCtrl = TextEditingController(text: '500.00');
   final _referralInstantBonusDriverCtrl = TextEditingController(text: '500.00');
   bool _referralBonusReplacesWelcome = true;
+  final _bonusSplitPercentCtrl = TextEditingController(text: '50');
   final _minTopUpAmountCtrl = TextEditingController(text: '1300');
   final _maxTopUpAmountCtrl = TextEditingController(text: '20000');
   final _maxDailyTopUpsCtrl = TextEditingController(text: '3');
@@ -336,6 +337,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
     _referralInstantBonusReferrerCtrl.dispose();
     _referralInstantBonusCustomerCtrl.dispose();
     _referralInstantBonusDriverCtrl.dispose();
+    _bonusSplitPercentCtrl.dispose();
     _minTopUpAmountCtrl.dispose();
     _maxTopUpAmountCtrl.dispose();
     _maxDailyTopUpsCtrl.dispose();
@@ -637,6 +639,8 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
       _referralInstantBonusCustomerCtrl.text = finConfig.referralInstantBonusCustomer.toStringAsFixed(2);
       _referralInstantBonusDriverCtrl.text = finConfig.referralInstantBonusDriver.toStringAsFixed(2);
       _referralBonusReplacesWelcome = finConfig.referralBonusReplacesWelcome;
+      _bonusSplitPercentCtrl.text =
+          finConfig.bonusReferralCommissionSplitPercent.toStringAsFixed(0);
       _minTopUpAmountCtrl.text = finConfig.minTopUpAmount.toStringAsFixed(0);
       _maxTopUpAmountCtrl.text = finConfig.maxTopUpAmount.toStringAsFixed(0);
       _maxDailyTopUpsCtrl.text = finConfig.maxDailyTopUps.toString();
@@ -894,6 +898,10 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
           referralInstantBonusDriver:
               double.tryParse(_referralInstantBonusDriverCtrl.text.trim()) ?? 500.0,
           referralBonusReplacesWelcome: _referralBonusReplacesWelcome,
+          bonusReferralCommissionSplitPercent:
+              (double.tryParse(_bonusSplitPercentCtrl.text.trim()) ?? 50.0)
+                  .clamp(0.0, 100.0)
+                  .toDouble(),
           minTopUpAmount: parsedMinTopUp,
           maxTopUpAmount: parsedMaxTopUp,
           maxDailyTopUps: parsedMaxDailyTopUps,
@@ -2071,7 +2079,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Welcome Bonus (Driver)',
                       prefixText: '₦ ',
-                      helperText: 'Non-withdrawable Sese Credits (default ₦1,000)',
+                      helperText: 'Credited to Referral / Bonus Balance (default ₦1,000)',
                     ),
                   ),
                 ),
@@ -2083,7 +2091,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Welcome Bonus (Customer)',
                       prefixText: '₦ ',
-                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                      helperText: 'Credited to Referral / Bonus Balance (default ₦500)',
                     ),
                   ),
                 ),
@@ -2095,7 +2103,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Instant Referral (Referrer)',
                       prefixText: '₦ ',
-                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                      helperText: 'Credited to Referral / Bonus Balance (default ₦500)',
                     ),
                   ),
                 ),
@@ -2107,7 +2115,7 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Instant Referral (Customer)',
                       prefixText: '₦ ',
-                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                      helperText: 'Credited to Referral / Bonus Balance (default ₦500)',
                     ),
                   ),
                 ),
@@ -2119,7 +2127,25 @@ class _GlobalConfigScreenState extends State<GlobalConfigScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Instant Referral (Driver)',
                       prefixText: '₦ ',
-                      helperText: 'Non-withdrawable Sese Credits (default ₦500)',
+                      helperText: 'Credited to Referral / Bonus Balance (default ₦500)',
+                    ),
+                  ),
+                ),
+                _CappedField(
+                  preferredWidth: 260,
+                  child: TextFormField(
+                    controller: _bonusSplitPercentCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Commission Split — Referral / Bonus (%)',
+                      suffixText: '%',
+                      helperText: () {
+                        final p = (double.tryParse(_bonusSplitPercentCtrl.text.trim()) ?? 50.0)
+                            .clamp(0.0, 100.0);
+                        final sese = (100.0 - p).clamp(0.0, 100.0);
+                        return 'Sese Credits split: ${sese.toStringAsFixed(0)}% (default 50% / 50%)';
+                      }(),
                     ),
                   ),
                 ),
