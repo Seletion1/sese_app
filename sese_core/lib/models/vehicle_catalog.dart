@@ -5,7 +5,7 @@ import 'vehicle_category.dart';
 const String otherOption = 'Other';
 
 /// Vehicle groups driving make/model catalogs.
-enum VehicleCatalogGroup { motor, van, bike, tricycle, cycle }
+enum VehicleCatalogGroup { motor, van, truck, bike, tricycle, cycle }
 
 VehicleCatalogGroup catalogGroupFor(VehicleCategory category) {
   switch (category) {
@@ -17,8 +17,9 @@ VehicleCatalogGroup catalogGroupFor(VehicleCategory category) {
       return VehicleCatalogGroup.tricycle;
     case VehicleCategory.van:
       return VehicleCatalogGroup.van;
-    case VehicleCategory.car:
     case VehicleCategory.truck:
+      return VehicleCatalogGroup.truck;
+    case VehicleCategory.car:
       return VehicleCatalogGroup.motor;
   }
 }
@@ -45,6 +46,19 @@ const Map<VehicleCatalogGroup, List<String>> catalogMakes = {
     'Peugeot',
     'Hyundai',
     'Suzuki',
+  ],
+  VehicleCatalogGroup.truck: [
+    'Mercedes-Benz',
+    'Mack',
+    'MAN',
+    'Iveco',
+    'DAF',
+    'Sinotruk',
+    'Isuzu',
+    'Mitsubishi Fuso',
+    'Hino',
+    'Dongfeng',
+    'Toyota',
   ],
   VehicleCatalogGroup.bike: [
     'Bajaj',
@@ -93,6 +107,19 @@ const Map<VehicleCatalogGroup, Map<String, List<String>>> catalogModelsByGroup =
     'Peugeot': ['Boxer', 'Partner', 'Expert'],
     'Hyundai': ['H-1', 'Staria', 'H350'],
     'Suzuki': ['Every', 'Carry Van'],
+  },
+  VehicleCatalogGroup.truck: {
+    'Mercedes-Benz': ['Actros', 'Atego', 'Axor', '911'],
+    'Mack': ['Granite', 'CH613', 'Pinnacle', 'Vision'],
+    'MAN': ['TGA', 'TGS', 'TGX', 'TGL'],
+    'Iveco': ['EuroCargo', 'Stralis', 'Trakker', 'Daily Truck'],
+    'DAF': ['XF', 'CF', 'LF', '95XF'],
+    'Sinotruk': ['Howo 371', 'Howo A7', 'Howo TX'],
+    'Isuzu': ['NPR', 'NQR', 'FSR', 'FTR'],
+    'Mitsubishi Fuso': ['Canter', 'Fighter', 'Super Great'],
+    'Hino': ['300 Series', '500 Series', '700 Series'],
+    'Dongfeng': ['Captain', 'KR', 'KL'],
+    'Toyota': ['Dyna', 'Hilux Pickup'],
   },
   VehicleCatalogGroup.bike: {
     'Bajaj': ['Pulsar 220', 'Boxer 125', 'Boxer 150'],

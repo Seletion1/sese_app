@@ -16,6 +16,8 @@ enum GuidedSampleKind {
   carRear,
   vanFront,
   vanRear,
+  truckFront,
+  truckRear,
   carSide,
   carInterior,
   bicycleSide,
@@ -104,6 +106,10 @@ class _GuidedSamplePainter extends CustomPainter {
         _drawVanFront(canvas, size);
       case GuidedSampleKind.vanRear:
         _drawVanRear(canvas, size);
+      case GuidedSampleKind.truckFront:
+        _drawTruckFront(canvas, size);
+      case GuidedSampleKind.truckRear:
+        _drawTruckRear(canvas, size);
       case GuidedSampleKind.carSide:
         _drawCarSide(canvas, size);
       case GuidedSampleKind.carInterior:
@@ -1476,6 +1482,218 @@ class _GuidedSamplePainter extends CustomPainter {
       canvas,
       Offset(size.width * 0.13, plateRect.center.dy),
       Offset(bodyRect.left - 8, plateRect.center.dy),
+    );
+  }
+
+  void _drawTruckFront(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Tall, wide heavy cab-over truck cab + roof fairing
+    final cabRect = Rect.fromLTWH(cx - 58, size.height * 0.16, 116, size.height * 0.58);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(cabRect, const Radius.circular(10)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(cabRect, const Radius.circular(10)),
+      stroke,
+    );
+    // Roof visor + 3 clearance marker lights
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(cabRect.left + 8, cabRect.top + 4, cabRect.width - 16, 8),
+        const Radius.circular(3),
+      ),
+      fill,
+    );
+    for (final dx in [-22.0, 0.0, 22.0]) {
+      canvas.drawCircle(
+        Offset(cx + dx, cabRect.top + 8),
+        2.2,
+        Paint()..color = accentColor,
+      );
+    }
+
+    // 2. Wide extended heavy-duty side mirrors on twin-arm brackets
+    for (final isLeft in [true, false]) {
+      final edgeX = isLeft ? cabRect.left : cabRect.right;
+      final outX = isLeft ? cabRect.left - 14 : cabRect.right + 14;
+      canvas.drawLine(Offset(edgeX, size.height * 0.30), Offset(outX, size.height * 0.30), stroke);
+      canvas.drawLine(Offset(edgeX, size.height * 0.44), Offset(outX, size.height * 0.44), stroke);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(outX, size.height * 0.37), width: 10, height: 28),
+          const Radius.circular(3),
+        ),
+        fill,
+      );
+    }
+
+    // 3. Wide upright truck windshield + twin wipers
+    final windRect = Rect.fromLTWH(cabRect.left + 9, cabRect.top + 17, cabRect.width - 18, size.height * 0.19);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(5)),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(windRect, const Radius.circular(5)),
+      stroke,
+    );
+    final wiperPaint = Paint()
+      ..color = inkColor.withValues(alpha: 0.45)
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx - 28, windRect.bottom - 2), Offset(cx - 10, windRect.top + 9), wiperPaint);
+    canvas.drawLine(Offset(cx + 8, windRect.bottom - 2), Offset(cx + 26, windRect.top + 9), wiperPaint);
+
+    // 4. Prominent wide slatted truck grille
+    final grilleRect = Rect.fromCenter(center: Offset(cx, size.height * 0.50), width: 78, height: 26);
+    canvas.drawRRect(RRect.fromRectAndRadius(grilleRect, const Radius.circular(4)), fill);
+    for (final dy in [-7.5, -2.5, 2.5, 7.5]) {
+      canvas.drawLine(
+        Offset(grilleRect.left + 8, grilleRect.center.dy + dy),
+        Offset(grilleRect.right - 8, grilleRect.center.dy + dy),
+        Paint()
+          ..color = surfaceColor.withValues(alpha: 0.80)
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 5. Heavy-duty steel bumper + lower recessed headlamps
+    final bumperRect = Rect.fromLTWH(cabRect.left - 5, cabRect.bottom - 22, cabRect.width + 10, 22);
+    canvas.drawRRect(RRect.fromRectAndRadius(bumperRect, const Radius.circular(5)), fill);
+    // Lower headlamps inside heavy bumper
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(bumperRect.left + 7, bumperRect.top + 5, 20, 11), const Radius.circular(3)),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(bumperRect.right - 27, bumperRect.top + 5, 20, 11), const Radius.circular(3)),
+      Paint()..color = surfaceColor,
+    );
+
+    // 6. Sturdy heavy tires
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(cabRect.left + 4, cabRect.bottom - 1, 24, 26), const Radius.circular(6)),
+      fill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(cabRect.right - 28, cabRect.bottom - 1, 24, 26), const Radius.circular(6)),
+      fill,
+    );
+
+    // 7. Highlighted Front Plate centered on heavy bumper + directional arrow
+    final plateRect = Rect.fromCenter(center: Offset(cx, bumperRect.center.dy), width: 54, height: 19);
+    _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.13, plateRect.center.dy),
+      Offset(bumperRect.left - 8, plateRect.center.dy),
+    );
+  }
+
+  void _drawTruckRear(Canvas canvas, Size size) {
+    final cx = size.width * 0.56;
+    final stroke = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..color = inkColor;
+
+    // 1. Tall boxy cargo box
+    final boxRect = Rect.fromLTWH(cx - 64, size.height * 0.15, 128, size.height * 0.52);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(boxRect, const Radius.circular(6)),
+      Paint()..color = mutedFill,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(boxRect, const Radius.circular(6)),
+      stroke,
+    );
+    // Top corner clearance marker lights
+    for (final dx in [-52.0, -10.0, 0.0, 10.0, 52.0]) {
+      canvas.drawCircle(
+        Offset(cx + dx, boxRect.top + 8),
+        2.3,
+        Paint()..color = accentColor,
+      );
+    }
+
+    // 2. Double rear cargo doors: vertical center seam + twin vertical locking rods
+    canvas.drawLine(
+      Offset(cx, boxRect.top + 14),
+      Offset(cx, boxRect.bottom),
+      Paint()
+        ..color = inkColor.withValues(alpha: 0.55)
+        ..strokeWidth = 2.2,
+    );
+    final rodPaint = Paint()
+      ..color = inkColor.withValues(alpha: 0.40)
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+    for (final dx in [-18.0, 18.0]) {
+      canvas.drawLine(
+        Offset(cx + dx, boxRect.top + 16),
+        Offset(cx + dx, boxRect.bottom - 8),
+        rodPaint,
+      );
+    }
+    // Door hinges on outer left & right edges
+    for (final dy in [0.28, 0.48]) {
+      canvas.drawRect(Rect.fromCenter(center: Offset(boxRect.left + 3, size.height * dy), width: 6, height: 8), fill);
+      canvas.drawRect(Rect.fromCenter(center: Offset(boxRect.right - 3, size.height * dy), width: 6, height: 8), fill);
+    }
+
+    // 3. Heavy rear frame + horizontal tail lamps + steel underrun bumper bar
+    final tailBar = Rect.fromLTWH(boxRect.left + 2, boxRect.bottom, boxRect.width - 4, 16);
+    canvas.drawRect(tailBar, fill);
+    // Horizontal tail lamps (left & right)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(tailBar.left + 6, tailBar.top + 4, 26, 8), const Radius.circular(2)),
+      Paint()..color = surfaceColor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(tailBar.right - 32, tailBar.top + 4, 26, 8), const Radius.circular(2)),
+      Paint()..color = surfaceColor,
+    );
+    // Lower steel underrun guard bar
+    final underrunY = tailBar.bottom + 10;
+    canvas.drawLine(Offset(cx - 46, tailBar.bottom), Offset(cx - 46, underrunY), stroke);
+    canvas.drawLine(Offset(cx + 46, tailBar.bottom), Offset(cx + 46, underrunY), stroke);
+    canvas.drawLine(
+      Offset(cx - 56, underrunY),
+      Offset(cx + 56, underrunY),
+      Paint()
+        ..color = inkColor
+        ..strokeWidth = 4.0
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 4. Dual rear wheels (wider twin-tire heavy truck stance)
+    for (final x in [boxRect.left + 2, boxRect.left + 17, boxRect.right - 31, boxRect.right - 16]) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x, tailBar.bottom - 2, 13, 28), const Radius.circular(4)),
+        fill,
+      );
+    }
+
+    // 5. Highlighted Rear Plate centered cleanly + directional arrow
+    final plateRect = Rect.fromCenter(center: Offset(cx, boxRect.bottom - 14), width: 56, height: 20);
+    _drawHighlightedPlate(canvas, plateRect, 'LAG 123');
+    _drawAccentArrow(
+      canvas,
+      Offset(size.width * 0.13, plateRect.center.dy),
+      Offset(boxRect.left - 8, plateRect.center.dy),
     );
   }
 
